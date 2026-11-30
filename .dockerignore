@@ -1,0 +1,7 @@
+.git
+.venv
+.local
+.env
+target
+**/__pycache__
+*.dump

@@ -1,0 +1,295 @@
+{% extends "workspace.html" %}
+{% block title %}Задания · {{ project.name }} · AuditLedger{% endblock %}
+{% block workspace %}
+{% set path = "/projects/" ~ project.id ~ "/tasks" %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Задания</h1><p>Область проверки, расписание и результаты запусков проекта.</p></div>
+  <div class="operations-actions">
+    <a class="secondary operations-refresh" href="{{ path }}/profiles">Профили оценки</a>
+    <a class="secondary operations-refresh" href="{{ path }}/report-templates">Шаблоны отчётов</a>
+    <a class="secondary operations-refresh" href="{{ path }}/compare">Сравнить запуски</a>
+    <a class="secondary operations-refresh" href="{{ path }}{% if selected %}?operation={{ selected.id }}{% endif %}">Обновить статус</a>
+  </div>
+</header>
+{% if selected %}
+<section class="panel operations-result" id="task-result" aria-labelledby="result-title">
+  <header class="operations-section-title"><h2 id="result-title">Результат запуска</h2>
+    <span class="status {{ selected.status }}">{{ operation_labels[selected.status] }}</span></header>
+  {% if selected.payload.profile_name %}<p>Профиль оценки · {{ selected.payload.profile_name }}</p>{% endif %}
+  {% if selected.payload.origin_snapshot_id %}
+    <p>Пересчёт сохранённых фактов · <a href="/projects/{{ project.id }}/network/managed-inventory?report={{ selected.payload.origin_snapshot_id }}">Исходный снимок</a></p>
+  {% endif %}
+  {% if selected.status == "completed" and selected.task_id %}
+    <a href="{{ path }}/compare?current={{ selected.id }}">Сравнить с предыдущим запуском</a>
+  {% endif %}
+  {% if selected.error %}<p role="alert">{{ selected.error }}</p>{% endif %}
+  {% if selected.result %}
+  {% if selected.result.report_export %}
+  {% set export = selected.result.report_export %}
+  {% if export.status == 'saved' %}<p>Отчёт сохранён · {{ export.directory }}/{{ export.file }}{% if export.template %} · {{ export.template }}{% endif %}</p>
+  {% else %}<p role="alert">Не удалось сохранить отчёт. {{ export.message }}</p>{% endif %}
+  {% endif %}
+  {% if selected.status == "completed" and pdf_html_templates and (selected.result.managed_inventory or selected.result.stages or selected.result.counts is defined) %}
+  <form class="exchange-inline" method="get" action="{{ path }}/reports/{{ selected.id }}" aria-label="Скачать отчёт по шаблону">
+    <label>Шаблон отчёта
+      <select name="template"><option value="standard">Полный отчёт</option>
+        {% for item in pdf_html_templates %}<option value="{{ item.id }}">{{ item.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Формат<select name="format"><option value="pdf">PDF</option><option value="html">HTML</option></select></label>
+    <button class="secondary">Скачать по шаблону</button>
+  </form>
+  {% endif %}
+  {% if selected.result.managed_inventory %}
+  {% set inv = selected.result.managed_inventory %}
+  {% if inv.origin_snapshot_id %}<p>Факты собраны · {{ inv.facts_captured_at }}</p>
+  {% else %}
+  <p>Группа · {{ inv.group }}</p>
+  <dl class="operations-metrics">
+    <div><dt>Адресов в диапазоне</dt><dd>{{ inv.range_size }}</dd></div>
+    <div><dt>Проверено · {{ inv.discovery or "DNS" }}</dt><dd>{{ inv.checked }} из {{ inv.scheduled }}</dd></div>
+    <div><dt>Найдено узлов</dt><dd>{{ inv.discovered }}</dd></div>
+    <div><dt>Получено снимков</dt><dd>{{ inv.received }}</dd></div>
+  </dl>
+  {% if inv.window_closed %}<p class="alert">Окно обслуживания закрылось. Сохранено {{ inv.outcomes | length }} из {{ inv.discovered }} результатов по узлам.</p>{% endif %}
+  {% endif %}
+  {% if selected.status == "completed" %}<div class="operations-actions" aria-label="Сводный отчёт по узлам">
+    {% for format in ("pdf", "xml", "html") %}<a href="{{ path }}/reports/{{ selected.id }}?format={{ format }}">Скачать {{ format | upper }}</a>{% endfor %}
+  </div>{% endif %}
+  {% if inv.checked < inv.scheduled %}<p class="alert">DNS-обнаружение завершилось по тайм-ауту. Показаны доступные результаты.</p>{% endif %}
+  {% if inv.services %}
+    <details open><summary>Метаданные сервисов · {{ inv.services | length }}</summary>
+    <ul>{% for service in inv.services %}<li><code>{{ service.asset }}</code> · {{ service.kind | upper }}
+      {% if service.port %}{{ service.port }}{% endif %} · {{ inventory_labels[service.status] }}
+      {% if service.product %} · {{ service.product }} {{ service.version }}{% endif %}
+      {% if service.banner %} · <code>{{ service.banner }}</code>{% endif %}</li>{% endfor %}</ul>
+    </details>
+  {% endif %}
+  {% if inv.outcomes %}
+  <div class="scroll" tabindex="0" role="region" aria-label="Результаты сетевой инвентаризации">
+    <table><thead><tr><th scope="col">IP</th><th scope="col">Узел</th><th scope="col">Платформа</th><th scope="col">Статус</th></tr></thead><tbody>
+      {% for row in inv.outcomes %}<tr><td><code>{{ row.asset }}</code></td>
+        <td>{% if row.report %}<a href="/projects/{{ project.id }}/network/managed-inventory?report={{ row.report }}">{{ row.hostname }}</a>{% else %}{{ row.hostname }}{% endif %}</td>
+        <td>{{ row.platform | default("—") | capitalize }}{% if row.transport %} · {{ row.transport | upper }}{% endif %}</td>
+        <td>{{ inventory_labels[row.status] }}{% if row.detail %}<br><small>{{ row.detail }}</small>{% endif %}</td></tr>{% endfor %}
+    </tbody></table>
+  </div>
+  {% elif inv.phase == "discovery" %}<p>Идёт обнаружение узлов · {{ inv.discovery or "DNS" }}.</p>
+  {% elif selected.status == "running" and inv.phase == "collecting" %}<p>Идёт сбор инвентаризации и проверка по каталогам.</p>
+  {% elif inv.discovery == "VMware DHCP" and not inv.window_closed %}<p>В диапазоне нет действующих DHCP-аренд VMware с подходящими именами узлов.</p>
+  {% elif inv.discovery == "Настроенные сервисы" %}{% if not inv.services and not inv.window_closed %}<p>В заданном диапазоне нет настроенных сервисов.</p>{% endif %}
+  {% elif not inv.window_closed and not inv.origin_snapshot_id %}<p>В этой области нет узлов с подтверждёнными прямой и обратной DNS-записями из настроенных доменов.</p>{% endif %}
+  {% endif %}
+  {% if selected.result.stages %}
+  {% set stages = selected.result.stages %}
+  <dl class="operations-metrics">
+    <div><dt>Импорт подтверждён</dt><dd>{{ stages.imported }} из {{ stages.expected }}</dd></div>
+    <div><dt>Оценено сервером</dt><dd>{{ stages.evaluated }}</dd></div>
+    <div><dt>Готовых оценок от сборщика</dt><dd>{{ stages.accepted_from_collector }}</dd></div>
+    <div><dt>Ошибок источников</dt><dd>{{ stages.failed }}</dd></div>
+  </dl>
+  {% if selected.status == "completed" %}<div class="operations-actions" aria-label="Скачать сводный отчёт">
+    {% for format in ("pdf", "xml", "html") %}<a href="{{ path }}/reports/{{ selected.id }}?format={{ format }}">Скачать {{ format | upper }}</a>{% endfor %}
+  </div>
+  <div class="exchange-actions">
+    {% if can_export_package and not project.training %}
+    <a class="secondary operations-refresh" href="{{ path }}/reports/{{ selected.id }}/package">Скачать пакет сегмента</a>
+    {% endif %}
+    {% if siem_templates %}
+    <form class="exchange-inline" method="get" action="{{ path }}/reports/{{ selected.id }}/siem">
+      <label>Шаблон SIEM
+        <select name="template" required>{% for profile in siem_templates %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}</select>
+      </label>
+      <button class="secondary">Скачать SIEM XML</button>
+    </form>
+    {% elif not project.training %}
+    <a href="/projects/{{ project.id }}/network/siem-templates">Шаблоны SIEM</a>
+    {% endif %}
+  </div>
+  {% if can_export_package and not project.training %}
+  <details class="exchange-provenance"><summary>Данные для приёмника пакета</summary>
+    <p class="exchange-note">Укажите в доверенных сегментах открытый ключ подписанта и UUID проекта-источника <code>{{ project.id }}</code>.</p>
+  </details>
+  {% endif %}
+  {% endif %}
+  {% endif %}
+  {% if selected.result.known is defined %}
+  {% if selected.status == "completed" and not selected.result.stages %}<div class="operations-actions" aria-label="Скачать сводный отчёт">
+    {% for format in ("pdf", "xml", "html") %}<a href="{{ path }}/reports/{{ selected.id }}?format={{ format }}">Скачать {{ format | upper }}</a>{% endfor %}
+  </div>{% endif %}
+  <dl class="operations-metrics">
+    <div><dt>Известных узлов</dt><dd>{{ selected.result.known }}</dd></div>
+    <div><dt>Получено отчётов</dt><dd>{{ selected.result.received }}</dd></div>
+    {% if selected.result.range_size is not none %}<div><dt>Адресов в области</dt><dd>{{ selected.result.range_size }}</dd></div>{% endif %}
+  </dl>
+  {% endif %}
+  {% if selected.result.counts %}<ul class="operations-counts">
+    {% for key, count in selected.result.counts.items() %}<li>{{ coverage_status.get(key, key) }} <strong>{{ count }}</strong></li>{% endfor %}
+  </ul>{% endif %}
+  {% if selected.result.outcomes %}
+  <ul class="operations-results-list">{% for item in selected.result.outcomes %}
+    <li>{% if item.link %}<a href="{{ item.link }}">{{ item.source }}</a>{% else %}<strong>{{ item.source }}</strong>{% endif %}
+    <span>{% if item.link %}Отчёт принят{% else %}Не получен{% endif %}{% if item.message %} · {{ item.message }}{% endif %}</span></li>
+  {% endfor %}</ul>
+  {% endif %}
+  {% if selected.result.warnings %}<ul>{% for warning in selected.result.warnings %}<li>{{ warning }}</li>{% endfor %}</ul>{% endif %}
+  {% if selected.result.samples %}<details>
+    <summary>Узлы в результате ({{ selected.result.samples | length }} из {{ selected.result.known }})</summary>
+    <ul class="operations-results-list">{% for item in selected.result.samples %}
+      <li><span>{{ item.asset }}</span><span>{{ coverage_status.get(item.status, item.status) }}</span></li>
+    {% endfor %}</ul>
+  </details>{% endif %}
+  {% elif selected.status in ("queued", "running") %}<p>Статус появится после обработки задания планировщиком.</p>{% endif %}
+</section>
+{% endif %}
+<div class="operations-layout{% if not can_manage %} operations-readonly{% endif %}">
+  <section class="panel operations-list" aria-labelledby="saved-tasks">
+    <h2 id="saved-tasks">Сохранённые задания{% if tasks %} <span class="operations-count">{{ tasks | length }}</span>{% endif %}</h2>
+    {% if tasks %}
+    <ul class="workspace-list">{% for task in tasks %}
+      <li class="operations-task">
+        <header><h3>{{ task.name }}</h3>
+        {% if task.last_id %}<a class="status {{ task.status }}" href="{{ path }}?operation={{ task.last_id }}#task-result">{{
+          "Ждёт окна" if task.status == "queued" and task.waiting_window else
+          "Ждёт предварительное задание" if task.status == "queued" and task.waiting_dependency else
+          "Ждёт эксклюзивного запуска" if task.status == "queued" and task.waiting_exclusive else
+          operation_labels[task.status] }}</a>{% endif %}</header>
+        {% if task.predecessor_name %}<p>После задания «{{ task.predecessor_name }}»</p>{% endif %}
+        {% if task.exclusive %}<p>Эксклюзивный запуск</p>{% endif %}
+        <p>{{ modes[task.effective_mode] }} · {{ task.scope or "Весь проект" }}
+           {% if task.effective_platform != "any" %} · {{ "Windows" if task.effective_platform == "windows" else "Linux" }}{% endif %}</p>
+        {% if task.profile_name %}<p>Профиль оценки · {{ task.profile_name }}</p>{% endif %}
+        {% if task.next_at %}<p>{% if task.interval_minutes %}Каждые {{ task.interval_minutes }} мин · {% else %}Однократно · {% endif %}следующий запуск <time datetime="{{ task.next_at.isoformat() }}">{{ task.next_local.strftime("%d.%m.%Y %H:%M") }} {{ task.window_policy.timezone }}</time></p>
+        {% elif task.interval_minutes or task.scheduled_start %}<p>Расписание приостановлено</p>
+        {% else %}<p>Ручной запуск</p>{% endif %}
+        {% if task.export_directory %}<p>Автовыгрузка · {{ task.export_directory }} · {{ task.export_format | upper }}{% if task.report_template_name %} · {{ task.report_template_name }}{% endif %}</p>{% endif %}
+        {% if task.window_policy.allow or task.window_policy.deny %}<p>Окна запуска · {{ task.window_policy.timezone }}</p>{% endif %}
+        {% if can_manage %}
+        <div class="operations-actions">
+          <a href="{{ path }}?edit={{ task.id }}#task-create">Изменить</a>
+          {% if task.status in ("queued", "running") %}
+            {% if task.status == "queued" %}
+            <form method="post" action="{{ path }}/{{ task.id }}/cancel"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary">Снять с очереди</button></form>
+            {% endif %}
+          {% else %}
+          <form method="post" action="{{ path }}/{{ task.id }}/start"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary">Запустить</button></form>
+          {% endif %}
+          {% if task.interval_minutes or task.scheduled_start %}<form method="post" action="{{ path }}/{{ task.id }}/{{ 'pause' if task.next_at else 'resume' }}">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary">{{ "Приостановить расписание" if task.next_at else "Возобновить расписание" }}</button>
+          </form>{% endif %}
+        </div>{% endif %}
+      </li>
+    {% endfor %}</ul>
+    {% else %}<p class="workspace-empty">Для проекта пока нет заданий.</p>{% endif %}
+  </section>
+  {% if can_manage %}
+  <section class="panel operations-create" id="task-create" aria-labelledby="task-title">
+    <h2 id="task-title">{{ "Настройки задания" if edit else "Новое задание" }}</h2>
+    {% if form_error %}<p class="alert" role="alert">{{ form_error }}</p>{% endif %}
+    <form method="post" action="{{ path }}{% if edit %}/{{ edit }}/edit{% endif %}">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label for="task-name">Название</label>
+      <input id="task-name" name="name" value="{{ draft.get('name', '') }}" placeholder="Аудит офисного сегмента" maxlength="120" required>
+      {% if profiles %}
+      <label for="task-profile">Профиль оценки</label>
+      <select id="task-profile" name="assessment_profile_id" aria-describedby="task-profile-help">
+        <option value="">Индивидуальные параметры</option>
+        {% for item in profiles %}<option value="{{ item.id }}"{% if draft.assessment_profile_id | string == item.id | string %} selected{% endif %}>{{ item.name }} · {{ modes[item.mode] }}</option>{% endfor %}
+      </select>
+      <small id="task-profile-help">Общий профиль задаёт режим, платформу и нагрузку. Диапазон и расписание задаются в этом задании.</small>
+      {% endif %}
+      <label for="task-mode">Режим</label>
+      <select id="task-mode" name="mode" aria-describedby="mode-help"><option value="inventory">Сводка сети</option>
+        {% if not project.training %}<option value="signed_exports"{% if draft.mode == "signed_exports" %} selected{% endif %}>Приём подписанных выгрузок</option>
+        <option value="pipeline"{% if draft.mode == "pipeline" %} selected{% endif %}>Импорт → оценка → отчёт</option>
+        <option value="managed_inventory"{% if draft.mode == "managed_inventory" %} selected{% endif %}>Сетевая инвентаризация</option>{% endif %}
+      </select>
+      <small id="mode-help">Цепочка проверяет подписи выгрузок, оценивает собранные характеристики, сохраняет готовые оценки и выпускает сводный отчёт.</small>
+      {% if not project.training %}
+      <label for="task-inventory-group">Группа сетевой инвентаризации</label>
+      <select id="task-inventory-group" name="inventory_group" aria-describedby="inventory-group-help">
+        <option value="">Выберите группу для сетевой инвентаризации</option>
+        {% for key, group in inventory_groups.items() %}
+        <option value="{{ key }}"{% if draft.inventory_group == key %} selected{% endif %}>{{ group.name }}{% if group.windows %} · Windows {{ group.windows.username }}{% if group.windows.file_roots %} · поиск по файлам{% endif %}{% endif %}{% if group.linux %} · Linux {{ group.linux.username }}{% endif %}{% if group.directory %} · AD через LDAPS{% endif %}{% if group.services %} · {{ group.services | length }} сервисов{% endif %}</option>
+        {% endfor %}
+      </select>
+      <small id="inventory-group-help">{{ inventory_error or ("Группа задаёт сети, учётные записи и, при настройке, каталоги поиска ПО по файлам Windows." if inventory_groups else "Группы задаёт администратор сервера в AUDIT_MANAGED_INVENTORY_FILE.") }}</small>
+      {% endif %}
+      <label for="task-scope">Область по IP</label>
+      <input id="task-scope" name="scope" value="{{ draft.get('scope', '') }}" maxlength="128" placeholder="Например, 10.20.1.0/24" aria-describedby="scope-help">
+      <small id="scope-help">Один IP, подсеть CIDR или диапазон вида 10.20.1.5-10.20.1.49. Для сетевой инвентаризации область обязательна.</small>
+      {% if not project.training %}<label for="task-platform">Платформа</label>
+      <select id="task-platform" name="platform" aria-describedby="platform-help">
+        <option value="any">Любая из настроенных</option>
+        <option value="windows"{% if draft.platform == "windows" %} selected{% endif %}>Windows</option>
+        <option value="linux"{% if draft.platform == "linux" %} selected{% endif %}>Linux</option>
+      </select>
+      <small id="platform-help">Фильтр действует при сетевой инвентаризации и приёме выгрузок. Сводка сети показывает все известные типы устройств.</small>{% endif %}
+      <label for="task-interval">Интервал запуска, мин</label>
+      <input id="task-interval" name="interval" type="number" min="0" max="43200" value="{{ draft.get('interval', 0) }}" required aria-describedby="interval-help">
+      <small id="interval-help">0 — вручную или однократно в указанное время. Например, 60 — каждый час.</small>
+      <label for="task-start-at">Дата и время первого запуска</label>
+      <input id="task-start-at" name="start_at" type="datetime-local" value="{{ draft.get('start_at', '') }}" aria-describedby="task-start-help">
+      <small id="task-start-help">Укажите время в часовом поясе задания. Запуск учитывает разрешённые окна.</small>
+      <label for="task-export-directory">Подпапка для автоматической выгрузки</label>
+      <input id="task-export-directory" name="export_directory" maxlength="80" value="{{ draft.get('export_directory') or '' }}" aria-describedby="task-export-help">
+      <small id="task-export-help">Имя существующей папки в каталоге отчётов сервера. Пустое поле отключает выгрузку.</small>
+      <label for="task-export-format">Формат выгрузки</label>
+      <select id="task-export-format" name="export_format">
+        {% for format in ("pdf", "html", "xml") %}
+        <option value="{{ format }}" {% if draft.get('export_format', 'pdf') == format %}selected{% endif %}>{{ format | upper }}</option>
+        {% endfor %}
+      </select>
+      {% if pdf_html_templates %}
+      <label for="task-report-template">Шаблон автоматической выгрузки</label>
+      <select id="task-report-template" name="report_template_id" aria-describedby="task-report-template-help">
+        <option value="">Полный отчёт</option>
+        {% for item in pdf_html_templates %}<option value="{{ item.id }}"{% if draft.report_template_id | string == item.id | string %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
+      </select>
+      <small id="task-report-template-help">Шаблон доступен для PDF и HTML. Параметры шаблона сохраняются вместе с запуском.</small>
+      {% endif %}
+      <details class="task-window-editor"{% if edit or form_error %} open{% endif %}>
+        <summary>Окна обслуживания и нагрузка</summary>
+        <label for="task-zone">Часовой пояс</label>
+        <input id="task-zone" name="timezone" value="{{ draft.get('timezone', 'UTC') }}" maxlength="64" required aria-describedby="zone-help">
+        <small id="zone-help">Используйте имя IANA, например Asia/Irkutsk.</small>
+        <label for="task-allow">Разрешённые окна</label>
+        <textarea id="task-allow" name="allow_text" rows="2" maxlength="480" placeholder="1-5 22:00-06:00" aria-describedby="window-help">{{ draft.get('allow_text', '') }}</textarea>
+        <small id="window-help">Одна запись на строку. 1 — понедельник, 7 — воскресенье. Диапазон может перейти через полночь. Пустой список разрешает запуск в любое время.</small>
+        <label for="task-deny">Запретные интервалы</label>
+        <textarea id="task-deny" name="deny_text" rows="2" maxlength="480" placeholder="7 01:00-03:00" aria-describedby="deny-help">{{ draft.get('deny_text', '') }}</textarea>
+        <small id="deny-help">Запреты имеют приоритет. Окна ограничивают начало задания, в том числе при ручном запуске.</small>
+        <label for="task-parallelism">Одновременных источников</label>
+        <input id="task-parallelism" name="parallelism" type="number" min="1" max="4" value="{{ draft.get('parallelism', 4) }}" required aria-describedby="parallelism-help">
+        <small id="parallelism-help">Меньшее число снижает нагрузку на файловые источники и обработчик OVAL.</small>
+      </details>
+      <details class="task-window-editor"{% if draft.after_task_id or draft.exclusive %} open{% endif %}>
+        <summary>Порядок выполнения</summary>
+        <label for="task-predecessor">Предварительное задание</label>
+        <select id="task-predecessor" name="after_task_id" aria-describedby="task-predecessor-help">
+          <option value="">Без зависимости</option>
+          {% for task in tasks if task.id != edit %}<option value="{{ task.id }}"{% if draft.after_task_id | string == task.id | string %} selected{% endif %}>{{ task.name }}</option>{% endfor %}
+        </select>
+        <small id="task-predecessor-help">Этот запуск начнётся после успешного завершения последнего запуска выбранного задания. Запустите его вручную или по расписанию.</small>
+        <label><input type="checkbox" name="exclusive" value="true"{% if draft.exclusive %} checked{% endif %}> Эксклюзивный запуск</label>
+        <small>Дожидается свободных воркеров и временно приостанавливает выдачу других проектных заданий.</small>
+      </details>
+      <button class="operations-submit">Сохранить задание</button>
+      {% if edit %}<a href="{{ path }}">Отменить редактирование</a>{% endif %}
+    </form>
+  </section>
+  {% endif %}
+<section class="panel operations-history" aria-labelledby="task-history">
+  <h2 id="task-history">История запусков</h2>
+  {% if runs %}<div class="scroll"><table>
+    <thead><tr><th scope="col">Задание</th><th scope="col">Статус</th><th scope="col">Поставлено в очередь</th><th scope="col">Завершено</th></tr></thead>
+    <tbody>{% for run in runs %}<tr>
+      <td><a href="{{ path }}?operation={{ run.id }}#task-result">{{ run.name }}</a></td>
+      <td><span class="status {{ run.status }}">{{ operation_labels[run.status] }}</span></td>
+      <td><time datetime="{{ run.created_at.isoformat() }}">{{ run.created_at.strftime("%d.%m.%Y %H:%M %Z") }}</time></td>
+      <td>{% if run.finished_at %}<time datetime="{{ run.finished_at.isoformat() }}">{{ run.finished_at.strftime("%d.%m.%Y %H:%M %Z") }}</time>{% else %}—{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>{% else %}<p class="workspace-empty">Запусков пока нет.</p>{% endif %}
+</section>
+</div>
+{% endblock %}

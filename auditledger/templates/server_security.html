@@ -1,0 +1,28 @@
+{% extends "workspace.html" %}
+{% block title %}Безопасность сервера · AuditLedger{% endblock %}
+{% block workspace %}
+<a class="back" href="/settings">← Настройки сервера</a>
+<header class="workspace-heading">
+  <div><h1>Безопасность сервера</h1><p>Политика входа для администраторов сервера и проектов.</p></div>
+</header>
+{% if saved %}<p class="operations-note" role="status">Политика входа сохранена.</p>{% endif %}
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<section class="panel" aria-labelledby="mfa-heading">
+  <h2 id="mfa-heading">Двухэтапная аутентификация</h2>
+  <p>Требование для администраторов <strong>{{ "включено" if required else "выключено" }}</strong>.</p>
+  <p>При включении сеансы администраторов, открытые только по паролю, завершатся. При выключении администраторы без подключённого фактора смогут войти по паролю. Подключёнными факторами управляют в настройках учётной записи.</p>
+  {% if user.mfa_state == "verified" %}
+  <form class="stack" method="post" action="/settings/security">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <input type="hidden" name="mode" value="{{ 'optional' if required else 'required' }}">
+    <label>Текущий пароль<input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+    <label for="security-otp">Свежий код из приложения</label>
+    <input id="security-otp" name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" aria-describedby="security-otp-help" required>
+    <p class="muted" id="security-otp-help">Дождитесь следующего кода, если текущий уже использован для входа.</p>
+    <button>{{ "Сделать MFA необязательной" if required else "Сделать MFA обязательной" }}</button>
+  </form>
+  {% else %}
+  <p class="operations-note">Для изменения политики подготовьте подключение командой <code>mfa-prepare</code> на сервере, активируйте фактор и войдите с подтверждением кода.</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Аудит {{ snapshot.asset }} · AuditLedger</title>
+<style>
+{% include "_report_theme.html" %}
+  * { box-sizing:border-box; }
+  body { margin:0; color:var(--report-ink); background:var(--report-paper); font:1rem/1.55 system-ui,sans-serif; }
+  header { background:var(--report-graphite); color:white; padding:clamp(1.5rem,4vw,3rem) 0;
+           border-bottom:5px solid var(--report-gold); }
+  header p:first-child { color:var(--report-gold); font-weight:700; }
+  .frame { width:min(70rem,calc(100% - 2rem)); margin-inline:auto; }
+  main { padding-block:1.5rem 4rem; }
+  h1,h2,h3,p,dl,figure { margin:0; }
+  h1 { font-size:clamp(1.8rem,4.3vw,3.25rem); line-height:1.12; margin-block:.45rem; overflow-wrap:anywhere; }
+  h2 { font-size:1.35rem; line-height:1.25; }
+  .muted { color:var(--report-muted); }
+  header .muted { color:#e5e1d8; }
+  .top { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:1rem; margin-bottom:1.25rem; }
+  .card, main > details { padding:1.1rem; background:white; border:1px solid var(--report-line); border-radius:.5rem; }
+  .contents { margin-bottom:1.25rem; border-inline-start:4px solid var(--report-gold); }
+  .contents ul { display:flex; flex-wrap:wrap; gap:.35rem 1.15rem; padding:0; margin:.65rem 0 0; list-style:none; }
+  .contents a { display:inline-block; padding-block:.25rem; }
+  main > details { margin-block:.65rem; padding-block:0; }
+  main > details:target { border-color:var(--report-link); }
+  details[open] > summary { border-bottom:1px solid var(--report-line); margin-bottom:.75rem; }
+  summary { padding-block:.72rem; cursor:pointer; min-height:44px; overflow-wrap:anywhere; font-weight:650; }
+  summary::marker, summary:hover { color:var(--report-link); }
+  .interior { padding-block:0 .85rem; }
+  .scroll { overflow:auto; margin-top:.65rem; }
+  table { width:100%; border-collapse:collapse; font-size:.92rem; text-align:left; }
+  th,td { padding:.55rem .6rem; border-bottom:1px solid var(--report-line); vertical-align:top; overflow-wrap:anywhere; }
+  th { color:var(--report-muted); font-size:.8rem; }
+  thead th { background:var(--report-graphite); color:white; }
+  tbody tr:nth-child(even):not(.critical) { background:var(--report-stripe); }
+  tr.critical { background:#fbe6ea; color:#76172b; }
+  .critical { --tone:#831e2f; --tint:#fbe6ea; }
+  .high { --tone:#8a3516; --tint:#fcebdd; }
+  .medium { --tone:#664d03; --tint:#fff4d0; }
+  .low { --tone:#225271; --tint:#e7f1f8; }
+  .info { --tone:#514c40; --tint:#f2eee3; }
+  .level { color:var(--tone); background:var(--tint); padding:.1rem .35rem; border-radius:.26rem; font-weight:600; }
+  .chart { display:grid; gap:.55rem; margin-top:.85rem; }
+  .bar { display:grid; align-items:center; grid-template-columns:7.2rem minmax(1rem,1fr) 2.7rem; gap:.55rem; font-size:.84rem; }
+  .bar span:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+  meter { width:100%; height:.7rem; appearance:none; accent-color:var(--tone); }
+  meter::-webkit-meter-bar { background:var(--tint); border:0; border-radius:3px; }
+  meter::-webkit-meter-optimum-value { background:var(--tone); }
+  meter::-moz-meter-bar { background:var(--tone); }
+  .product { border-top:1px solid var(--report-line); }
+  .cve { padding:.1rem .75rem; border-left:3px solid var(--report-line); }
+  .cve [id] { scroll-margin-block-start:2rem; }
+  .cve + .cve { margin-top:.15rem; }
+  .cve p + p { margin-top:.45rem; }
+  .cve summary { font-weight:550; }
+  code { font-size:.87em; overflow-wrap:anywhere; }
+  .topology { width:100%; max-width:48rem; display:block; margin-block:.5rem; }
+  @media(max-width:48rem) { .top { grid-template-columns:minmax(0,1fr); } .card,main > details { padding-inline:.75rem; } }
+</style>
+</head>
+<body>
+<header><div class="frame">
+  <p>AuditLedger</p>
+  <h1>Аудит {{ snapshot.asset }}</h1>
+  <p class="muted">{{ snapshot.hostname }} · {{ report.os }} · {{ report.facts_captured_at or snapshot.captured_at or "—" }}</p>
+  {% if report.reassessment %}
+  <p class="muted">Пересчёт сохранён {{ snapshot.captured_at }}. Исходный снимок {{ report.reassessment.origin_snapshot_id }}.</p>
+  {% endif %}
+</div></header>
+<main class="frame">
+  <nav class="card contents" aria-labelledby="contents-title">
+    <h2 id="contents-title">Содержание</h2>
+    <ul>
+      <li><a href="#overview">Сводка рисков</a></li>
+      <li><a href="#assignment">Точность присвоения</a></li>
+      <li><a href="#applications">Приложения и компоненты</a></li>
+      <li><a href="#vulnerabilities">Уязвимости</a></li>
+      <li><a href="#topology">Топология и порты</a></li>
+      <li><a href="#processes">Процессы</a></li>
+      <li><a href="#configuration">Конфигурация</a></li>
+      <li><a href="#accounts-services">Учётные записи и службы</a></li>
+      <li><a href="#file-control">Контроль файлов</a></li>
+      <li><a href="#file-inventory">Полная инвентаризация</a></li>
+      {% if audit.version_disagreements %}<li><a href="#version-disagreements">Расхождения версий</a></li>{% endif %}
+    </ul>
+  </nav>
+  {% if audit.version_disagreements %}
+  <details id="version-disagreements"><summary>Расхождения версий ПО · {{ audit.version_disagreements | length }}</summary>
+    <div class="interior">
+      {% for row in audit.version_disagreements %}<p><strong>{{ row.product }} · {{ row.vendor }}</strong>
+      {% for source in version_evidence_labels({"version_evidence": row.observations}) %}<br>{{ source }}{% endfor %}</p>
+      {% endfor %}
+    </div>
+  </details>
+  {% endif %}
+  {% macro identifiers(cves, bdus, fallback="—") %}
+    {% if bdus %}<span>{% for code in bdus %}<a href="https://bdu.fstec.ru/vul/{{ code.split(':')[-1] }}">{{ code }}</a>{{ ", " if not loop.last }}{% endfor %}</span>{% if cves %}<br>{% endif %}{% endif %}
+    {% if cves or not bdus %}<span>{% for code in cves %}<a href="https://www.cve.org/CVERecord?id={{ code }}">{{ code }}</a>{{ ", " if not loop.last }}{% else %}{{ fallback }}{% endfor %}</span>{% endif %}
+  {% endmacro %}
+  <div class="top" id="overview">
+    <section class="card">
+      <h2>ПО с наивысшим риском</h2>
+      <div class="scroll"><table><thead><tr><th>Продукт и версия</th><th>Макс. риск</th><th>БДУ / CVE</th></tr></thead><tbody>
+      {% for (name, version), rows in groups[:5] %}
+      <tr class="{{ rows[0].severity }}"><td><strong>{{ name }}</strong><br>{{ version }}</td><td><span class="level">{{ severity[rows[0].severity] }}</span></td><td>{{ source_counts(rows) | join(" / ") }}</td></tr>
+      {% else %}<tr><td colspan="3">Совпадений по проверенным версиям нет.</td></tr>{% endfor %}
+      </tbody></table></div>
+    </section>
+    <figure class="card">
+      <h2>Совпадения по риску</h2>
+      <div class="chart">{% for level,label in severity.items() %}
+      <div class="bar {{ level }}"><span>{{ label }}</span><meter min="0" max="{{ chart_max }}" value="{{ chart[level] }}" aria-label="{{ label }}"></meter><span>{{ chart[level] }}</span></div>
+      {% endfor %}</div>
+    </figure>
+  </div>
+  {% if audit.catalogs and audit.catalogs.bdu %}<p class="muted">БДУ ФСТЭК · {{ "полная выгрузка" if audit.catalogs.bdu.coverage == "complete" else "выборка" }} · {{ audit.catalogs.bdu.record_count | default("—") }} карточек.</p>{% endif %}
+  <details id="assignment">
+    <summary>Точность присвоения</summary>
+    <div class="interior">
+      <p><strong>Подтверждено по версии.</strong> Определены установленный продукт или системный файл, версия и применимая платформа. Версия входит в диапазон из бюллетеня.</p>
+      <p><strong>Предварительное совпадение.</strong> Продукт, издатель и версия совпали по метаданным найденного файла. Регистрация либо дополнительные условия поставщика требуют сверки.</p>
+      <p><strong>Недостаточно данных.</strong> Для присвоения требуется подтверждённая идентификация и сравнимая версия. Запись БДУ сопоставляется по типизированной ссылке на CVE.</p>
+    </div>
+  </details>
+  <details id="applications">
+    <summary>Приложения и компоненты</summary>
+    <div class="interior scroll"><table><thead><tr><th>Продукт и издатель</th><th>Версия</th><th>CVE и БДУ</th></tr></thead><tbody>
+    {% for item in applications %}
+      <tr><td>{{ item.name }}<br><span class="muted">{{ item.vendor }}</span></td><td>{{ item.version or "—" }}</td>
+      <td>{{ identifiers(item.ids,item.bdu_ids,application_state[item.status]) }}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+  </details>
+  <details id="vulnerabilities">
+    <summary>Карточки уязвимостей · {{ matches | length }}</summary>
+    <div class="interior">
+      <p class="muted">Карточка начинается с применимого БДУ. CVE проверяется дополнительно или используется самостоятельно, когда применимого БДУ нет.</p>
+      <details><summary>Указатель уязвимостей Windows по риску</summary>
+        <div class="interior scroll"><table><thead><tr><th>Карточка в отчёте</th><th>Риск</th><th>Источники</th></tr></thead><tbody>
+          {% for item in windows_items %}
+          <tr><td><a href="#{{ anchor(item) }}">{{ card_heading(item) }}</a></td><td><span class="level {{ item.severity }}">{{ severity[item.severity] }}</span></td>
+            <td>{% for code in source_codes(item) %}<a href="{{ source_url(code) }}">{{ code }}</a>{{ ' · ' if not loop.last }}{% endfor %}</td></tr>
+          {% else %}<tr><td colspan="3">{{ audit.os_catalog_note or "В снимке нет записей о системных совпадениях." }}</td></tr>{% endfor %}
+        </tbody></table></div>
+      </details>
+      {% for (name, version), rows in groups %}
+      <details class="product"><summary>{{ name }} {{ version }} · {{ rows | length }} CVE</summary>
+        {% for item in rows %}
+        {% set primary=item.get("primary_bdu",{}) %}
+        <details class="cve"><summary><span class="level {{ item.severity }}">{{ card_heading(item) }}</span> {{ primary.title or item.title or name }}</summary>
+          <div class="interior" id="{{ anchor(item) }}">
+            <p>{{ primary.description or item.description or "Описание недоступно в сохранённой редакции." }}</p>
+            <p><strong>Диапазон {{ 'БДУ' if item.id.startswith('BDU:') else 'CVE' }}</strong> {{ affected_range_labels(item.range) | join(' · ') }}. {{ item.evidence or "" }}</p>
+            {% if item.oval_id %}<p><strong>Определение OVAL</strong> {{ item.oval_id }}</p>{% endif %}
+            {% if primary.version_criterion or primary.platform_criterion %}<p><strong>Критерии БДУ</strong>{% if primary.version_criterion %} · версия {{ primary.version_criterion }}{% endif %}{% if primary.platform_criterion %} · платформа {{ primary.platform_criterion }}{% endif %}</p>{% endif %}
+            <p><strong>Точность присвоения</strong> {{ assignment_label(item) }}</p>
+            {% for source in version_evidence_labels(item) %}<p><strong>Источник версии</strong> {{ source }}</p>{% endfor %}
+            <p><strong>Устранение</strong> {{ report_remediation(item) }}</p>
+            {% if item.workaround %}<p><strong>Временная мера поставщика</strong> {{ item.workaround }}</p>{% endif %}
+            <p>{{ identifiers([] if item.id.startswith("BDU:") else [item.id], item.bdu_ids) }}</p>
+            {% if item.referenced_cves %}<p>Ссылки из карточки БДУ без присвоения · {{ item.referenced_cves | join(", ") }}</p>{% endif %}
+            {% for link in item.advisories %}<p><a href="{{ link }}">Бюллетень поставщика {{ loop.index }}</a></p>{% endfor %}
+          </div>
+        </details>
+        {% endfor %}
+      </details>
+      {% endfor %}
+    </div>
+  </details>
+  {% if audit.applicability_review %}
+  <details id="applicability-review">
+    <summary>Уточнение применимости · {{ audit.applicability_review | length }}</summary>
+    <div class="interior scroll"><table>
+      <thead><tr><th>Источник</th><th>Наблюдаемая версия</th><th>Решение</th></tr></thead>
+      <tbody>{% for item in audit.applicability_review %}
+      <tr><td><a href="{{ source_url(item.id) }}">{{ item.id }}</a></td><td>{{ item.product }} {{ item.version }}</td>
+        <td><strong>{{ applicability_labels[item.status] }}.</strong> {{ item.reason }}
+          {% for criterion in review_criteria(item) %}{% if criterion %}<br>{{ criterion }}{% endif %}{% endfor %}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endif %}
+  {% set fallback = report.get('linux_cpe') %}
+  {% if fallback %}
+  <details id="linux-cpe" open><summary>Сопоставление Linux по CPE</summary>
+    <div class="interior"><p><code>{{ fallback.cpe }}</code> · {{ fallback.revision or 'Каталог NVD недоступен' }}</p>
+      {% if fallback.findings %}<ul>{% for item in fallback.findings %}
+      <li>Вероятно · <a href="https://nvd.nist.gov/vuln/detail/{{ item.id }}">{{ item.id }}</a> · {{ item.reason }}</li>
+      {% endfor %}</ul>{% elif fallback.status == 'evaluated' %}<p>В проверенной редакции точных совпадений CPE нет.</p>{% endif %}
+    </div>
+  </details>
+  {% endif %}
+  <details id="topology">
+    <summary>Топология сети и порты</summary>
+    <div class="interior">
+      <svg class="topology" viewBox="0 0 600 106" role="img" aria-label="Подтверждённое соединение сервера с узлом {{ snapshot.asset }}">
+        <rect x="1" y="12" width="217" height="74" rx="8" fill="var(--report-wash)" stroke="var(--report-graphite)"/>
+        <rect x="382" y="12" width="217" height="74" rx="8" fill="var(--report-wash)" stroke="var(--report-graphite)"/>
+        <path d="M218 49H380m-8 -5 8 5-8 5" stroke="var(--report-graphite)" stroke-width="2" fill="none"/>
+        <text x="17" y="54" fill="var(--report-ink)" font-size="15">Сервер AuditLedger</text>
+        <text x="298" y="39" text-anchor="middle" fill="var(--report-muted)" font-size="13">{{ snapshot.transport | upper }}</text>
+        <text x="399" y="54" fill="var(--report-ink)" font-size="15">{{ snapshot.asset }}</text>
+      </svg>
+      {% if audit.topology %}<p>{{ audit.topology.scope }} · {{ audit.topology.method }} · обнаружено узлов {{ audit.topology.discovered }}</p>{% endif %}
+      <div class="scroll"><table><thead><tr><th>Сокет</th><th>Процесс</th><th>Доступ с сервера</th><th>Обоснование</th></tr></thead><tbody>
+      {% for row in ports %}<tr><td>{{ row.protocol }} {{ row.port }}<br>{{ row.ip }}</td><td>{{ row.process or "—" }}</td><td>{{ port_state[row.reachability] }}</td><td><span class="level {{ row.severity }}">{{ severity[row.severity] }}</span><br>{{ row.explanation }}</td></tr>{% endfor %}
+      </tbody></table></div>
+    </div>
+  </details>
+  <details id="processes"><summary>Процессы · {{ processes | length }}</summary>
+    <div class="interior scroll"><table><thead><tr><th>PID и процесс</th><th>Продукт и версия</th><th>Применимость</th></tr></thead><tbody>
+    {% for row in processes %}<tr><td>{{ row.pid }} · {{ row.name }}<br><code>{{ row.path }}</code></td><td>{{ row.product }} {{ row.version }}</td><td>{{ process_labels(row) }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  </details>
+  <details id="configuration"><summary>Конфигурация и парольная политика</summary><div class="interior">
+    {% for item in findings %}<details><summary><span class="level {{ item.severity }}">{{ severity[item.severity] }}</span> {{ item.title }}</summary><p>{{ item.evidence }}</p><p>{{ item.remediation }}</p></details>{% endfor %}
+    <div class="scroll"><table><thead><tr><th>Параметр</th><th>Значение</th></tr></thead><tbody>
+      {% for key,val in values.password_policy.get("values", {}).items() %}<tr><td>{{ key }}</td><td>{{ val }}</td></tr>{% endfor %}
+    </tbody></table></div>
+  </div></details>
+  <details id="accounts-services"><summary>Учётные записи и службы</summary><div class="interior">
+    {% for title, entries in [("Локальные учётные записи",accounts),("Локальные группы",values.local_accounts.groups)] %}
+    <details><summary>{{ title }} · {{ entries | length }}</summary>
+    {% for row in entries %}<details><summary>{{ row.name }}</summary><div class="interior scroll"><table><tbody>{% for key,val in row.items() %}<tr><th>{{ key }}</th><td>{{ val }}</td></tr>{% endfor %}</tbody></table></div></details>{% endfor %}
+    </details>{% endfor %}
+    <details><summary>Службы · {{ services | length }}</summary>
+      <div class="interior scroll"><table><thead><tr><th>Имя и состояние</th><th>Запуск / учётная запись</th><th>Бинарный файл</th><th>Находки</th></tr></thead><tbody>
+        {% for row in services %}<tr><td>{{ row.name }} · {{ row.state }}</td><td>{{ row.startup }} · {{ row.identity or '—' }}</td><td><code>{{ row.binary or '—' }}</code></td>
+          <td>{{ identifiers(row.assessment.ids,row.assessment.bdu_ids) }}{% if row.path_risk %}<br>Путь запуска требует проверки{% endif %}</td></tr>{% endfor %}
+      </tbody></table></div>
+    </details>
+  </div></details>
+  <details id="file-control"><summary>Контроль файлов</summary><div class="interior">
+    {% set scope=report.software_coverage.files if report.software_coverage else none %}
+    {% if scope and scope.all_local_disks %}<p>Фиксированные диски {{ scope.roots | join(", ") }} · {{ coverage_labels.get(scope.status, '—') }} · файлов {{ scope.files_seen }} · каталогов {{ scope.directories_seen }} · ошибок чтения {{ scope.errors | default(0) }} · точек перенаправления пропущено {{ scope.reparse_skipped }}.</p>
+    {% if scope.passes %}<p>Проходов {{ scope.passes }} · данные собраны с {{ scope.started_at }} по {{ scope.observed_at }}.
+    {% if scope.continuation_pending %}Следующий запуск продолжит обход с <code>{{ scope.continuation_directory }}</code>.{% endif %}</p>{% endif %}
+    {% elif scope and scope.roots %}<p>Область файлового сбора · {{ scope.roots | join(", ") }}.</p>
+    {% else %}<p>В снимке отсутствует подтверждение обхода фиксированных дисков.</p>{% endif %}
+    <div class="scroll"><table><thead><tr><th>Продукт</th><th>Версия</th><th>Путь обнаружения</th><th>БДУ и CVE</th></tr></thead><tbody>
+      {% for row in files %}{% set result=assessment_for(row) %}{% if result.ids or result.bdu_ids %}
+      <tr><td>{{ row.name }}</td><td>{{ row.version }}</td><td>{% for item in row.evidence or [] %}<code>{{ item.reference }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{{ identifiers(result.ids,result.bdu_ids) }}</td></tr>
+      {% endif %}{% endfor %}
+    </tbody></table></div>
+    <p>Все позиции файлового сбора включены в <a href="#file-inventory">полную инвентаризацию</a>.</p>
+    {% if control_files %}<details><summary>Подпись и SHA-256 контрольных системных файлов</summary>
+      <div class="interior scroll"><table><thead><tr><th>Файл</th><th>Версия и подпись</th><th>SHA-256</th><th>БДУ / CVE</th></tr></thead><tbody>
+        {% for row in control_files %}<tr><td><code>{{ row.path }}</code></td><td>{{ row.version or '—' }} · {{ row.signature or row.status or '—' }}</td><td><code>{{ row.sha256 or '—' }}</code></td>
+          <td>{% for finding in row.findings %}<a href="#{{ anchor(finding) }}">{{ card_heading(finding) }}</a>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td></tr>{% endfor %}
+      </tbody></table></div>
+    </details>{% endif %}
+  </div></details>
+  <details id="file-inventory"><summary>Полная инвентаризация ПО</summary><div class="interior">
+    <div class="scroll"><table><thead><tr><th>Название</th><th>Версия</th><th>Доказательство</th><th>CVE и БДУ</th></tr></thead><tbody>
+    {% for row in software %}{% set result=assessment_for(row) %}
+    <tr><td>{{ row.name }}</td><td>{{ row.version or "—" }}</td><td>{% for item in row.evidence or [] %}<code>{{ item.reference }}</code>
+    {% if item.observed_at %} · <time datetime="{{ item.observed_at }}">{{ item.observed_at }}</time>{% endif %}
+    {% if item.previous_pass %} · предыдущий проход{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{{ identifiers(result.ids,result.bdu_ids,application_state[result.status]) }}</td></tr>
+    {% endfor %}
+    </tbody></table></div>
+  </div></details>
+</main>
+</body>
+</html>

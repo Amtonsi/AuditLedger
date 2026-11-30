@@ -1,0 +1,77 @@
+x-app: &app
+  build:
+    context: .
+    target: api
+  environment:
+    AUDIT_DATABASE_URL: postgresql://audit_runtime:${AUDIT_DB_APP_PASSWORD:?set AUDIT_DB_APP_PASSWORD}@db:5432/audit
+  security_opt:
+    - no-new-privileges:true
+  cap_drop: [ALL]
+  restart: unless-stopped
+
+services:
+  db:
+    image: postgres:17.12-bookworm
+    environment:
+      POSTGRES_DB: audit
+      POSTGRES_USER: audit
+      POSTGRES_PASSWORD: ${AUDIT_DB_PASSWORD:?set AUDIT_DB_PASSWORD}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, audit, -d, audit]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    restart: unless-stopped
+  migrate:
+    <<: *app
+    command: [migrate, --provision-runtime]
+    environment:
+      AUDIT_DATABASE_URL: postgresql://audit:${AUDIT_DB_PASSWORD:?set AUDIT_DB_PASSWORD}@db:5432/audit
+      AUDIT_DB_APP_PASSWORD: ${AUDIT_DB_APP_PASSWORD:?set AUDIT_DB_APP_PASSWORD}
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+  api:
+    <<: *app
+    entrypoint: ["/opt/audit-env/bin/python", "-m", "uvicorn"]
+    command: ["auditledger.app:application", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers", "--no-server-header"]
+    environment:
+      AUDIT_DATABASE_URL: postgresql://audit_runtime:${AUDIT_DB_APP_PASSWORD:?set AUDIT_DB_APP_PASSWORD}@db:5432/audit
+      AUDIT_WORKER_TOKEN: ${AUDIT_WORKER_TOKEN:?set AUDIT_WORKER_TOKEN}
+    ports:
+      - "127.0.0.1:${AUDIT_WEB_PORT:-8080}:8080"
+    healthcheck:
+      test: [CMD, /opt/audit-env/bin/python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2)"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  scheduler:
+    <<: *app
+    command: [scheduler]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+  worker:
+    build:
+      context: .
+      target: worker
+    network_mode: service:api
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    environment:
+      AUDIT_HTTP_ADDR: 127.0.0.1:8080
+      AUDIT_WORKER_TOKEN: ${AUDIT_WORKER_TOKEN:?set AUDIT_WORKER_TOKEN}
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  db-data:

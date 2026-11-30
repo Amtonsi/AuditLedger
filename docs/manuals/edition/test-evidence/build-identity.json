@@ -1,0 +1,27 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "revised-package-integrity.json",
+      "sha256": "09fb08ae70f71448aad9122c144694bea0a96df8a791db7459104f50609fe399"
+    }
+  ],
+  "data": {
+    "version": "0.1.0",
+    "exe": "AuditLedger-0.1.0-Windows-x64-Setup.exe",
+    "bytes": 972771270,
+    "sha256": "d8038ebfe4b15fa49943e2f51c4447d8d2e18df0d1748cb05ce2bea408c26531",
+    "authenticode": "NotSigned",
+    "compared_staged_files": 4000,
+    "comparison_scope": "Generated .pyc cache files excluded",
+    "previous_setup_sha256": "56c6dca76c1e5b4b2e2a7ac8e4ba060d466f91445ca3e5b936bbf5cd8543417c",
+    "changed_file_paths": [
+      "AuditLedger-Guide.html"
+    ],
+    "staged_application_map_measurement": {
+      "sha256": "120317dcbedfba094ee8b9a8c998436b1b58e368137f00fdbb1730fd9a1cff56",
+      "entries": 185,
+      "method": "sha256(sorted JSON canonical map of staged app/auditledger, app/migrations, runtime.py and audit-worker.exe file checksums without Python bytecode)"
+    }
+  }
+}

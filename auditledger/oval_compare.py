@@ -1,0 +1,70 @@
+"""Compare normalized OVAL results without treating missing evidence as a fix."""
+
+from collections import Counter, defaultdict
+
+
+LABELS = {
+    "introduced": ("detected", "Появилось"),
+    "persistent": ("affected", "Осталось"),
+    "resolved": ("completed", "Устранено"),
+    "inconclusive": ("unknown", "Недостаточно данных"),
+    "clear": ("not_detected", "Отсутствовало в обоих отчётах"),
+    "not_applicable": ("not_applicable", "Неприменимо в обоих отчётах"),
+}
+CONFIRMED = {
+    ("false", "true"): "introduced",
+    ("true", "true"): "persistent",
+    ("true", "false"): "resolved",
+    ("false", "false"): "clear",
+    ("not applicable", "not applicable"): "not_applicable",
+}
+REASONS = {
+    "version": "В отчётах разные версии определения.",
+    "ambiguous": "У определения несколько версий. Однозначное сопоставление невозможно.",
+    "missing": "Определение отсутствует в одном из отчётов.",
+    "result": "Проверки не дали сопоставимых результатов.",
+}
+
+
+def by_definition(report):
+    grouped = defaultdict(dict)
+    for row in report["results"]:
+        grouped[row["id"], row["instance"]][row["version"]] = row
+    return grouped
+
+
+def pairs(older, newer):
+    for version in sorted(older.keys() & newer.keys()):
+        yield older[version], newer[version], ""
+    left = sorted(older.keys() - newer.keys())
+    right = sorted(newer.keys() - older.keys())
+    if len(left) == len(right) == 1:
+        yield older[left[0]], newer[right[0]], "version"
+    else:
+        for version in left:
+            yield older[version], None, "ambiguous" if right else "missing"
+        for version in right:
+            yield None, newer[version], "ambiguous" if left else "missing"
+
+
+def compare(baseline, current):
+    older, newer = by_definition(baseline), by_definition(current)
+    rows = []
+    for identifier, instance in sorted(older.keys() | newer.keys()):
+        for before, after, reason in pairs(older.get((identifier, instance), {}),
+                                           newer.get((identifier, instance), {})):
+            status = "inconclusive"
+            if not reason:
+                status = CONFIRMED.get((before["result"], after["result"]), status)
+                if status == "inconclusive":
+                    reason = "result"
+            related = [item for item in (after, before) if item is not None]
+            rows.append({
+                "id": identifier, "instance": instance, "before": before, "after": after,
+                "title": next((item["title"] for item in related if item["title"]), ""),
+                "references": sorted({ref for item in related for ref in item["references"]}),
+                "status": status, "reason": reason,
+            })
+    order = {status: index for index, status in enumerate(LABELS)}
+    rows.sort(key=lambda row: order[row["status"]])
+    return rows, Counter(row["status"] for row in rows)

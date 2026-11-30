@@ -1,0 +1,63 @@
+{% extends "workspace.html" %}
+{% block title %}Сетевые наблюдения · AuditLedger{% endblock %}
+{% block workspace %}
+<header class="workspace-heading">
+  <h1>Сетевые наблюдения</h1>
+  {% if can_write %}<a class="workspace-primary" href="#observation-import">Добавить наблюдения</a>{% endif %}
+</header>
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if can_write %}
+<section class="panel" id="observation-import">
+  <h2>Загрузка отчёта</h2>
+  <form action="/projects/{{ project_id }}/network" method="post" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label>Источник
+      <select name="source">
+        <option value="nmap">Nmap XML</option>
+        <option value="wireshark">Wireshark capinfos CSV</option>
+        <option value="wireshark-ipv4">Wireshark IPv4 Conversations CSV</option>
+        <option value="wireshark-ipv6">Wireshark IPv6 Conversations CSV</option>
+        <option value="zeek-conn">Zeek conn.log JSON Lines</option>
+        <option value="osquery">osquery · инвентаризация ОС JSON</option>
+      </select>
+    </label>
+    <label>Файл до 240 КиБ<input type="file" name="report" accept=".xml,.csv,.json,.jsonl,.log" required></label>
+    <button>Импортировать</button>
+  </form>
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Последние отчёты</h2>
+  {% for report in reports %}
+    <details>
+      <summary>{{ source_labels[report.source] }} · {{ report.created_at.isoformat(timespec="seconds") }}</summary>
+      <p>SHA-256 исходного отчёта <code>{{ report.sha256 }}</code></p>
+      {% if report.source == "nmap" %}
+        {% if not report.summary.complete %}<p>Отчёт без отметки об успешном завершении.</p>{% endif %}
+        {% if report.summary.hosts %}
+        <div class="scroll"><table>
+          <thead><tr><th>Адреса</th><th>Открытые порты и сервисы по отчёту</th></tr></thead>
+          <tbody>{% for host in report.summary.hosts %}
+            <tr>
+              <td>{{ host.addresses | join(", ") }}</td>
+              <td>{% for port in host.ports %}
+                <div>{{ port.number }}/{{ port.protocol }}{% if port.service %} · {{ port.service }}{% endif %}{% if port.method == "table" %} (по таблице портов){% elif port.method == "probed" %} (по проверке Nmap){% endif %}</div>
+              {% else %}В отчёте отсутствуют{% endfor %}</td>
+            </tr>
+          {% endfor %}</tbody>
+        </table></div>
+        {% else %}<p>В отчёте отсутствуют доступные узлы с IP-адресами.</p>{% endif %}
+      {% elif report.source == 'wireshark' %}
+        <dl class="metadata">
+          <dt>Пакеты</dt><dd>{{ report.summary.packets }}</dd>
+          <dt>Размер захвата</dt><dd>{{ report.summary.capture_bytes }} байт</dd>
+        </dl>
+      {% elif report.source == "osquery" %}
+        <p>Адреса в инвентаризации {{ report.summary.hosts | length }}</p>
+      {% else %}
+        <p>Узлы {{ report.summary.nodes | length }} · связи {{ report.summary.edges | length }}</p>
+      {% endif %}
+    </details>
+  {% else %}<p>Отчёты пока не загружены.</p>{% endfor %}
+</section>
+{% endblock %}

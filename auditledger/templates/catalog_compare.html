@@ -1,0 +1,59 @@
+{% extends "catalog_base.html" %}
+{% block title %}Сравнение редакций · {{ names[source] }} · AuditLedger{% endblock %}
+{% block catalog_content %}
+<header class="catalog-heading">
+  <div><h1>Сравнение редакций</h1><p>{{ names[source] }}</p></div>
+  <a class="secondary" href="{{ url('/catalog', source=source) }}">К каталогу</a>
+</header>
+<section class="panel catalog-panel">
+  {% if delta.error %}<p class="alert" role="alert">{{ delta.error }}</p>{% endif %}
+  {% if delta.revisions | length > 1 %}
+  <form class="catalog-compare" method="get" action="/catalog/compare">
+    <input type="hidden" name="source" value="{{ source }}">
+    {% for name, label, selected in [("baseline", "Ранняя редакция", delta.older), ("current", "Поздняя редакция", delta.newer)] %}
+    <label>{{ label }}
+      <select name="{{ name }}" required>
+        <option value="">Выберите редакцию</option>
+        {% for row in delta.revisions %}
+        <option value="{{ row.id }}"{% if selected and selected.id == row.id %} selected{% endif %}>{{ row.created_at.strftime('%d.%m.%Y %H:%M:%S') }} · {{ row.revision_label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    {% endfor %}
+    <button>Сравнить</button>
+  </form>
+  {% else %}<p>Для сравнения нужны две загруженные редакции.</p>{% endif %}
+</section>
+{% if delta.counts is defined %}
+{% set labels = {"added": "Появились", "changed": "Изменились",
+                 "absent": "Нет в поздней выборке" if delta.newer.coverage == "selection" else "Отсутствуют"} %}
+<section class="panel catalog-panel" aria-labelledby="catalog-changes">
+  <h2 id="catalog-changes">Изменения в каталоге</h2>
+  <p class="catalog-note">Ранняя редакция · {{ "полный снимок" if delta.older.coverage == "complete" else "выборка" }}.
+    Поздняя редакция · {{ "полный снимок" if delta.newer.coverage == "complete" else "выборка" }}.
+    Отсутствие записи показывает разницу в содержимом редакций.</p>
+  <nav class="catalog-tabs" aria-label="Тип изменения">
+    {% for key, label in [("", "Все изменения")] + (labels.items() | list) %}
+    <a href="{{ url('/catalog/compare', source=source, baseline=delta.older.id, current=delta.newer.id, change=key) }}"{% if change == key %} aria-current="true"{% endif %}>
+      {{ label }}{% if key %} · {{ delta.counts.get(key, 0) }}{% endif %}</a>
+    {% endfor %}
+  </nav>
+  {% if delta.changes %}
+  <div class="scroll"><table><thead><tr><th scope="col">Идентификатор</th><th scope="col">Название</th><th scope="col">Изменение</th><th scope="col">Карточки</th></tr></thead><tbody>
+  {% for row in delta.changes %}
+    <tr><td>{{ row.external_id }}</td><td>{{ (row.title or "—") | truncate(220) }}</td>
+      <td>{{ labels[row.status] }}{% if row.edits %}<br>{{ row.edits | join(", ") }}{% endif %}</td>
+      <td>
+        {% if row.before %}<a href="{{ url('/catalog/record/' ~ delta.older.id, source=source, identifier=row.external_id) }}">Ранняя</a>{% endif %}
+        {% if row.after %}<a href="{{ url('/catalog/record/' ~ delta.newer.id, source=source, identifier=row.external_id) }}">Поздняя</a>{% endif %}
+      </td>
+    </tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% else %}<p>Изменений по этому фильтру нет.</p>{% endif %}
+  {% if delta.next_after %}
+  <p><a rel="next" href="{{ url('/catalog/compare', source=source, baseline=delta.older.id, current=delta.newer.id, change=change, after=delta.next_after) }}">Следующая страница</a></p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

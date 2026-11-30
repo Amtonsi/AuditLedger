@@ -1,0 +1,20 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "tests.log",
+      "sha256": "ca7cde290e89ed8b127ac8173147cb21287f78ff6db22bb5ef50ea8b86b68711"
+    }
+  ],
+  "data": {
+    "local_time": "2026-11-30T22:26:03+08:00",
+    "passed": 8,
+    "seconds": 91.487,
+    "confirmed": [
+      "native PowerShell continued within a directory",
+      "initial position was tied to task and authorized asset",
+      "task scheduler resumed from encrypted snapshot",
+      "changing disk fingerprint restarted the fixture"
+    ]
+  }
+}

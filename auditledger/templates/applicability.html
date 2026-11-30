@@ -1,0 +1,124 @@
+{% extends "workspace.html" %}
+{% block title %}Применимость уязвимостей · AuditLedger{% endblock %}
+{% block workspace %}
+{% set status_labels = {"affected": "Применима по фактам", "unaffected": "Условия не выполнены", "unknown": "Недостаточно данных"} %}
+{% set completeness_labels = {"complete": "Полный по отчёту", "partial": "Неполный", "failed": "Сбой сбора"} %}
+{% set methods = {"local_snapshot": "Локальный снимок", "authenticated_export": "Выгрузка из настроенного источника", "manual_inventory": "Ручная инвентаризация", "synthetic": "Учебные данные"} %}
+{% set fact_labels = {"components": "Компонент", "settings": "Настройка", "patches": "Исправление"} %}
+{% set reason_labels = {
+  "collection_failed": "Источник сообщил о сбое сбора.",
+  "record_missing": "Записи нет в текущей редакции загруженного каталога.",
+  "local_rule_required": "Для этого источника требуется отдельное правило с подтверждёнными условиями.",
+  "rule_identity": "Идентификаторы ПО, платформа или поставка не совпали с правилом.",
+  "missing_version": "Точная версия или сборка отсутствует.",
+  "version_outside_rule": "Версия находится за пределами загруженного правила.",
+  "unsupported_version": "Схема версий или пересечение условий требует уточнения.",
+  "condition_missing": "В инвентаре отсутствует необходимый факт.",
+  "condition_false": "Фактическое состояние отличается от необходимого условия.",
+  "local_match": "Версия и дополнительные условия совпали с загруженным правилом.",
+  "catalog_match": "Версия проверена по записи поставщика CVE (CNA).",
+  "catalog_default": "Применён явный или подразумеваемый статус записи вне перечисленных версий.",
+  "record_unavailable": "Запись CVE не опубликована.",
+  "product_identity": "Точное совпадение продукта и поставщика в записи CVE не найдено.",
+  "package_advisory": "Для пакета дистрибутива требуется правило по точной сборке из уведомления поставщика. Уточните источник ПО, если он неизвестен.",
+  "package_identity": "Уточните имя пакета или источник его поставки.",
+  "catalog_conditions": "Запись ограничена компонентами, файлами или функциями. Требуется правило для этих условий.",
+  "platform_unspecified": "Платформа не указана в инвентаризации.",
+  "platform_outside_rule": "Платформа отсутствует среди явно перечисленных в записи.",
+  "catalog_ambiguous": "В записи несколько вариантов условий. Требуется уточнение применимого варианта."
+} %}
+<header class="workspace-heading"><h1>Применимость уязвимостей</h1></header>
+{% if asset %}<p><a href="/projects/{{ project_id }}/network/node-reports?asset={{ asset | urlencode }}">Отчёты узла и OVAL</a></p>{% endif %}
+{% if asset %}<p>Узел <code>{{ asset }}</code> · <a href="/projects/{{ project_id }}/network/applicability">Все отчёты</a></p>{% endif %}
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<section class="panel">
+  <h2>Учебный сценарий</h2>
+  <p>Пример для вымышленного ExampleServer 2.4.4 с включённым компонентом.</p>
+  <ul class="scenario-links">
+    <li><a href="?scenario=affected" {% if scenario == "affected" %}aria-current="true"{% endif %}>Исправление отсутствует</a></li>
+    <li><a href="?scenario=patched" {% if scenario == "patched" %}aria-current="true"{% endif %}>Исправление установлено</a></li>
+    <li><a href="?scenario=incomplete" {% if scenario == "incomplete" %}aria-current="true"{% endif %}>Состояние исправления неизвестно</a></li>
+  </ul>
+</section>
+{% if selected %}
+<section class="panel">
+  <h2>{{ selected.asset }}</h2>
+  <dl class="metadata">
+    <dt>Метод</dt><dd>{{ methods[selected.inventory.method] }}</dd>
+    {% if selected.inventory.import_source %}<dt>Источник</dt><dd>{{ selected.inventory.import_source.name }}</dd>{% endif %}
+    <dt>Статус сбора</dt><dd>{{ completeness_labels[selected.inventory.completeness] }}{% if selected.inventory.collection_detail %} · {{ selected.inventory.collection_detail }}{% endif %}</dd>
+    <dt>Время сбора</dt><dd>{{ selected.inventory.captured_at }}</dd>
+    <dt>Версия механизма</dt><dd>{{ selected.ruleset }}</dd>
+    {% if selected.input_sha256 %}<dt>SHA-256 входного файла</dt><dd><code>{{ selected.input_sha256 }}</code></dd>{% endif %}
+    {% include "collector_evidence.html" %}
+  </dl>
+  <div class="scroll"><table>
+    <thead><tr><th>Запись</th><th>Наблюдавшееся ПО</th><th>Результат</th><th>Основание</th></tr></thead>
+    <tbody>
+    {% for result in selected.results %}
+      {% set product = selected.inventory.checks[loop.index0].product %}
+      {% set evidence = result.evidence %}
+      <tr>
+        <td>{% if result.catalog %}
+          {% set source = "cve" if result.reference.startswith("CVE-") else result.reference[:3] | lower %}
+          <a href="/catalog/record/{{ result.catalog.revision }}?source={{ source }}&amp;identifier={{ result.reference | urlencode }}">{{ result.reference }}</a>
+        {% else %}{{ result.reference }}{% endif %}</td>
+        <td>{{ product.vendor }} · {{ product.product }}<br>
+          {% if product.version %}<code>{{ product.version }}</code>{% else %}Версия неизвестна{% endif %}
+          {% if product.platform %} · {{ product.platform }}{% endif %}
+          {% if product.distribution %} · {{ product.distribution }}{% endif %}
+        </td>
+        <td><span class="status {{ result.status }}">{{ status_labels[result.status] }}</span></td>
+        <td class="applicability-evidence">
+          <div>{{ reason_labels[result.reason] }}</div>
+          <details>
+            <summary>{{ "Загруженное правило" if result.engine == "local" else "Данные каталога" }}</summary>
+            {% if evidence.advisory %}
+            <p>Уведомление по правилу <code>{{ evidence.advisory }}</code></p>
+            <p>{% if evidence.comparison.less_than or evidence.comparison.less_than_or_equal %}Диапазон <code>{{ evidence.comparison.version }}</code>{% else %}Точная версия <code>{{ evidence.comparison.version }}</code>{% endif %}
+              {% if evidence.comparison.less_than %} ≤ версия &lt; <code>{{ evidence.comparison.less_than }}</code>{% endif %}
+              {% if evidence.comparison.less_than_or_equal %} ≤ версия ≤ <code>{{ evidence.comparison.less_than_or_equal }}</code>{% endif %}
+            </p>
+            {% endif %}
+            {% if evidence.conditions %}<ul>
+              {% for condition in evidence.conditions %}
+              <li>{{ fact_labels[condition.fact] }} <code>{{ condition.key }}</code> · ожидалось {{ "да" if condition.expected else "нет" }} · факт {{ "нет данных" if condition.actual is none else ("да" if condition.actual else "нет") }}</li>
+              {% endfor %}
+            </ul>{% endif %}
+            {% if evidence.versions or evidence.alternatives or evidence.default_status %}<pre>{{ evidence | tojson(indent=2) }}</pre>{% endif %}
+            {% if result.catalog %}
+            <p>Редакция каталога {{ result.catalog.revision_label }} · {{ "полный набор" if result.catalog.coverage == "complete" else "выборка" }}</p>
+            <p>ID редакции <code>{{ result.catalog.revision }}</code> · SHA-256 документа <code>{{ result.catalog.sha256 }}</code></p>
+            {% endif %}
+          </details>
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p>Отчёт охватывает {{ selected.results | length }} пар «запись — продукт» из входной инвентаризации.</p>
+</section>
+{% endif %}
+{% if can_write %}
+<section class="panel">
+  <h2>Проверить инвентаризацию</h2>
+  <p>Загрузите сведения об одном узле. Укажите идентификатор CVE, БДУ или БДА для каждой пары с продуктом. Для связи с топологией используйте IP-адрес в поле <code>asset</code>.</p>
+  <p><a href="/projects/{{ project_id }}/network/applicability/example">Скачать пример JSON</a></p>
+  <form action="/projects/{{ project_id }}/network/applicability" method="post" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label>JSON до 240 КиБ<input type="file" name="report" accept=".json,application/json" required></label>
+    <button>Сопоставить с каталогом</button>
+  </form>
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Последние отчёты</h2>
+  <ul>
+  {% for report in reports %}
+    <li><a href="?report_id={{ report.id }}{% if asset %}&amp;asset={{ asset | urlencode }}{% endif %}">{{ report.asset }} · {{ report.created_at.isoformat(timespec="seconds") }}</a> · {{ completeness_labels[report.completeness] }}{% if report.method == "synthetic" %} · учебные данные{% endif %}</li>
+  {% else %}
+    <li>Сохранённых отчётов пока нет.</li>
+  {% endfor %}
+  </ul>
+</section>
+{% endblock %}

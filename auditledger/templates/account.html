@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Безопасность учётной записи · AuditLedger{% endblock %}
+{% block content %}
+<a class="back" href="/">← Проекты</a>
+<h1>Безопасность учётной записи</h1>
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if user.must_change_password %}
+<p class="alert" role="status">Смените начальный пароль, чтобы открыть рабочую область.</p>
+{% elif user.mfa_state == "verified" %}
+<p>Второй фактор подтверждён для текущего сеанса.</p>
+{% endif %}
+<div class="grid">
+  {% if not user.must_change_password %}
+  <section class="panel">
+    <h2>Сеансы</h2>
+    <p>Активные сеансы: <strong>{{ sessions }}</strong></p>
+    <p>Все сеансы, включая текущий, завершатся после нажатия кнопки.</p>
+    <form action="/account/sessions" method="post">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <button class="secondary">Завершить все сеансы</button>
+    </form>
+  </section>
+  <section class="panel" aria-labelledby="account-mfa-heading">
+    <h2 id="account-mfa-heading">Двухэтапная аутентификация</h2>
+    {% if user.mfa_state == "verified" %}
+      <p>Второй фактор подключён.</p>
+      {% if mfa_required %}
+      <p>Политика сервера требует MFA для вашей роли.</p>
+      {% else %}
+      <p>После отключения все ваши сеансы завершатся. При следующем входе потребуется пароль.</p>
+      <form action="/account/mfa/disable" method="post" class="stack">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <label>Текущий пароль<input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+        <label>Свежий код из приложения<input name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+        <button class="secondary">Отключить мой второй фактор</button>
+      </form>
+      {% endif %}
+    {% else %}
+    <p>Второй фактор выключен. Для подключения запросите подготовку у уполномоченного администратора.</p>
+    {% endif %}
+  </section>
+  {% endif %}
+  <section class="panel">
+    <h2>Смена пароля</h2>
+    <p>После смены пароля откроется форма входа.</p>
+    <form action="/account/password" method="post" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Текущий пароль<input name="current" type="password" maxlength="256" autocomplete="current-password" required></label>
+      <label>Новый пароль<input name="new" type="password" minlength="15" maxlength="256" autocomplete="new-password" required></label>
+      <label>Повторите новый пароль<input name="confirmation" type="password" minlength="15" maxlength="256" autocomplete="new-password" required></label>
+      <button>Сменить пароль</button>
+    </form>
+  </section>
+</div>
+<section class="panel">
+  <h2>События учётной записи</h2>
+  <ul class="clean">
+    {% for item in events %}
+    <li>{{ event_labels[item.event] }} <time datetime="{{ item.created_at.isoformat() }}">{{ item.created_at.isoformat(timespec="seconds") }}</time></li>
+    {% else %}
+    <li>Записей пока нет.</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

@@ -1,0 +1,79 @@
+{% extends "catalog_base.html" %}
+{% set source = catalog.source.name %}
+{% block title %}{{ names[source] }} · AuditLedger{% endblock %}
+{% block catalog_content %}
+<header class="catalog-heading">
+  <div><h1>{{ names[source] }}</h1><p>Каталог уязвимостей</p></div>
+  <a class="secondary" href="{{ url('/catalog/compare', source=source, current=catalog.revision.id if catalog.revision else none) }}">Сравнить редакции</a>
+</header>
+{% if catalog.source.last_error %}<p class="alert">Последняя ошибка · {{ catalog.source.last_error }}</p>{% endif %}
+{% if catalog.revision %}
+<section class="panel catalog-panel">
+  <p class="catalog-note">Редакция {{ catalog.revision.revision_label }} · {{ "Полный снимок" if catalog.revision.coverage == "complete" else "Выборка" }} · {{ catalog.revision.record_count }} записей</p>
+  <form method="get" action="/catalog" aria-label="Фильтры каталога">
+    <input type="hidden" name="source" value="{{ source }}">
+    <input type="hidden" name="revision" value="{{ catalog.revision.id }}">
+    <div class="catalog-grid">
+      <label>Идентификатор<input name="identifier" value="{{ filters.identifier }}" maxlength="140" placeholder="Первые символы ID"></label>
+      {% if source == "bda" %}
+      <label>Категория<select name="kind">
+        <option value="">Все категории</option>
+        {% for kind, label in kinds.items() if kind != "vulnerability" %}
+          <option value="{{ kind }}"{% if kind == filters.kind %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select></label>
+      {% endif %}
+      {% if "product" in facets %}
+      <label>Продукт<input name="product" value="{{ filters.product }}" maxlength="140"></label>
+      {% endif %}
+      {% if "severity" in facets %}
+      <label>Уровень опасности<select name="severity">
+        <option value="">Все уровни</option>
+        {% for key, label in severities.items() %}
+        <option value="{{ key }}"{% if key == filters.severity %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select></label>
+      {% endif %}
+    </div>
+    {% if facets %}
+    {% set expanded = [filters.version, filters.platform, filters.vector, filters.cwe, filters.since, filters.until] | select | list | length %}
+    <details class="catalog-advanced"{% if expanded %} open{% endif %}>
+      <summary>Расширенные фильтры{% if expanded %} <span class="catalog-active-count">{{ expanded }} активн.</span>{% endif %}</summary>
+      <div class="catalog-grid">
+        {% for field in ("version", "platform", "vector", "cwe") if field in facets %}
+        <label>{{ field_labels[field] }}
+          <input name="{{ field }}" value="{{ filters[field] }}" maxlength="140"
+            {% if field == "vector" %} placeholder="Например, AV:N"{% endif %}
+            {% if field == "cwe" %} placeholder="CWE-79" pattern="CWE-[0-9]{1,9}"{% endif %}>
+        </label>
+        {% endfor %}
+        {% if "published" in facets %}
+        <label>Опубликовано с<input type="date" name="since" value="{{ filters.since or '' }}"></label>
+        <label>Опубликовано по<input type="date" name="until" value="{{ filters.until or '' }}"></label>
+        {% endif %}
+      </div>
+      <p class="catalog-note">Поиск по версии сопоставляет текст записи, включая границы диапазонов.</p>
+    </details>
+    {% endif %}
+    <div class="catalog-actions"><button>Применить фильтры</button>
+      {% if filters.values() | select | list %}<a class="secondary" href="{{ url('/catalog', source=source, revision=catalog.revision.id) }}">Сбросить</a>{% endif %}
+      {% if catalog.source.active_revision != catalog.revision.id %}<a href="{{ url('/catalog', source=source) }}">К активной редакции</a>{% endif %}
+    </div>
+  </form>
+</section>
+<section class="panel catalog-panel" aria-labelledby="catalog-results">
+  <h2 id="catalog-results">Записи каталога</h2>
+  {% if catalog.records %}
+  <div class="scroll" tabindex="0" role="region" aria-label="Результаты поиска"><table><thead><tr><th scope="col">Идентификатор</th><th scope="col">Категория</th><th scope="col">Название</th></tr></thead><tbody>
+    {% for item in catalog.records %}
+    <tr><td><a href="{{ url('/catalog/record/' ~ catalog.revision.id, source=source, identifier=item.external_id) }}">{{ item.external_id }}</a></td>
+      <td>{{ kinds.get(item.kind, item.kind) }}</td><td>{{ (item.title or "—") | truncate(250) }}</td></tr>
+    {% endfor %}
+  </tbody></table></div>
+  {% else %}<p>По этим условиям записей нет.</p>{% endif %}
+  {% if catalog.next_after %}
+    <p><a rel="next" href="{{ url('/catalog', source=source, revision=catalog.revision.id, after=catalog.next_after, **filters) }}">Следующая страница</a></p>
+  {% endif %}
+</section>
+{% else %}<section class="panel"><p>У этого источника пока нет редакций.</p></section>{% endif %}
+{% endblock %}

@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AuditLedger CheckSpec package v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "version",
+    "rules"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "version",
+          "title",
+          "description",
+          "type",
+          "platforms",
+          "fact",
+          "transport",
+          "required_rights",
+          "version_comparator",
+          "operator",
+          "expected",
+          "evidence",
+          "impact",
+          "limits",
+          "references",
+          "severity",
+          "remediation",
+          "examples"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Z][A-Z0-9-]{2,79}$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000
+          },
+          "type": {
+            "enum": [
+              "configuration",
+              "compliance"
+            ]
+          },
+          "platforms": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1,
+            "items": {
+              "enum": [
+                "windows",
+                "linux"
+              ]
+            }
+          },
+          "fact": {
+            "enum": [
+              "windows.firewall.domain",
+              "windows.firewall.private",
+              "windows.firewall.public",
+              "linux.aslr",
+              "linux.ipv4_forwarding"
+            ]
+          },
+          "transport": {
+            "const": "local_snapshot"
+          },
+          "required_rights": {
+            "type": "string",
+            "maxLength": 250
+          },
+          "version_comparator": {
+            "const": "none"
+          },
+          "operator": {
+            "enum": [
+              "equal",
+              "not_equal"
+            ]
+          },
+          "expected": {
+            "type": [
+              "boolean",
+              "integer"
+            ]
+          },
+          "evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 250
+          },
+          "impact": {
+            "const": "read_only"
+          },
+          "limits": {
+            "const": {
+              "facts": 1
+            }
+          },
+          "references": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 10,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "kind",
+                "url"
+              ],
+              "properties": {
+                "kind": {
+                  "const": "requirement_reference"
+                },
+                "url": {
+                  "type": "string",
+                  "pattern": "^https://",
+                  "maxLength": 600
+                }
+              }
+            }
+          },
+          "severity": {
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "remediation": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1000
+          },
+          "examples": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "actual",
+                "status"
+              ],
+              "properties": {
+                "actual": {
+                  "type": [
+                    "boolean",
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "enum": [
+                    "detected",
+                    "not_detected",
+                    "unknown"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

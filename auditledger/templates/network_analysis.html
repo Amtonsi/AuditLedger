@@ -1,0 +1,101 @@
+{% extends "workspace.html" %}
+{% block title %}Ручной анализ сети · AuditLedger{% endblock %}
+{% set root = '/projects/' ~ project_id ~ '/network/analysis' %}
+{% block workspace %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Ручной анализ сети</h1><p>Импортируйте результаты инструментов и изучайте наблюдения в рамках проекта.</p></div>
+</header>
+<nav class="operations-tabs" aria-label="Инструменты анализа сети">
+  <a href="{{ root }}?tool=nmap"{% if tool == 'nmap' %} aria-current="page"{% endif %}>Nmap</a>
+  <a href="{{ root }}?tool=wireshark"{% if tool == 'wireshark' %} aria-current="page"{% endif %}>Wireshark</a>
+</nav>
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if can_write %}
+<section class="panel operations-group" aria-labelledby="analysis-import">
+  <h2 id="analysis-import">Загрузить результат</h2>
+  <p id="analysis-format">{% if tool == 'nmap' %}Выберите XML-отчёт Nmap. Из него извлекаются адреса, имена узлов и открытые порты.{% else %}Выберите CSV сводки capinfos или таблицы Conversations IPv4/IPv6 с отключённым разрешением имён.{% endif %} До {{ report_limit }} КиБ.</p>
+  <form method="post" action="{{ root }}" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    {% if tool == 'nmap' %}<input type="hidden" name="source" value="nmap">
+    {% else %}
+    <label for="analysis-source">Формат Wireshark</label>
+    <select id="analysis-source" name="source">
+      {% for item in sources %}<option value="{{ item }}"{% if item == source %} selected{% endif %}>{{ source_labels[item] }} CSV</option>{% endfor %}
+    </select>
+    {% endif %}
+    <label for="analysis-file">Файл отчёта</label>
+    <input id="analysis-file" type="file" name="report" accept="{{ '.xml' if tool == 'nmap' else '.csv' }}" aria-describedby="analysis-format" required>
+    <div class="operations-actions"><button>Импортировать</button></div>
+  </form>
+</section>
+{% endif %}
+<section class="panel operations-group" aria-labelledby="analysis-results">
+  <h2 id="analysis-results">Результаты {{ 'Nmap' if tool == 'nmap' else 'Wireshark' }}</h2>
+  {% if selected %}
+  <p>{{ source_labels[selected.source] }} · {{ selected.created_at.strftime('%d.%m.%Y %H:%M %Z') }} · <code title="SHA-256">{{ selected.sha256[:12] }}</code></p>
+  {% if selected.source == 'wireshark' %}
+  <dl class="operations-metrics">
+    <div><dt>Пакеты в захвате</dt><dd>{{ summary.packets }}</dd></div>
+    <div><dt>Размер захвата, байт</dt><dd>{{ summary.capture_bytes }}</dd></div>
+  </dl>
+  {% else %}
+  <dl class="operations-metrics">
+    {% if tool == 'nmap' %}
+    <div><dt>Доступные узлы в отчёте</dt><dd>{{ summary.hosts | length }}</dd></div>
+    <div><dt>Показано узлов</dt><dd>{{ hosts | length }}</dd></div>
+    <div><dt>Завершение</dt><dd>{{ 'Успешно' if summary.complete else 'Нет подтверждения' }}</dd></div>
+    {% else %}
+    <div><dt>Уникальные IP-адреса</dt><dd>{{ summary.nodes | length }}</dd></div>
+    <div><dt>Показано разговоров</dt><dd>{{ edges | length }} / {{ summary.edges | length }}</dd></div>
+    {% endif %}
+  </dl>
+  <form method="get" action="{{ root }}" class="stack">
+    <input type="hidden" name="tool" value="{{ tool }}">
+    <input type="hidden" name="report_id" value="{{ selected.id }}">
+    <label for="analysis-search">{{ 'IP-адрес, имя узла или сервис' if tool == 'nmap' else 'IP-адрес участника' }}</label>
+    <input id="analysis-search" type="search" name="q" value="{{ q }}" maxlength="160">
+    {% if tool == 'nmap' %}
+    <label for="analysis-port">Открытый порт</label>
+    <input id="analysis-port" type="number" name="port" min="1" max="65535" value="{{ port if port is not none else '' }}">
+    {% else %}
+    <label for="analysis-packets">Минимум пакетов</label>
+    <input id="analysis-packets" type="number" name="min_packets" min="0" value="{{ min_packets if min_packets is not none else '' }}">
+    {% endif %}
+    <div class="operations-actions">
+      <button class="secondary">Применить фильтры</button>
+      <a href="{{ root }}?tool={{ tool }}&amp;report_id={{ selected.id }}">Сбросить</a>
+    </div>
+  </form>
+  {% if hosts or edges %}
+  <div class="scroll" role="region" aria-labelledby="analysis-results" tabindex="0">
+    <table>
+      {% if tool == 'nmap' %}
+      <thead><tr><th scope="col">Адрес</th><th scope="col">Имя узла</th><th scope="col">Открытые порты и сервисы</th></tr></thead>
+      <tbody>{% for host in hosts %}<tr><td>{{ host.addresses | join(', ') }}</td><td>{{ host.names | join(', ') or '—' }}</td><td>
+        {% for item in host.ports %}{{ item.number }}/{{ item.protocol }}{% if item.service %} · {{ item.service }}{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}
+      </td></tr>{% endfor %}</tbody>
+      {% else %}
+      <thead><tr><th scope="col">Адрес A</th><th scope="col">Адрес B</th><th scope="col">Пакеты</th></tr></thead>
+      <tbody>{% for edge in edges %}<tr><td>{{ edge.a }}</td><td>{{ edge.b }}</td><td>{{ edge.packets }}</td></tr>{% endfor %}</tbody>
+      {% endif %}
+    </table>
+  </div>
+  {% else %}<p>Нет наблюдений по заданным фильтрам.</p>{% endif %}
+  {% endif %}
+  {% else %}<p>В этом проекте ещё нет отчётов выбранного инструмента.</p>{% endif %}
+</section>
+{% if history %}
+<section class="panel operations-group" aria-labelledby="analysis-history">
+  <h2 id="analysis-history">Последние импорты</h2>
+  <div class="scroll" role="region" aria-labelledby="analysis-history" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">Дата импорта</th><th scope="col">Источник</th><th scope="col">SHA-256</th></tr></thead>
+      <tbody>{% for item in history %}
+        <tr><td><a href="{{ root }}?tool={{ tool }}&amp;report_id={{ item.id }}"{% if selected and selected.id == item.id %} aria-current="true"{% endif %}>{{ item.created_at.strftime('%d.%m.%Y %H:%M %Z') }}</a></td>
+            <td>{{ source_labels[item.source] }}</td><td><code title="{{ item.sha256 }}">{{ item.sha256[:12] }}</code></td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+{% endblock %}

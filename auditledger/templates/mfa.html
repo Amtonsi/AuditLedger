@@ -1,0 +1,14 @@
+{% extends "base.html" %}
+{% block title %}Настройка MFA · AuditLedger{% endblock %}
+{% block content %}
+<section class="panel">
+  <h1>Подключение второго фактора</h1>
+  <p>Добавьте выданный администратором ключ в приложение-аутентификатор. Введите шестизначный код. После подтверждения войдите снова с новым кодом.</p>
+  {% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+  <form class="stack" action="/account/mfa" method="post">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label>Одноразовый код <input required name="otp" maxlength="6" pattern="[0-9]{6}" inputmode="numeric" autocomplete="one-time-code"></label>
+    <button>Подключить MFA</button>
+  </form>
+</section>
+{% endblock %}

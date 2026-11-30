@@ -1,0 +1,51 @@
+{% extends "workspace.html" %}
+{% block title %}Хранение данных · AuditLedger{% endblock %}
+{% block workspace %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Хранение данных</h1><p>Сроки хранения в PostgreSQL для всех проектов на сервере.</p></div>
+  <a class="secondary" href="/settings">Настройки сервера</a>
+</header>
+<dl class="operations-metrics">
+  <div><dt>Размер базы</dt><dd>{{ policy.database_size }}</dd></div>
+  <div><dt>Последняя проверка</dt><dd>{{ policy.last_at.strftime('%d.%m.%Y %H:%M %Z') if policy.last_at else 'Ещё не выполнялась' }}</dd></div>
+  <div><dt>Следующая проверка</dt><dd>{{ policy.next_at.strftime('%d.%m.%Y %H:%M %Z') if policy.next_at else 'Очистка выключена' }}</dd></div>
+</dl>
+{% if saved %}<p class="operations-note" role="status">Сроки хранения сохранены.</p>{% endif %}
+{% if policy.last_error %}<p class="operations-note" role="status">Часть последней очистки не завершилась. Планировщик повторит попытку.</p>{% endif %}
+<section class="panel operations-group" aria-labelledby="retention-title">
+  <h2 id="retention-title">Автоматическая очистка</h2>
+  <p>Укажите срок в днях. Значение 0 означает бессрочное хранение. После сохранения записи старше заданного срока попадут в ближайшую очистку.</p>
+  <form method="post" action="/settings/storage" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label for="reports-days">Отчёты и история проектов, в днях</label>
+    <input id="reports-days" type="number" min="0" max="{{ max_days }}" name="reports_days" value="{{ draft.reports_days }}" aria-describedby="reports-help" required>
+    <small id="reports-help">Обследования, снимки инвентаризации, сетевые наблюдения и история фоновых операций.</small>
+    <label for="catalogs-days">Архивные редакции каталогов, в днях</label>
+    <input id="catalogs-days" type="number" min="0" max="{{ max_days }}" name="catalogs_days" value="{{ draft.catalogs_days }}" aria-describedby="catalogs-help" required>
+    <small id="catalogs-help">Активные редакции и редакции, используемые сохранёнными оценками, продолжают храниться.</small>
+    <div class="operations-actions">
+      <button class="secondary" name="intent" value="preview">Предпросмотр очистки</button>
+      <button name="intent" value="save">Сохранить сроки</button>
+    </div>
+  </form>
+</section>
+{% if preview is not none or policy.last_deleted %}
+<section class="panel operations-group" aria-labelledby="retention-counts">
+  <h2 id="retention-counts">{{ 'Предпросмотр очистки' if preview is not none else 'Последняя очистка' }}</h2>
+  {% if preview is not none %}
+  <p role="status">Оценка на момент запроса. Зависимые записи могут стать доступны для удаления после очистки связанных отчётов.</p>
+  {% elif policy.last_deleted_at %}
+  <p>{{ policy.last_deleted_at.strftime('%d.%m.%Y %H:%M %Z') }}</p>
+  {% endif %}
+  {% set counts = preview if preview is not none else policy.last_deleted %}
+  {% if counts %}
+  <div class="scroll" role="region" aria-label="Количество записей" tabindex="0">
+    <table>
+      <thead><tr><th scope="col">Данные</th><th scope="col">{{ 'К очистке' if preview is not none else 'Удалено за проход' }}</th></tr></thead>
+      <tbody>{% for target in targets if target.table in counts %}<tr><td>{{ target.label }}</td><td>{{ counts[target.table] }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </div>
+  {% else %}<p>Оба срока установлены на бессрочное хранение.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

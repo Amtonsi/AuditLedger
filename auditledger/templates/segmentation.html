@@ -1,0 +1,93 @@
+{% extends "workspace.html" %}
+{% block title %}Сегментация сети · AuditLedger{% endblock %}
+{% block workspace %}
+{% set statuses = {"violation": ("detected", "Конфликт с запретом"), "observed": ("completed", "Соответствует правилу"), "unknown": ("unknown", "Недостаточно данных")} %}
+{% set reasons = {"established_under_deny": "Журнал подтверждает установленное соединение в запрещённом направлении.",
+                  "established_under_allow": "Журнал подтверждает указанное в правиле соединение.",
+                  "no_match": "В журнале нет установленного TCP-соединения, подходящего под правило.",
+                  "no_directional_evidence": "Отчёт сохранён в старом формате. Повторно импортируйте исходный журнал Zeek."} %}
+<header class="workspace-heading"><h1>Сегментация сети</h1></header>
+<p>Проверьте правила доступа по сохранённым TCP-соединениям из Zeek conn.log.</p>
+<p class="actions">
+  <a href="/projects/{{ project_id }}/network/segmentation?demo=true">Учебный сценарий</a>
+  <a href="/projects/{{ project_id }}/network/segmentation/sample/policy">Скачать пример политики</a>
+  <a href="/projects/{{ project_id }}/network/segmentation/sample/log">Скачать учебный журнал Zeek</a>
+</p>
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if selected %}
+<section class="panel">
+  <h2>{{ selected.policy.name }}</h2>
+  {% if selected.demo %}<p><span class="status">Учебные данные</span></p>{% endif %}
+  <dl class="metadata">
+    {% if selected.imported_at %}
+    <dt>Импорт журнала</dt><dd>{{ selected.imported_at.isoformat(timespec="seconds") }}</dd>
+    <dt>SHA-256 журнала</dt><dd><code>{{ selected.log_sha256 }}</code></dd>
+    <dt>SHA-256 политики</dt><dd><code>{{ selected.policy_sha256 }}</code></dd>
+    <dt>Версия механизма</dt><dd>{{ selected.evaluator_version }}</dd>
+    {% endif %}
+    <dt>Записи журнала</dt><dd>{{ selected.results.log_rows if selected.results.log_rows is not none else "Нет данных" }}</dd>
+    <dt>Установленные TCP-соединения</dt><dd>{{ selected.results.established_rows if selected.results.log_rows is not none else "Нет данных" }}</dd>
+  </dl>
+  <div class="scroll"><table>
+    <thead><tr><th>Правило</th><th>Направление</th><th>Результат</th><th>Основание</th></tr></thead>
+    <tbody>
+    {% for rule in selected.policy.rules %}
+      {% set row = selected.results.outcomes[loop.index0] %}
+      <tr>
+        <td><strong>{{ rule.name }}</strong><br>{{ "Запретить" if rule.expected == "deny" else "Разрешить" }}</td>
+        <td><code>{{ rule.src }}</code> → <code>{{ rule.dst }}</code><br>
+          {% if rule.dst_port %}TCP/{{ rule.dst_port }}{% else %}Любой порт TCP{% endif %}
+        </td>
+        <td><span class="status {{ statuses[row.status][0] }}">{{ statuses[row.status][1] }}</span></td>
+        <td>
+          {{ reasons[row.reason] }}
+          {% if row.samples %}
+          <details>
+            <summary>Подходящих записей {{ row.count }}{% if row.count > row.samples | length %}, показано {{ row.samples | length }}{% endif %}</summary>
+            <ul class="clean">
+              {% for item in row.samples %}
+              <li><code>{{ item.src }}</code> → <code>{{ item.dst }} · TCP/{{ item.port }}</code><br>
+                Строка {{ item.line }} · Состояние Zeek <code>{{ item.state }}</code></li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
+{% if can_write %}
+<section class="panel">
+  <h2>Проверить политику</h2>
+  {% if observations %}
+  <form action="/projects/{{ project_id }}/network/segmentation" method="post" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label>Журнал Zeek
+      <select name="observation_id" required>
+        {% for log in observations %}
+        <option value="{{ log.id }}">{{ log.created_at.isoformat(timespec="seconds") }} · {{ log.sha256[:12] }}{% if not log.has_evidence %} · старый импорт{% endif %}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Политика в JSON до 64 КиБ<input type="file" name="report" accept=".json,application/json" required></label>
+    <button>Сопоставить с журналом</button>
+  </form>
+  {% else %}
+  <p><a href="/projects/{{ project_id }}/network">Импортируйте журнал Zeek в сетевых наблюдениях</a>, чтобы проверить свою политику.</p>
+  {% endif %}
+</section>
+{% endif %}
+<section class="panel">
+  <h2>История проверок</h2>
+  {% if reports %}
+  <ul class="clean">
+    {% for report in reports %}
+    <li><a href="?report_id={{ report.id }}">{{ report.name }}</a> · {{ report.created_at.isoformat(timespec="seconds") }}</li>
+    {% endfor %}
+  </ul>
+  {% else %}<p>Сохранённых отчётов пока нет.</p>{% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 940 400" role="img" aria-labelledby="report-title report-description">
+  <title id="report-title">Разбор сводного отчёта двух узлов</title>
+  <desc id="report-description">Сверху сводка по двум узлам. Слева связи сервера с Windows и Linux. Справа первая строка требует исправления, вторая отмечена как неполная. Проверка начинается с версии, пути и источника доказательства.</desc>
+  <rect width="940" height="400" fill="#edf5f1"/>
+  <g font-family="Segoe UI, system-ui, sans-serif">
+    <text x="28" y="43" fill="#17332e" font-weight="700" font-size="26">Отчёт запуска · 2 узла</text>
+    <text x="28" y="72" fill="#4c635b" font-size="16">Учебный пример чтения сводки</text>
+    <rect x="28" y="96" width="316" height="275" rx="12" fill="#fff" stroke="#ceddd5"/>
+    <text x="46" y="128" fill="#17332e" font-weight="700" font-size="20">Наблюдавшиеся связи</text>
+    <path d="M186 193V225M109 225H263M109 225V248M263 225V248" fill="none" stroke="#0d604d" stroke-width="2"/>
+    <rect x="122" y="151" width="128" height="42" rx="7" fill="#e0f0e8" stroke="#97beab"/>
+    <text x="186" y="178" text-anchor="middle" fill="#17332e" font-size="17">AuditLedger</text>
+    <rect x="46" y="248" width="126" height="67" rx="7" fill="#f7faf8" stroke="#ceddd5"/>
+    <rect x="200" y="248" width="126" height="67" rx="7" fill="#f7faf8" stroke="#ceddd5"/>
+    <text x="109" y="274" text-anchor="middle" fill="#17332e" font-size="17">Windows</text>
+    <text x="263" y="274" text-anchor="middle" fill="#17332e" font-size="17">Linux</text>
+    <text x="109" y="298" text-anchor="middle" fill="#4c635b" font-size="14">192.0.2.10</text>
+    <text x="263" y="298" text-anchor="middle" fill="#4c635b" font-size="14">192.0.2.11</text>
+    <text x="46" y="347" fill="#4c635b" font-size="15">Линия означает наблюдавшийся сеанс</text>
+    <rect x="362" y="96" width="550" height="275" rx="12" fill="#fff" stroke="#ceddd5"/>
+    <text x="382" y="128" fill="#17332e" font-weight="700" font-size="20">Очередность разбора</text>
+    <rect x="382" y="151" width="510" height="73" rx="7" fill="#fceceb"/>
+    <text x="396" y="178" fill="#852f29" font-weight="700" font-size="18">1. Подтверждённая применимость</text>
+    <text x="396" y="204" fill="#572b27" font-size="16">Сверить версию, путь, ссылку БДУ / CVE и исправление</text>
+    <rect x="382" y="238" width="510" height="73" rx="7" fill="#fdf4e1"/>
+    <text x="396" y="265" fill="#63410b" font-weight="700" font-size="18">2. Недостаточно данных</text>
+    <text x="396" y="291" fill="#573c12" font-size="16">Выяснить, какой признак или источник отсутствует</text>
+    <text x="382" y="347" fill="#4c635b" font-size="15">Открыть карточку и перейти к записи инвентаризации</text>
+  </g>
+</svg>

@@ -1,0 +1,7 @@
+{% if selected.collector_evidence %}
+  {% set proof = selected.collector_evidence %}
+  <dt>Подпись сборщика</dt><dd>Проверена · {{ proof.name }}</dd>
+  <dt>Время подписи</dt><dd>{{ proof.signed_at }}</dd>
+  <dt>SHA-256 ключа Ed25519</dt><dd><code>{{ proof.fingerprint }}</code></dd>
+  <dt>SHA-256 подписанного файла</dt><dd><code>{{ proof.sha256 }}</code></dd>
+{% endif %}

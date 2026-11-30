@@ -1,0 +1,98 @@
+"""Render a comparison of two persisted runs with their source evidence."""
+
+from html import escape
+from io import BytesIO
+
+from jinja2 import Environment, PackageLoader, select_autoescape
+from reportlab.lib import colors
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+
+from . import coverage, managed_inventory, oval_compare, report_theme
+from .oval_export import pdf_font
+
+
+def context(delta, older, newer):
+    collected = {key: value[1] for key, value in coverage.STATUSES.items()}
+    if delta.get("managed"):
+        collected.update(managed_inventory.LABELS)
+    sources = {}
+    for row in delta["findings"]:
+        for side in ("before", "after"):
+            evidence = row.get(side + "_provenance")
+            if evidence:
+                sources[evidence["id"]] = evidence
+    return {"delta": delta, "older": older, "newer": newer, "sources": list(sources.values()),
+            "statuses": oval_compare.LABELS, "coverage_labels": collected}
+
+
+def render(delta, older, newer, format):
+    data = context(delta, older, newer)
+    if format == "html":
+        env = Environment(loader=PackageLoader("auditledger"), autoescape=select_autoescape())
+        return env.get_template("task_compare_export.html").render(**data)
+    return render_pdf(**data)
+
+
+def render_pdf(delta, older, newer, sources, statuses, coverage_labels):
+    output = BytesIO()
+    body = ParagraphStyle("body", fontName=pdf_font(), fontSize=9, leading=12, spaceAfter=3, textColor=report_theme.INK)
+    title = ParagraphStyle("title", parent=body, fontSize=19, leading=24, spaceAfter=9, **report_theme.TITLE_STYLE)
+    header = ParagraphStyle("header", parent=body, textColor=colors.white)
+
+    def paragraph(value, style=body):
+        return Paragraph(escape(str(value)), style)
+
+    def table(columns, rows, widths):
+        parts = [[paragraph(key, header) for key in columns]]
+        parts.extend([paragraph(value) for value in row] for row in rows)
+        result = LongTable(parts, colWidths=widths, repeatRows=1, splitInRow=1)
+        result.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), report_theme.GRAPHITE),
+            ("LINEBELOW", (0, 0), (-1, 0), 1, report_theme.GOLD),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), (colors.white, report_theme.STRIPE)),
+        ]))
+        return result
+
+    story = [paragraph("Сравнение запусков", title)]
+    for name, run in (("Ранний запуск", older), ("Поздний запуск", newer)):
+        story.append(paragraph(f"{name} · {run['name']} · {run['created_at'].isoformat(timespec='seconds')} · {run['id']}"))
+    story.append(paragraph(" · ".join(f"{statuses[key][1]} {delta['oval'].get(key, 0)}"
+                                     for key in ("introduced", "resolved", "inconclusive", "persistent"))))
+    if not delta["same_scope"]:
+        story.append(paragraph("Области или параметры запусков различаются."))
+    if not delta["complete"]:
+        story.append(paragraph("Один из запусков содержит неполные данные об области проверки."))
+    if delta["skipped"]:
+        story.append(paragraph(f"Пар с отсутствующими или несопоставимыми данными · {delta['skipped']}"))
+    if delta["nodes"]:
+        story.extend((Spacer(1, 9), paragraph("Изменения покрытия")))
+        story.append(table(("Узел", "Ранний запуск", "Поздний запуск"),
+                           [(row["asset"], coverage_labels.get(row["before"], row["before"] or "Нет данных"),
+                             coverage_labels.get(row["after"], row["after"] or "Нет данных")) for row in delta["nodes"]],
+                           (118, 189, 189)))
+    story.extend((Spacer(1, 9), paragraph("Изменения находок")))
+    if delta["findings"]:
+        findings = []
+        for row in delta["findings"]:
+            versions = " → ".join(str(row.get(side + "_version") or "—") for side in ("before", "after"))
+            ids = " → ".join((row.get(side + "_provenance") or {}).get("id", "—") for side in ("before", "after"))
+            identification = ", ".join(row["references"]) or row["id"]
+            findings.append((row["asset"], f"{identification} · {row['title'] or row['id']} · {versions}",
+                             f"{statuses[row['status']][1]} · {row['reason']}", ids))
+        story.append(table(("Узел", "Находка и версии", "Результат и основание", "Идентификаторы источников"), findings,
+                           (80, 132, 140, 144)))
+    else:
+        story.append(paragraph("В сопоставленных данных изменений находок не обнаружено."))
+    if delta["finding_count"] > len(delta["findings"]):
+        story.append(paragraph(f"Показано {len(delta['findings'])} из {delta['finding_count']} изменений."))
+    if sources:
+        story.extend((Spacer(1, 9), paragraph("Происхождение данных")))
+        for item in sources:
+            rule = ", ".join(f"{name.upper()} {revision}" for name, revision in item.get("revisions", {}).items() if revision)
+            fields = (item["id"], item.get("captured_at"), item.get("sha256"), item.get("origin_id"), rule)
+            story.append(paragraph(" · ".join(str(value) for value in fields if value)))
+    SimpleDocTemplate(output, pagesize=A4, leftMargin=42, rightMargin=42, title="Сравнение запусков AuditLedger").build(story)
+    return output.getvalue()

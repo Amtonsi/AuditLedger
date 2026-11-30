@@ -1,0 +1,70 @@
+{% extends "catalog_base.html" %}
+{% block title %}{{ item.row.external_id }} · AuditLedger{% endblock %}
+{% block catalog_content %}
+<header class="catalog-heading">
+  <div><h1>{{ item.row.external_id }}</h1>{% if item.title %}<p>{{ item.title | truncate(220) }}</p>{% endif %}</div>
+  <a class="secondary" href="{{ url('/catalog', source=source, revision=item.revision.id) }}">К редакции</a>
+</header>
+<div class="catalog-columns">
+  <section class="panel catalog-panel" aria-labelledby="record-facts">
+    <h2 id="record-facts">Сведения об уязвимости</h2>
+    <p class="catalog-note">{{ names[source] }} · {{ kinds.get(item.row.kind, item.row.kind) }} · {{ item.revision.revision_label }}</p>
+    {% for description in item.fields.get("description", []) %}<p class="catalog-text">{{ description }}</p>{% endfor %}
+    <dl class="catalog-facts">
+      {% for key, label in fields.items() if key in item.fields %}
+      <dt>{{ label }}</dt><dd><ul>{% for value in item.fields[key] %}<li>{{ value }}</li>{% endfor %}</ul></dd>
+      {% endfor %}
+    </dl>
+    <p><a href="{{ url('/api/v1/catalog/' ~ item.revision.id ~ '/document', name=item.row.original_name) }}">Скачать исходный документ</a></p>
+  </section>
+  <section class="panel catalog-panel">
+    <h2>Связанные записи</h2>
+    {% if item.related or item.unlinked %}
+    <ul class="catalog-references">
+      {% for row in item.related %}
+      <li><a href="{{ url('/catalog/record/' ~ row.revision_id, source=row.source, identifier=row.external_id) }}">{{ row.external_id }}</a>
+        {% if row.title %}<span>{{ row.title }}</span>{% endif %}</li>
+      {% endfor %}
+      {% for id in item.unlinked %}<li>{{ id }}<span>Указан в источнике</span></li>{% endfor %}
+    </ul>
+    {% else %}<p>В источнике нет связей с другими записями каталога.</p>{% endif %}
+    {% if item.links %}
+    <details><summary>Ссылки источника</summary>
+      <ul class="catalog-references">{% for link in item.links %}<li><a href="{{ link }}" rel="noreferrer">{{ link }}</a></li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+  </section>
+</div>
+<section class="panel catalog-panel" id="remediation">
+  <h2>Узлы и контроль устранения</h2>
+  <p class="catalog-note">Новые сроки назначаются по подтверждённой находке в последнем отчёте. Устранение подтверждает полная повторная оценка того же продукта и правила.</p>
+  {% if item.nodes %}
+  <div class="scroll"><table><thead><tr><th scope="col">Узел</th><th scope="col">Последний отчёт</th><th scope="col">Состояние</th><th scope="col">Срок и комментарий</th></tr></thead><tbody>
+    {% for node in item.nodes[:200] %}
+    <tr><td><strong>{{ node.asset }}</strong><br>{{ node.project_name }}</td>
+      <td><a href="{{ url('/projects/' ~ node.project_id ~ '/network/applicability', report_id=node.id) }}">{{ node.created_at.strftime('%d.%m.%Y %H:%M %Z') }}</a></td>
+      <td>{{ statuses[node.status] }}{% if node.overdue %}<br><strong class="catalog-overdue">Просрочено</strong>{% endif %}</td>
+      <td>
+        {% if node.due_date %}<strong>{{ node.due_date.strftime('%d.%m.%Y') }}</strong><p class="catalog-text">{{ node.note }}</p>{% endif %}
+        {% if node.can_write %}
+        <details>
+          <summary>{{ "Изменить срок" if node.tracking_id else "Назначить срок" }}</summary>
+          <form method="post" action="/catalog/record/{{ item.revision.id }}/remediation" class="catalog-deadline">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <input type="hidden" name="source" value="{{ source }}">
+            <input type="hidden" name="identifier" value="{{ item.row.external_id }}">
+            <input type="hidden" name="project" value="{{ node.project_id }}">
+            <input type="hidden" name="report" value="{{ node.id }}">
+            <label>Срок<input type="date" name="due" value="{{ node.due_date or '' }}" required></label>
+            <label>Комментарий<textarea name="note" maxlength="600" rows="2" required>{{ node.note or "" }}</textarea></label>
+            <button>Сохранить</button>
+          </form>
+        </details>
+        {% elif not node.due_date %}—{% endif %}
+      </td></tr>
+    {% endfor %}
+  </tbody></table></div>
+  {% if item.nodes | length > 200 %}<p class="catalog-note">Показаны первые 200 узлов.</p>{% endif %}
+  {% else %}<p>Подтверждённых находок по этой редакции в доступных проектах нет.</p>{% endif %}
+</section>
+{% endblock %}

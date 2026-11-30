@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>AuditLedger @@VERSION@@ · Руководство</title>
+<style>
+@font-face{font-family:Inter;src:url('@@FONT@@') format('truetype');font-display:swap}
+:root{--ink:#111;--graphite:#272B2D;--paper:#fff;--gray:#F2F2F2;--yellow:#F4CE20;--line:#c8c8c8}
+*{box-sizing:border-box}
+html{color:var(--ink);background:#dedede;font-family:Inter,Arial,sans-serif;scroll-behavior:smooth}
+body{margin:0}
+a{color:inherit;text-underline-offset:.19em}
+a:hover{text-decoration-thickness:2px}
+button,input{color:inherit;font:inherit;border:1px solid var(--ink);border-radius:0}
+button{padding:.55rem .95rem;background:var(--yellow);cursor:pointer;font-weight:700}
+input{background:#fff;padding:.52rem;min-width:10rem}
+:focus-visible{outline:3px solid #8d7100;outline-offset:3px}
+.top{background:var(--ink);color:#fff;border-bottom:5px solid var(--yellow);padding:.66rem max(1rem,calc((100% - 70rem)/2));display:flex;gap:1.2rem;align-items:center;justify-content:space-between}
+.top nav{display:flex;align-items:center;gap:1rem}
+.top button{color:#111}
+.brand{font-size:1.05rem;font-weight:850}
+main{max-width:72rem;margin:2rem auto;padding:0 1rem}
+.cover,.contents,.chapter{background:#fff;margin-bottom:2rem}
+.cover{position:relative;isolation:isolate;overflow:hidden;min-height:650px;display:grid;grid-template-columns:minmax(0,1fr) minmax(24rem,43%) minmax(0,9%);padding:3.25rem}
+.cover::after{content:"";position:absolute;inset:2rem;border:2px solid #111;z-index:-1}
+.cover-image{position:absolute;z-index:-2;inset:17% 0 16%}
+.cover-image svg{width:100%;height:100%;display:block}
+.cover-title{grid-column:2;align-self:center;background:var(--yellow);padding:3.35rem 1.8rem;border-left:8px solid #111;margin-left:0;min-height:25rem;display:flex;flex-direction:column;justify-content:center}
+.cover h1{font-family:"Arial Narrow",Inter,Arial,sans-serif;font-size:clamp(2.9rem,6.3vw,4.6rem);line-height:.92;letter-spacing:-.09em;margin:.7rem 0 1.35rem;transform:scaleX(.86);transform-origin:left center;font-weight:880}
+.cover .subtitle{font-size:clamp(1.25rem,2.4vw,2rem);font-weight:750;line-height:1.1;max-width:12ch;letter-spacing:-.035em;margin:0 0 1.7rem}
+.cover .date{font-size:.88rem;font-weight:700}
+.cover .edition-label{font-size:.78rem;text-transform:uppercase;font-weight:700;letter-spacing:.09em}
+.contents{background:var(--graphite);color:white;padding:2.25rem}
+.contents-inner{border:2px solid var(--yellow);padding:clamp(1.25rem,5vw,4rem)}
+.contents h2,.chapter h2{font-size:clamp(2rem,5.5vw,4.2rem);letter-spacing:-.07em;line-height:1.04;margin:.45rem 0 1.4rem;font-weight:840}
+.contents ol{list-style:none;padding:0;margin:2rem 0;display:grid;grid-template-columns:1fr 1fr;column-gap:3rem}
+.contents li{border-bottom:1px solid #7b7b77;display:flex}
+.contents li a{padding:1rem 0;display:flex;gap:.9rem;text-decoration:none;width:100%}
+.contents li span{color:var(--yellow);font-weight:800}
+.version{line-height:1.65;color:#fff;font-size:.86rem;overflow-wrap:anywhere}
+.chapter-head{background:var(--graphite);color:white;border-left:14px solid var(--yellow);padding:2.2rem 3.5rem 2rem}
+.chapter-head small{color:var(--yellow);font-weight:800;text-transform:uppercase;letter-spacing:.09em}
+.chapter-head h2{margin:.45rem 0 0}
+.body{padding:clamp(1.25rem,5vw,4rem);line-height:1.62}
+.body h3,.body h4,.body h5{line-height:1.2;letter-spacing:-.029em;margin:2.2rem 0 .8rem}
+.body h3{font-size:clamp(1.35rem,2.5vw,2rem);border-left:5px solid var(--yellow);padding-left:.68rem}
+.body h4{font-size:1.22rem}
+.body p,.body li{max-width:94ch}
+.body p{margin:.8rem 0}
+.body li+li{margin-top:.35rem}
+.table{max-width:100%;overflow:auto;margin:1rem 0}
+table{width:100%;border-collapse:collapse;border:1px solid var(--ink);font-size:.87rem;overflow-wrap:anywhere}
+th,td{text-align:left;vertical-align:top;padding:.65rem .75rem}
+th{color:white;background:var(--graphite);border-bottom:3px solid var(--yellow)}
+td{border-bottom:1px solid var(--line)}
+tbody tr:nth-child(even){background:var(--gray)}
+code,kbd,pre{font-family:Consolas,"Cascadia Mono",monospace}
+code{overflow-wrap:anywhere}
+pre{font-size:.82rem;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;line-height:1.48;border:1px solid #999;background:var(--gray);margin:1rem 0;padding:.85rem}
+figure{margin:1.5rem 0;border:1px solid var(--ink);padding:1rem;break-inside:avoid;background:#fff}
+figure svg,figure img{display:block;width:100%;max-width:100%;height:auto}
+figure figcaption{border-top:2px solid var(--yellow);margin-top:.7rem;padding-top:.6rem;color:#292929;font-size:.84rem}
+.capture img{filter:grayscale(1)}
+.capture-view{position:relative}
+.capture-view span{position:absolute;left:60%;width:1.5em;height:1.5em;display:grid;place-items:center;
+ background:var(--yellow);border:1px solid #111;font-weight:800;font-size:clamp(.58rem,1.3vw,.92rem)}
+.test{border-top:1px solid #aaa;margin:1.3rem 0}
+.test dl{display:grid;grid-template-columns:minmax(8rem,21%) 1fr;margin:1rem 0}
+.test dt,.test dd{padding:.35rem .7rem;border-bottom:1px solid #ccc;margin:0}
+.test dt{background:var(--gray);font-weight:740}
+.test strong{padding:.12rem .52rem;background:var(--yellow)}
+.source{border:1px solid #666;margin:.55rem 0;scroll-margin-top:2rem}
+.source summary{cursor:pointer;font-weight:730;background:#eee;padding:.55rem .75rem;overflow-wrap:anywhere}
+.source[open] summary{border-bottom:2px solid var(--yellow)}
+.source-body{padding:.55rem .8rem .8rem}
+.listing{overflow:visible;max-height:none;padding:.45rem}
+.listing span::before{content:attr(data-line);display:inline-block;width:4.3ch;margin-right:1ch;color:#555;text-align:right;user-select:none;-webkit-user-select:none}
+.tools{display:flex;align-items:center;gap:.7rem;flex-wrap:wrap;margin:1rem 0}
+.hash{word-break:break-all}
+.back{border-top:1px solid #ccc;padding-top:1rem;margin-top:2rem!important;font-size:.9rem}
+.skip{position:absolute;left:-9999px}
+.skip:focus{left:1rem;top:1rem;background:white;color:black;z-index:9;padding:.6rem}
+footer{max-width:72rem;margin:1rem auto 2rem;padding:0 1rem;font-size:.84rem}
+@media(max-width:700px){
+ main{margin:.7rem auto;padding:0 .6rem}.top{gap:.45rem}.top nav{gap:.6rem;font-size:.85rem}
+ .cover{min-height:490px;grid-template-columns:1fr;padding:1.6rem}
+ .cover::after{inset:.9rem}.cover-title{grid-column:1;margin:0 0 0 auto;width:min(100%,19rem);min-height:19rem;padding:1.7rem 1.2rem}
+ .cover h1{font-size:clamp(2rem,10vw,3.55rem)}.contents{padding:1rem}
+ .contents ol{grid-template-columns:1fr}.chapter-head{padding:1.25rem}
+}
+@page{size:A4;margin:14mm 13mm 18mm;@bottom-left{content:"AuditLedger · Руководство";font:8pt Arial;color:#333}@bottom-right{content:counter(page);font:8pt Arial;color:#333}}
+@media print{
+ html,body{background:#fff;scroll-behavior:auto}
+ *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ .top,footer,.tools,.back,.skip{display:none!important}
+ main{margin:0;padding:0;width:auto;max-width:none}
+ .cover,.contents,.chapter{margin:0;break-before:page}
+ .cover{break-before:auto;min-height:244mm;padding:17mm;grid-template-columns:1fr 50% 5%}
+ .cover-title{min-height:116mm;margin:0;padding:13mm 8mm;width:auto;grid-column:2}
+ .cover h1{font-size:34pt;transform:scaleX(.78)}
+ .contents{padding:10mm}
+ .contents-inner{padding:15mm}
+ .contents ol{grid-template-columns:1fr}
+ .chapter-head{padding:9mm;border-left-width:5mm;break-after:avoid}
+ .chapter h2,.contents h2{font-size:27pt}
+ .body{padding:5mm 0;font-size:9.5pt;line-height:1.5}
+ .body h3,.body h4,.body h5,summary,figcaption{break-after:avoid}
+ .body h3{font-size:15pt}
+ .body p,.body li{max-width:none;orphans:2;widows:2}
+ .table{overflow:visible}
+ thead{display:table-header-group}
+ tr{break-inside:avoid}
+ table{font-size:8.2pt}
+ th,td{padding:2mm}
+ .source{overflow:visible;max-height:none}
+ .source[hidden]{display:block}
+ details::details-content{content-visibility:visible!important;display:block!important}
+ .listing{font-size:7pt;white-space:pre-wrap;line-height:1.28}
+ pre{font-size:8pt}
+ figure{padding:3mm}
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#contents">Перейти к содержанию</a>
+<header class="top"><span class="brand">AuditLedger</span><nav aria-label="Навигация руководства">
+<a href="#contents">Содержание</a><a href="#chapter-6">Исходники</a><button id="print" type="button">Печать</button>
+</nav></header>
+<main>
+<section class="cover" aria-labelledby="cover-heading">
+<div class="cover-image">@@COVER@@</div>
+<div class="cover-title">
+<span class="edition-label">Руководство по эксплуатации</span>
+<h1 id="cover-heading">AuditLedger</h1>
+<p class="subtitle">Платформа анализа защищённости</p>
+<span class="date">Версия @@VERSION@@ · @@DATE@@</span>
+</div>
+</section>
+<section id="contents" class="contents" aria-labelledby="contents-title">
+<div class="contents-inner"><h2 id="contents-title">Содержание</h2>
+<nav aria-label="Главы"><ol>@@TOC@@</ol></nav>
+<div class="version">Версия @@VERSION@@ · @@DATE@@<br>Снимок исходников <code>@@COMMIT@@</code></div></div>
+</section>
+@@CHAPTERS@@
+</main>
+<footer>AuditLedger · Документация версии @@VERSION@@</footer>
+<script>
+const sources = Array.from(document.querySelectorAll("details.source"));
+const filter = document.getElementById("source-filter");
+filter.addEventListener("input", () => {
+  const query = filter.value.trim().toLowerCase();
+  for (const source of sources) source.hidden = !source.dataset.path.toLowerCase().includes(query);
+});
+document.getElementById("open").onclick = () => { for (const source of sources) if (!source.hidden) source.open = true; };
+document.getElementById("close").onclick = () => { for (const source of sources) source.open = false; };
+function revealHash() {
+  const id = decodeURIComponent(location.hash.slice(1));
+  const element = document.getElementById(id);
+  const details = element && element.closest("details");
+  if (details) {
+    details.hidden = false;
+    details.open = true;
+    if (element !== details) element.scrollIntoView();
+  }
+}
+addEventListener("hashchange", revealHash);
+revealHash();
+let printState = [];
+addEventListener("beforeprint", () => {
+  printState = sources.map(source => [source.open, source.hidden]);
+  for (const source of sources) { source.hidden = false; source.open = true; }
+});
+addEventListener("afterprint", () => {
+  sources.forEach((source, index) => {
+    if (printState[index]) [source.open, source.hidden] = printState[index];
+  });
+});
+document.getElementById("print").onclick = () => window.print();
+</script>
+</body>
+</html>

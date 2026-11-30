@@ -1,0 +1,83 @@
+{% extends "workspace.html" %}
+{% block title %}Проекты · AuditLedger{% endblock %}
+{% block styles %}
+  {{ super() }}
+  <link rel="preload" as="image" href="{{ url_for('static', path='/supernova.png') }}">
+  <script type="module" src="{{ url_for('static', path='/portal-depth.js') }}"></script>
+  {% if assembly %}<script src="{{ url_for('static', path='/welcome.js') }}"></script>{% endif %}
+{% endblock %}
+{% block workspace_intro %}
+<section class="portal-hero" aria-labelledby="portal-title">
+  <div class="portal-world" aria-hidden="true">
+    <div class="portal-camera">
+      {% include "_supernova.html" %}
+    </div>
+  </div>
+  <div class="portal-guides" aria-hidden="true">
+    <span class="portal-guide portal-guide-image">Изображение</span>
+    <span class="portal-guide portal-guide-title">Заголовок</span>
+  </div>
+  <div class="portal-intro">
+    <p>Аудит инфраструктуры</p>
+    <h1 id="portal-title" aria-label="AuditLedger">
+      {%- for letter in "AuditLedger" -%}<span aria-hidden="true">{{ letter }}</span>{%- endfor -%}
+    </h1>
+  </div>
+  <nav class="portal-links" aria-label="Рабочая область">
+    <a class="portal-primary" href="#available-projects">Открыть проекты <span aria-hidden="true">↓</span></a>
+    <a href="#latest-runs">Последние обследования</a>
+  </nav>
+</section>
+{% if assembly %}
+  <button class="portal-skip" id="welcome-continue" type="button">Пропустить сборку <small>Любая клавиша</small></button>
+{% endif %}
+{% endblock %}
+{% block workspace %}
+<div class="workspace-overview portal-directory">
+  <section class="panel workspace-projects" aria-labelledby="available-projects">
+    {% if assembly %}<span class="layout-label layout-label-projects" aria-hidden="true">Проекты</span>{% endif %}
+    <div class="portal-panel-heading"><h2 id="available-projects">Проекты</h2><span>{{ projects | length }}</span></div>
+    {% if projects %}
+    <ul class="workspace-list">
+      {% for item in projects %}
+      <li>
+        <a class="workspace-project-link" href="/projects/{{ item.id }}">
+          <span class="workspace-project-mark{% if item.training %} training{% endif %}" aria-hidden="true"><i></i></span>
+          <span class="workspace-project-name">
+            <strong>{{ item.name }}</strong>
+            <span>{{ "Учебный проект" if item.training else "Рабочий проект" }}</span>
+          </span>
+          <span class="workspace-role">{{ role_names[item.role] }}</span>
+          <span class="workspace-arrow" aria-hidden="true">›</span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="workspace-empty">Для этой учётной записи пока нет доступных проектов.</p>
+    {% endif %}
+  </section>
+  <section id="latest-runs" class="panel workspace-activity" aria-labelledby="recent-title">
+    {% if assembly %}<span class="layout-label layout-label-runs" aria-hidden="true">Обследования</span>{% endif %}
+    <div class="portal-panel-heading"><h2 id="recent-title">Последние обследования</h2></div>
+    {% if runs %}
+    <ul class="workspace-list">
+      {% for run in runs %}
+      <li>
+        <a class="workspace-activity-link" href="/projects/{{ run.project_id }}/runs/{{ run.id }}">
+          <span class="workspace-activity-title"><strong>{{ run.label }}</strong><small>{{ run.project_name }}</small></span>
+          <span class="workspace-activity-meta">
+            <span class="status {{ run.status }}">{{ labels[run.status] }}</span>
+            <time datetime="{{ run.created_at.isoformat() }}">{{ run.created_at.strftime('%d.%m.%Y') }}</time>
+          </span>
+          <span class="workspace-arrow" aria-hidden="true">›</span>
+        </a>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="workspace-empty">Обследования пока не запускались.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

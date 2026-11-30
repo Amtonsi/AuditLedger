@@ -1,0 +1,161 @@
+{% extends "workspace.html" %}
+{% from "_topology_diagram.html" import diagram %}
+{% block title %}Топология сети · AuditLedger{% endblock %}
+{% block styles %}
+  {{ super() }}
+  <script type="module" src="{{ url_for('static', path='/topology.js') }}"></script>
+{% endblock %}
+{% block workspace %}
+{% set root = "/projects/" ~ project_id ~ "/network" %}
+<section class="topology topology-workbench" data-topology>
+  <header class="workspace-heading">
+    <h1>Топология сети</h1>
+    {% if can_write %}<a class="workspace-primary" href="{{ root }}#observation-import" aria-label="Добавить наблюдения"><span class="topology-import-full">Добавить наблюдения</span><span class="topology-import-short">Импорт</span></a>{% endif %}
+  </header>
+  <dl class="topology-metrics">
+    <div><dt>Узлы</dt><dd>{{ graph.nodes | length }}</dd></div>
+    <div><dt>Связи</dt><dd>{{ graph.edges | length }}</dd></div>
+    <div><dt>Зоны</dt><dd>{{ map_layout.zones | length if map_layout else 0 }}</dd></div>
+    <div><dt>Без связей</dt><dd>{{ graph.isolated | length }}</dd></div>
+  </dl>
+  {% if map_layout %}
+  <div class="topology-toolbar" data-topology-controls hidden>
+    <label class="topology-search">
+      <span>Поиск узлов</span>
+      <input type="search" placeholder="IP-адрес или имя" maxlength="160" data-node-search>
+    </label>
+    <div class="topology-view-switch" role="group" aria-label="Вид топологии">
+      <button type="button" class="secondary" data-view="map" aria-controls="topology-map" aria-pressed="true">Карта</button>
+      <button type="button" class="secondary" data-view="list" aria-controls="topology-list" aria-pressed="false">Список</button>
+    </div>
+    <p class="topology-search-status" role="status" data-search-status hidden></p>
+  </div>
+  <div class="topology-stage">
+    <div class="topology-results">
+      <section id="topology-map" aria-labelledby="map-title">
+        <div class="topology-map-heading">
+          <h2 id="map-title">Карта зон</h2>
+          <div class="topology-zoom" role="group" aria-label="Масштаб карты" data-map-controls hidden>
+            <button type="button" class="secondary" data-zoom="out" aria-label="Уменьшить карту">−</button>
+            <button type="button" class="secondary" data-zoom="fit">Подогнать</button>
+            <button type="button" class="secondary" data-zoom="in" aria-label="Увеличить карту">+</button>
+          </div>
+        </div>
+        <div class="topology-diagram topology-map-viewport" role="region" aria-label="Карта наблюдавшихся связей" tabindex="0">
+          {{ diagram(map_layout, "Узлы по зонам", "", source_labels, device_labels) }}
+        </div>
+        <p class="topology-caption">
+          {% if map_layout.zones | selectattr("declared") | list %}
+          Голубые рамки показывают сети из последней политики сегментации. Остальные адреса сгруппированы по IPv4 /24 и IPv6 /64.
+          {% else %}
+          Адреса сгруппированы для просмотра по IPv4 /24 и IPv6 /64.
+          {% endif %}
+        </p>
+      </section>
+      <section id="topology-list" aria-labelledby="topology-list-title">
+        <h2 id="topology-list-title">Узлы</h2>
+        <div class="scroll" tabindex="0" role="region" aria-label="Список узлов">
+          <table class="topology-table">
+            <thead><tr><th scope="col">Узел</th><th scope="col">Тип</th><th scope="col">Связи</th></tr></thead>
+            <tbody>
+            {% for node in graph.nodes %}
+            <tr data-node-row="{{ node.id }}" data-search="{{ node.address }} {{ node.names | join(' ') }}">
+              <th scope="row"><a href="#{{ node.id }}" data-node="{{ node.id }}"><code>{{ node.address }}</code></a>
+              {% if node.names %}<small>{{ node.names[0] }}</small>{% endif %}</th>
+              <td><span class="device-role role-{{ node.role }}">{{ device_labels[node.role] }}</span></td>
+              <td>{{ node.degree }}</td>
+            </tr>
+            {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+    <aside class="topology-inspector" data-inspector aria-label="Сведения об узле">
+      <div class="topology-inspector-heading">
+        <h2>Сведения об узле</h2>
+        <button type="button" class="secondary" data-clear-node hidden>Закрыть</button>
+      </div>
+      <p class="topology-caption" data-inspector-empty>Выберите узел на карте или в списке.</p>
+      {% for node in graph.nodes %}
+      {% set recent = latest.get(node.address) %}
+      <details class="topology-node-detail" id="{{ node.id }}" data-inspector-node>
+        <summary>{{ node.names[0] if node.names else node.address }}</summary>
+        <dl class="metadata">
+          <dt>IP</dt><dd><code>{{ node.address }}</code></dd>
+          <dt>Тип</dt><dd class="device-role role-{{ node.role }}">{{ device_labels[node.role] }}</dd>
+          {% if node.names | length > 1 %}<dt>Другие имена</dt><dd>{{ node.names[1:] | join(", ") }}</dd>{% endif %}
+        </dl>
+        {% if node.role_selection == "manual" %}<small>Задан в проекте</small>{% endif %}
+        {% if node.role_selection == "missing" %}<small>Данных о типе нет</small>{% endif %}
+        {% if node.role_selection == "conflict" %}<small>Источники расходятся</small>{% endif %}
+        {% for item in node.evidence %}
+          <small>{{ source_labels[item.source] }} · {{ device_labels[item.role] }}{% if item.accuracy is defined %} · {{ item.accuracy }}% по отчёту{% endif %}</small>
+        {% endfor %}
+        {% if can_write %}
+          <form class="device-role-form" action="{{ root }}/topology/role" method="post">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <input type="hidden" name="address" value="{{ node.address }}">
+            <select name="role" aria-label="Тип {{ node.address }}">
+              <option value="auto">Авто</option>
+              {% for key, label in device_labels.items() %}
+              <option value="{{ key }}"{% if node.role_selection == "manual" and node.role == key %} selected{% endif %}>{{ label }}</option>
+              {% endfor %}
+            </select>
+            <button type="submit" class="secondary">Сохранить</button>
+          </form>
+        {% endif %}
+        <h3>Последний отчёт</h3>
+        {% if recent %}
+          <a href="{{ root }}/{{ 'node-reports' if recent.kind == 'oval' else 'applicability' }}?report_id={{ recent.id }}">Открыть отчёт</a>
+          <small><time datetime="{{ recent.created_at.isoformat() }}">{{ recent.created_at.strftime("%d.%m.%Y %H:%M %z") }}</time></small>
+        {% else %}
+          <p class="topology-caption">Отчёта в проекте пока нет.</p>
+        {% endif %}
+        <a href="{{ root }}/applicability?asset={{ node.address | urlencode }}">Проверки узла</a>
+        <h3>Наблюдавшиеся связи · {{ node.degree }}</h3>
+        {% if connections[node.address] %}
+        <ul class="topology-neighbors">
+          {% for peer in connections[node.address] %}
+          <li><a href="#{{ peer.id }}" data-node="{{ peer.id }}"><code>{{ peer.address }}</code>{% if peer.names %} · {{ peer.names[0] }}{% endif %}</a></li>
+          {% endfor %}
+        </ul>
+        {% else %}<p class="topology-caption">Связи отсутствуют в импортированных данных.</p>{% endif %}
+        {% if node.ports %}
+        <details class="topology-ports">
+          <summary>Открытые порты по Nmap · {{ node.ports | length }}</summary>
+          {% for port in node.ports %}<span class="topology-port">{{ port.number }}/{{ port.protocol }}{% if port.service %} · {{ port.service }}{% endif %}</span>{% endfor %}
+        </details>
+        {% endif %}
+      </details>
+      {% endfor %}
+    </aside>
+  </div>
+  {% else %}
+  <p class="topology-empty">Импортируйте сетевые наблюдения, чтобы увидеть узлы и связи.</p>
+  {% endif %}
+  {% if reports %}
+  <details class="topology-reference">
+    <summary>Источники наблюдений</summary>
+    <ul class="topology-sources">
+    {% for report in reports %}
+      <li>{{ source_labels[report.source] }} <time datetime="{{ report.created_at.isoformat() }}">{{ report.created_at.strftime("%d.%m.%Y %H:%M %z") }}</time></li>
+    {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  {% if graph.edges %}
+  <details class="topology-reference">
+    <summary>Таблица связей</summary>
+    <div class="scroll" tabindex="0" role="region" aria-label="Наблюдавшиеся связи">
+      <table class="topology-table">
+        <thead><tr><th scope="col">IP A</th><th scope="col">IP B</th><th scope="col">Наблюдения</th></tr></thead>
+        <tbody>{% for edge in graph.edges %}
+          <tr><td><code>{{ edge.a }}</code></td><td><code>{{ edge.b }}</code></td><td>{% for item in edge.observations %}<div>{{ source_labels[item.source] }}{% if item.packets is not none %} · пакеты {{ item.packets }}{% endif %}{% if item.connections is not none %} · записи {{ item.connections }}{% endif %}</div>{% endfor %}</td></tr>
+        {% endfor %}</tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+</section>
+{% endblock %}

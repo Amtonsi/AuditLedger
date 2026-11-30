@@ -1,0 +1,109 @@
+# AuditLedger
+
+![Архитектурная обложка AuditLedger](docs/manuals/edition/cover.svg)
+
+AuditLedger собирает факты об утверждённых объектах, сверяет их с каталогами и правилами и сохраняет основания выводов. Веб-интерфейс и планировщик работают на Python, отдельный исполнитель проверок написан на Rust, историю храним в PostgreSQL.
+
+## Установка и руководство
+
+1. Скачиваем Windows x64 Setup и файл SHA‑256 из [релиза 0.1.0](https://github.com/Amtonsi/AuditLedger/releases/tag/v0.1.0).
+2. Сверяем хеш через `Get-FileHash -Algorithm SHA256 -LiteralPath .\AuditLedger-0.1.0-Windows-x64-Setup.exe`. Запускаем мастер, читаем условия применения и MIT и выбираем компоненты.
+3. После экрана «Готово» проверяем `http://127.0.0.1:8080/readyz`. Открываем интерфейс на ноутбуке и меняем начальный пароль при первом входе.
+4. Открываем встроенное руководство из меню «Пуск» или скачиваем автономный `manual.html` из релиза. В комплекте также лежат исходный снимок, контрольные суммы и обезличенные подтверждения испытаний.
+
+## Что проверено
+
+Подтверждены чистая установка на ноутбуке с Windows 11, локальная готовность, входные ограничения, ручной импорт БДУ, БДА и Windows OVAL и обновление полной редакции CVE. Сетевые передачи пакетов ФСТЭК на стенде прерывались. Область проверок и контрольные суммы приведены в [руководстве и материалах выпуска](https://github.com/Amtonsi/AuditLedger/releases/tag/v0.1.0).
+
+## Путь данных
+
+```mermaid
+flowchart LR
+  A["Разрешённый объект или файл"] --> B["Проверка источника и сохранение фактов"]
+  B --> C["Оценка по правилам и каталогам"]
+  C --> D["Сводка, доказательства и отчёт"]
+```
+
+Подробности реализации представлены в [карте покрытия](docs/coverage.md), а условия собственных и сторонних материалов описаны в [MIT](LICENSE) и [уведомлениях](docs/third-party.md).
+
+## Быстрый запуск на Linux
+
+Нужны Python 3.14, uv 0.13.10, Rust 1.100.0 и запущенный PostgreSQL 17. Создайте пустую БД с отдельным владельцем и передайте её DSN через `AUDIT_DATABASE_URL`. Команды выполняются из корня проекта.
+
+```sh
+uv sync --locked
+cargo build --locked
+uv run --locked python -m auditledger migrate
+uv run --locked python -m auditledger user-add auditadmin
+uv run --locked python -m auditledger server-admin auditadmin
+uv run --locked python -m auditledger project-add 'Локальный аудит' auditadmin
+uv run --locked python -m auditledger capture host.json
+export AUDIT_WORKER_TOKEN="$(uv run --locked python -m auditledger worker-token)"
+```
+
+Запустите три процесса с теми же переменными окружения.
+
+```sh
+uv run --locked python -m auditledger serve
+uv run --locked python -m auditledger scheduler
+./target/debug/audit-worker serve
+```
+
+Откройте [http://127.0.0.1:8080](http://127.0.0.1:8080), войдите, откройте проект, добавьте актив и загрузите `host.json` в форму «Аудит снимка». Откройте результаты и доказательства. JSON и CSV доступны со страницы обследования.
+
+Пример выше создаёт администратора с выбранным паролем. Для чистой БД без пользователей доступен [первый вход с обязательной сменой пароля](docs/deployment.md#первый-вход). Инструкции для Windows и Docker Compose приведены в [развёртывании](docs/deployment.md).
+
+Раздел «Задания» проекта сохраняет область, режим и периодичность обработки данных узлов. «Настройки сервера» показывают состояние каталогов и принимают подписанные выпуски. [Управление заданиями и обновлениями](docs/operations.md#задания-и-обновления-на-сервере).
+
+## Учебные сценарии
+
+Создайте отдельный проект и подготовьте снимки.
+
+```sh
+uv run --locked python -m auditledger project-add 'Учебный аудит' auditadmin --training
+uv run --locked python -m auditledger simulate baseline baseline.json
+uv run --locked python -m auditledger simulate public-firewall-disabled disabled.json
+uv run --locked python -m auditledger simulate public-firewall-unreadable unreadable.json
+```
+
+Загрузите по очереди три снимка в один учебный актив. У правила `WIN-FW-PUBLIC` ожидаются `not_detected`, `detected` и `unknown`. При потере доступа итог запуска будет `partial`. Источник `synthetic-test/1` указывает на учебные данные в интерфейсе и выгрузках.
+
+## Сетевые наблюдения
+
+В рабочем проекте доступны готовые отчёты Nmap, Wireshark, Zeek и osquery. Карта группирует наблюдавшиеся IP-связи и показывает тип устройства с основанием для определения. Из строки узла доступны история проверок и отчёт о применимости CVE с условиями по версиям, настройкам и исправлениям. Проверка сегментации сопоставляет установленные TCP-соединения из выбранного журнала Zeek с правилами проекта. [Сетевые наблюдения](docs/network-tools.md) · [Сегментация](docs/network-tools.md#проверка-сегментации) · [Применимость уязвимостей](docs/applicability.md).
+
+Из проекта можно читать подготовленные выгрузки Windows и Linux по заданному диапазону. Общий каталог позволяет находить новые выгрузки без регистрации каждой машины. AuditLedger импортирует OVAL Results и сопоставляет сохранённые OVAL System Characteristics с утверждёнными определениями через OpenSCAP. [Настройка источников и форматы диапазона](docs/node-reports.md).
+
+Архив ScanOVAL для Astra Linux SE 1.8 можно загрузить командой `scanoval-import`. Она подготовит подписанные определения и параметры для коллекции узлов Astra. [Импорт правил Astra Linux](docs/scanoval-compatibility.md#подписанные-определения-astra-linux-se-18).
+
+## Каталоги
+
+```sh
+uv run --locked python -m auditledger catalog-refresh bda bda.zip
+uv run --locked python -m auditledger catalog-refresh cve cve.zip
+uv run --locked python -m auditledger catalog-refresh nvd-cve nvd-cve.zip
+uv run --locked python -m auditledger catalog-refresh nvd-cpe nvd-cpe.zip
+uv run --locked python -m auditledger catalog-refresh nvd-match nvd-match.zip
+uv run --locked python -m auditledger catalog-refresh bdu bdu.zip
+```
+
+БДА и NVD публикуются выборками. В «Настройках сервера» можно импортировать полную выгрузку БДУ и ежедневный архив CVE. Для переноса пакетов в закрытую сеть используйте `catalog-fetch` и `catalog-import`. [Источники](docs/data-sources.md) · [Офлайн-обновления](docs/offline-updates.md).
+
+## Документация
+
+- [Единое офлайн-руководство AuditLedger с иллюстрациями и полным листингом](docs/manuals/index.md)
+- [Сборка установщика Windows](installer/windows/README.md)
+- [Архитектура](docs/architecture.md) и [ADR](docs/adr/0001-platform.md)
+- [Формат правил и добавление проверок](docs/rule-format.md)
+- [Безопасность](docs/security.md)
+- [Испытания](docs/testing.md)
+- [Резервное копирование и эксплуатация](docs/operations.md)
+- [Оставшиеся задачи](docs/backlog.md)
+
+OpenAPI и JSON Schema находятся в `contracts/`. Приложение и встроенные правила не используют модели или внешние сервисы AI.
+
+## Лицензия
+
+Код и руководство AuditLedger распространяются по [MIT](LICENSE). У сторонних компонентов и данных действуют [собственные условия](docs/third-party.md).
+
+[Отдельная справка о законах, применимых к неправомерному использованию](docs/legal-use.md).

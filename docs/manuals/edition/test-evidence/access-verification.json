@@ -1,0 +1,22 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "preflight.json",
+      "sha256": "7ca828c33cd7fef19149f45738a8878cc4ce4bf60c925162fe862376f338c38f"
+    }
+  ],
+  "data": {
+    "local_time": "2026-11-30T22:57:46.5197660+08:00",
+    "system": {
+      "version": "10.0.26300",
+      "build": "26300"
+    },
+    "checks": {
+      "session_sets_cookie": false,
+      "runtime_readable_without_elevation": false,
+      "session_http": 401,
+      "ready": "ready"
+    }
+  }
+}

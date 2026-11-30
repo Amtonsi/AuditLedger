@@ -1,0 +1,77 @@
+{% extends "workspace.html" %}
+{% block title %}Сравнение запусков · {{ project.name }} · AuditLedger{% endblock %}
+{% block workspace %}
+{% set tasks = "/projects/" ~ project.id ~ "/tasks" %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Сравнение запусков</h1><p>Изменения покрытия и применимости находок по сохранённым доказательствам.</p></div>
+  <a class="secondary operations-refresh" href="{{ tasks }}">К заданиям</a>
+</header>
+<section class="panel">
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  {% if runs | length > 1 %}
+  <form class="operations-compare-form" method="get" action="{{ tasks }}/compare">
+    {% for key, label, selected in [("baseline", "Ранний запуск", baseline), ("current", "Поздний запуск", current)] %}
+    <div>
+      <label for="compare-{{ key }}">{{ label }}</label>
+      <select name="{{ key }}" id="compare-{{ key }}" required>
+        <option value="">Выберите запуск</option>
+        {% for run in runs %}
+        <option value="{{ run.id }}"{% if run.id == selected %} selected{% endif %}>{{ run.name }} · {{ run.created_at.strftime("%d.%m.%Y %H:%M:%S %Z") }}</option>
+        {% endfor %}
+      </select>
+    </div>
+    {% endfor %}
+    <button>Сравнить</button>
+  </form>
+  <p class="operations-note">Выберите два завершённых запуска одного задания.</p>
+  {% else %}<p class="workspace-empty">Для сравнения нужны два завершённых запуска одного задания.</p>{% endif %}
+</section>
+{% if delta %}
+<section class="panel">
+  <div class="operations-actions" aria-label="Скачать сравнение запусков">
+    {% for format in ("pdf", "html") %}<a href="{{ tasks }}/compare?baseline={{ baseline }}&amp;current={{ current }}&amp;format={{ format }}">Скачать {{ format | upper }}</a>{% endfor %}
+  </div>
+  <h2>Изменения покрытия</h2>
+  {% if not delta.same_scope %}<p class="operations-note">Настройки области, режима или платформы различаются. Сопоставлены статусы общих адресов.</p>{% endif %}
+  {% if not delta.complete %}<p class="operations-note">В одном из запусков сохранена выборка узлов. Сопоставлены только общие адреса.</p>{% endif %}
+  <dl class="operations-metrics">
+    <div><dt>Известных узлов</dt><dd>{{ delta.known[0] }} → {{ delta.known[1] }}</dd></div>
+    <div><dt>Принято отчётов</dt><dd>{{ delta.received[0] }} → {{ delta.received[1] }}</dd></div>
+    <div><dt>Изменений покрытия</dt><dd>{{ delta.node_count }}</dd></div>
+  </dl>
+  {% if delta.nodes %}
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Адрес</th><th scope="col">Ранний запуск</th><th scope="col">Поздний запуск</th></tr></thead>
+    <tbody>{% for item in delta.nodes[:120] %}<tr><td><code>{{ item.asset }}</code></td>
+      <td>{{ coverage_labels.get(item.before, item.before) if item.before else "Нет в данных" }}</td>
+      <td>{{ coverage_labels.get(item.after, item.after) if item.after else "Нет в данных" }}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  {% if delta.node_count > 120 %}<p class="operations-note">Показаны первые 120 изменений.</p>{% endif %}
+  {% else %}<p>В сопоставленных данных статусы узлов совпадают.</p>{% endif %}
+</section>
+<section class="panel">
+  <h2>{{ "Изменения находок" if delta.managed else "Результаты OVAL" }}</h2>
+  {% if delta.paired or delta.findings %}
+  <dl class="operations-metrics">
+    {% for key in ("introduced", "resolved", "persistent", "inconclusive") %}
+    <div><dt>{{ oval_labels[key][1] }}</dt><dd>{{ delta.oval.get(key, 0) }}</dd></div>
+    {% endfor %}
+  </dl>
+  <p class="operations-note">Сопоставлено пар отчётов · {{ delta.paired }}. Узлов в этих отчётах · {{ delta.compared_hosts }}.</p>
+  {% if delta.findings %}<div class="scroll"><table>
+    <thead><tr><th scope="col">Узел</th><th scope="col">Находка и версии</th><th scope="col">Результат и основание</th></tr></thead>
+    <tbody>{% for item in delta.findings[:120] %}<tr><td><code>{{ item.asset }}</code></td>
+    <td>{{ item.title or item.id }}{% if item.references %}<br>{{ item.references | join(", ") }}{% endif %}
+      {% if item.before_version or item.after_version %}<br>{{ item.before_version or "—" }} → {{ item.after_version or "—" }}{% endif %}</td>
+    <td><span class="status {{ oval_labels[item.status][0] }}">{{ oval_labels[item.status][1] }}</span>
+      <br>{{ item.reason }}
+      {% if delta.managed and item.before_provenance %}<br><a href="/projects/{{ project.id }}/network/managed-inventory?report={{ item.before_provenance.id }}">Исходный снимок</a>{% endif %}
+      {% if delta.managed and item.after_provenance %}<br><a href="/projects/{{ project.id }}/network/managed-inventory?report={{ item.after_provenance.id }}">Поздний снимок</a>{% endif %}
+    </td></tr>{% endfor %}</tbody>
+  </table></div>{% if delta.finding_count > 120 %}<p class="operations-note">На странице показаны первые 120 находок из {{ delta.finding_count }}.</p>{% endif %}{% endif %}
+  {% else %}<p>В сохранённых данных нет сопоставимых пар снимков или отчётов.</p>{% endif %}
+  {% if delta.skipped %}<p class="operations-note">Пар с отсутствующими или несопоставимыми данными · {{ delta.skipped }}.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}

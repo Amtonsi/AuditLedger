@@ -1,0 +1,149 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from auditledger import bdu_assessment, windows_audit, windows_platform
+from auditledger.sources.base import CatalogError
+from auditledger.windows_legacy import COLLECTOR, import_capture
+
+
+class LegacyWindowsTest(unittest.TestCase):
+    def capture(self, source):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "inventory.json")
+            path.write_text(json.dumps(source), encoding="utf-8")
+            return import_capture(path)
+
+    def test_normalizes_a_windows_xp_capture_without_claiming_os_assessment(self):
+        report = self.capture(self.xp_capture())
+        self.assertEqual(report["product"], "Windows XP")
+        self.assertEqual(report["architecture"], "x86")
+        self.assertEqual(report["service_pack"], 3)
+        self.assertEqual(report["updates"], ["KB123456"])
+        self.assertEqual(report["coverage"]["services"], "unavailable")
+        self.assertEqual(report["software"][0]["evidence"][0]["source"], "registry")
+        self.assertEqual(report["assessment"], {"os": "not_evaluated", "applications": "not_run"})
+
+    def test_differentiates_a_server_that_shares_the_xp_x64_build(self):
+        source = self.xp_capture()
+        source.update(release="5.2.3790", build="3790", architecture="x64", role="server",
+                      os="Microsoft(R) Windows(R) Server 2003 R2 Standard", service_pack=2)
+        source["coverage"]["registry64"] = "collected"
+        self.assertEqual(self.capture(source)["product"], "Windows Server 2003 R2")
+        source["role"] = "workstation"
+        with self.assertRaisesRegex(CatalogError, "Сборка и редакция"):
+            self.capture(source)
+
+    def test_recognizes_supported_server_versions_and_separates_windows_11(self):
+        versions = {
+            "6.0.6002": "Windows Server 2008", "6.1.7601": "Windows Server 2008 R2", "6.2.9200": "Windows Server 2012",
+            "6.3.9600": "Windows Server 2012 R2", "10.0.14393": "Windows Server 2016",
+            "10.0.17763": "Windows Server 2019", "10.0.20348": "Windows Server 2022", "10.0.26100": "Windows Server 2025",
+        }
+        for version, name in versions.items():
+            with self.subTest(version=version):
+                source = self.xp_capture()
+                source.update(release=version, build=version.split(".")[2], architecture="x64",
+                              role="server", os=name, service_pack=0)
+                source["coverage"]["registry64"] = "collected"
+                self.assertEqual(self.capture(source)["product"], name)
+        profile = windows_platform.identify("10.0.26100", "26100", "x64", "workstation", "Microsoft Windows 11 Pro")
+        self.assertEqual(profile.product, "Windows 11 Version 24H2")
+
+    def test_controller_marks_local_accounts_not_applicable(self):
+        source = self.xp_capture()
+        source.update(release="6.3.9600", build="9600", architecture="x64", role="domain_controller",
+                      os="Microsoft Windows Server 2012 R2", service_pack=0)
+        source["coverage"].update(registry64="collected", local_accounts="not_applicable")
+        source["configuration"] = {"smb": {"server_sign": False}, "remote_desktop": {"enabled": True, "nla": None}}
+        report = self.capture(source)
+        self.assertEqual(report["role"], "domain_controller")
+        self.assertEqual(len(report["configuration_findings"]), 1)
+        self.assertEqual(report["configuration_findings"][0]["title"], "Подпись SMB не обязательна")
+
+    def test_cve_and_bdu_require_a_known_revision_and_matching_product(self):
+        report = {"os": "Windows 11 Pro", "release": "10.0.26100", "build": "26100",
+                  "architecture": "x64", "role": "workstation", "revision": 321,
+                  "audit": {"sections": {}}, "software": []}
+        affected = {"vendor": "Microsoft", "product": "Windows 11 Version 24H2", "platforms": ["x64-based Systems"],
+                    "versions": [{"version": "10.0.26100.0", "lessThan": "10.0.26100.400", "status": "affected"}]}
+        cve = {"external_id": "CVE-2026-10000", "containers": [{"origin": "cna", "data": {"affected": [affected]}}]}
+        bdu = {"external_id": "BDU:2026-1", "products": [{"children": [
+            {"name": "name", "text": "Microsoft Windows 11"}, {"name": "vendor", "text": "Microsoft"},
+            {"name": "version", "text": "До 10.0.26100.400"}, {"name": "platform", "text": "x64"},
+        ]}]}
+        self.assertEqual(windows_audit.evaluate_catalog(report, [cve])[0]["scope"], "os")
+        self.assertEqual(len(list(bdu_assessment.bdu_only(bdu_assessment.evaluate(report, [bdu]), set()))), 1)
+        for changed in ({"revision": None}, {"revision": 400}, {"role": "server", "os": "Windows Server 2025"}):
+            with self.subTest(changed=changed):
+                target = {**report, **changed}
+                self.assertEqual(windows_audit.evaluate_catalog(target, [cve]), [])
+                self.assertEqual(list(bdu_assessment.bdu_only(bdu_assessment.evaluate(target, [bdu]), set())), [])
+
+    def test_evaluates_an_observed_windows_build_absent_from_the_profile_table(self):
+        report = {"os": "Microsoft Windows 11 Pro", "release": "10.0.26300", "build": "26300",
+                  "architecture": "x64", "role": "workstation", "product_type": 1, "revision": 9974,
+                  "display_version": "26H2", "software": [], "audit": {"sections": {}}}
+        profile = windows_platform.from_report(report)
+        self.assertEqual(profile.product, "Windows 11 Version 26H2")
+        self.assertNotIn(26300, windows_platform.CLIENT_BUILDS[(10, 0)])
+        self.assertIn("windows 11 version 26h2 for x64-based systems", windows_audit.catalog_names(report))
+        affected = {"vendor": "Microsoft", "product": "Windows 11 Version 26H2 for x64-based Systems",
+                    "platforms": ["x64-based Systems"],
+                    "versions": [{"version": "10.0.26300.0", "lessThan": "10.0.26300.10000", "status": "affected"}]}
+        self.assertIsNotNone(windows_audit.windows_range(affected, profile.installed, profile))
+        for changed in ({"revision": 10000}, {"display_version": "25H2"}, {"architecture": "arm64"}):
+            other = windows_platform.from_report({**report, **changed})
+            self.assertIsNone(windows_audit.windows_range(affected, other.installed, other))
+        other = windows_platform.from_report({**report, "release": "10.0.29000", "build": "29000"})
+        self.assertIsNone(windows_audit.windows_range(affected, other.installed, other))
+
+    def test_requires_the_x64_registry_coverage(self):
+        source = self.xp_capture()
+        source.update(release="6.1.7601", build="7601", architecture="x64",
+                      os="Microsoft Windows 7 Professional", service_pack=1)
+        with self.assertRaisesRegex(CatalogError, "статусы сбора"):
+            self.capture(source)
+        source["coverage"]["registry64"] = "partial"
+        self.assertEqual(self.capture(source)["product"], "Windows 7")
+
+    def test_xp_oval_uses_vendor_file_version_and_keeps_indeterminate_states(self):
+        source = self.xp_capture()
+        source.update(service_pack=2, updates=[], system_files=[{
+            "relative_path": "System32\\netapi32.dll", "path": "C:\\WINDOWS\\System32\\netapi32.dll",
+            "version": "5.1.2600.2180"}])
+        result = self.capture(source)
+        item, = result["oval_findings"]
+        self.assertEqual(item["id"], "CVE-2008-4250")
+        self.assertEqual(result["oval"]["counts"]["true"], 1)
+        source["updates"] = ["KB958644"]
+        result = self.capture(source)
+        self.assertEqual(result["oval_findings"], [])
+        self.assertNotIn("true", result["oval"]["counts"])
+        source["system_files"][0]["version"] = "5.1.2600.3462"
+        self.assertEqual(self.capture(source)["oval"]["counts"]["false"], 1)
+        source.update(service_pack=3, updates=[])
+        self.assertNotIn("true", self.capture(source)["oval"]["counts"])
+
+    def test_xp_smb_supersedence_does_not_turn_conflicting_facts_into_findings(self):
+        source = self.xp_capture()
+        source.update(service_pack=2, updates=["KB980232"], system_files=[{
+            "relative_path": "System32\\drivers\\mrxsmb.sys",
+            "path": "C:\\WINDOWS\\System32\\drivers\\mrxsmb.sys", "version": "5.1.2600.2180"}])
+        self.assertEqual(self.capture(source)["oval_findings"], [])
+        source["updates"] = []
+        result = self.capture(source)
+        self.assertEqual({row["id"] for row in result["oval_findings"]}, {"CVE-2008-4037", "CVE-2010-0269"})
+
+    @staticmethod
+    def xp_capture():
+        return {
+            "format": COLLECTOR, "platform": "windows", "host": "test-xp", "role": "workstation",
+            "architecture": "x86", "os": "Microsoft Windows XP Professional", "release": "5.1.2600",
+            "build": "2600", "service_pack": 3, "updates": ["KB123456", "KB123456"], "services": [],
+            "local_accounts": [], "software": [{"name": "Приложение", "version": "1.2.3",
+                "vendor": "Test vendor", "source": "registry", "reference": "SOFTWARE\\Uninstall\\Fixture"}],
+            "coverage": {"updates": "collected", "services": "unavailable", "local_accounts": "collected",
+                         "registry32": "collected"},
+        }

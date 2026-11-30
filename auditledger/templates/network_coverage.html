@@ -1,0 +1,182 @@
+{% extends "workspace.html" %}
+{% block title %}Покрытие сети · AuditLedger{% endblock %}
+{% macro timestamp(value) -%}<time datetime="{{ value.isoformat() }}">{{ value.strftime("%d.%m.%Y %H:%M %z") }}</time>{%- endmacro %}
+{% block workspace %}
+{% set root = "/projects/" ~ project_id ~ "/network" %}
+{% set url = root ~ "/coverage" %}
+<div class="coverage">
+  <header class="workspace-heading">
+    <h1>Покрытие сети</h1>
+    {% if can_import %}<a class="workspace-primary" href="{{ root }}/node-reports{% if read_query %}?{{ read_query }}{% endif %}">Чтение отчётов</a>{% endif %}
+  </header>
+  {% if message %}<p class="{{ 'alert' if form_error else 'notice' }}" role="{{ 'alert' if form_error else 'status' }}">{{ message }}</p>{% endif %}
+  {% for warning in warnings %}<p class="alert" role="status">{{ warning }}</p>{% endfor %}
+  <section class="panel" id="coverage-results">
+    <dl class="coverage-metrics">
+      <div><dt>Известные адреса</dt><dd>{{ known }}</dd></div>
+      <div><dt>Проверено</dt><dd>{{ counts.get("checked", 0) }}</dd></div>
+      <div><dt>Ошибки чтения</dt><dd>{{ counts.get("error", 0) + counts.get("denied", 0) }}</dd></div>
+      {% if range_size is not none %}<div><dt>Без записей</dt><dd>{{ range_size - known }}</dd></div>{% endif %}
+    </dl>
+    <div class="coverage-result-heading">
+    <h2>Сводка по адресам</h2>
+    <details class="coverage-filter-panel"{% if open_panel == "filters" %} open{% endif %}>
+    <summary>Фильтры{% if status %}<span class="coverage-filter-value">{{ statuses[status][1] }}</span>{% endif %}</summary>
+    <form method="get" action="{{ url }}#coverage-results" class="coverage-filter">
+      <label for="coverage-scope">Диапазон просмотра
+        <input id="coverage-scope" name="scope" value="{{ scope_input }}" maxlength="128"
+               placeholder="192.0.2.0/24" aria-describedby="scope-help">
+      </label>
+      <label for="coverage-status">Статус
+        <select id="coverage-status" name="status">
+          <option value="">Все статусы</option>
+          {% for key, (_, label) in statuses.items() %}<option value="{{ key }}"{% if status == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      <button>Показать</button>
+      <small id="scope-help">IP, CIDR или диапазон, например 192.0.2.10–192.0.2.30. Пустое поле покажет все адреса проекта.</small>
+      {% if scope_input or status %}<a href="{{ url }}#coverage-results">Сбросить фильтры</a>{% endif %}
+    </form>
+    </details>
+    </div>
+    {% if bounds %}<p class="coverage-muted"><code>{{ bounds[0] }}</code> – <code>{{ bounds[1] }}</code> включительно. У адресов без записей доступность неизвестна.</p>{% endif %}
+    {% if rows %}
+    <div class="scroll" tabindex="0" role="region" aria-label="Таблица покрытия узлов">
+      <table class="coverage-table" role="table">
+        <thead><tr><th scope="col">Адрес и статус</th><th scope="col">Наблюдения и инвентарь</th><th scope="col">Выгрузки и проверка</th></tr></thead>
+        <tbody>
+          {% for row in rows %}
+          {% set style, label = statuses[row.status] %}
+          <tr role="row">
+            <th scope="row" role="rowheader"><code>{{ row.asset }}</code><span class="status {{ style }}">{{ label }}</span></th>
+            <td role="cell">
+              <span class="coverage-cell-label" aria-hidden="true">Наблюдения и инвентарь</span>
+              {% for item in row.seen %}
+                <small>{{ source_labels[item.kind] }} · {{ item.at[:16] | replace("T", " ") }} UTC{% if not item.fresh %} · устарело{% endif %}</small>
+              {% endfor %}
+              {% for entry in row.registry %}
+              <details>
+                <summary>{{ kinds[entry.kind] }} · {{ entry.name }}{% if not entry.fresh %} · устарело{% endif %}</summary>
+                <small>Импорт {{ timestamp(entry.at) }}</small>
+                {% for host in entry.hosts %}{% if host.hostname or host.os %}<small>{{ host.hostname }}{% if host.os %} · {{ host.os }}{% endif %}</small>{% endif %}{% endfor %}
+              </details>
+              {% endfor %}
+              {% if not row.seen and not row.registry %}<small>Нет записей</small>{% endif %}
+            </td>
+            <td role="cell">
+              <span class="coverage-cell-label" aria-hidden="true">Выгрузки и проверка</span>
+              {% if row.report %}
+              <a href="{{ root }}/{{ 'node-reports' if row.report.kind == 'oval' else 'applicability' }}?report_id={{ row.report.id }}">Последний отчёт</a>
+              <small>{% if row.checked_at %}Данные от {{ timestamp(row.checked_at) }}{% else %}Время данных с часовым поясом отсутствует{% endif %}</small>
+              {% if row.report.collector_evidence %}<small>Подпись проверена · {{ row.report.collector_evidence.name }}</small>{% else %}<small>Без подтверждённой подписи сборщика</small>{% endif %}
+              {% endif %}
+              {% for source in row.sources %}<small>{{ source.name }} · {{ "файл найден" if source.found else "путь настроен" }} · {{ "требуется подпись" if source.signed else "подпись не обязательна" }}</small>{% endfor %}
+              {% if row.errors %}
+              <details{% if row.status in ("denied", "error") %} open{% endif %}>
+                <summary>Последние ошибки источников</summary>
+                {% for item in row.errors %}<small>{{ item.source_name }} · {{ timestamp(item.attempted_at) }}{% if not item.active %} · ранее{% endif %}<br>{{ item.message }}</small>{% endfor %}
+              </details>
+              {% endif %}
+              {% if not row.sources and not row.report and not row.errors %}<small>Выгрузка пока отсутствует</small>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+      <p>{{ "Узлов с таким статусом нет." if status else "В выбранной области пока нет записей. Загрузите инвентарь или сетевые наблюдения." }}</p>
+    {% endif %}
+    {% if pages > 1 %}
+    <nav class="actions" aria-label="Страницы покрытия">
+      {% if page_number > 1 %}<a href="?page={{ page_number - 1 }}{% if paging %}&amp;{{ paging }}{% endif %}#coverage-results">Предыдущая</a>{% endif %}
+      <span>Страница {{ page_number }} из {{ pages }}</span>
+      {% if page_number < pages %}<a href="?page={{ page_number + 1 }}{% if paging %}&amp;{{ paging }}{% endif %}#coverage-results">Следующая</a>{% endif %}
+    </nav>
+    {% endif %}
+  </section>
+  <div class="coverage-controls">
+    <details class="panel coverage-editor" id="inventory"{% if open_panel == "inventory" %} open{% endif %}>
+      <summary>Инвентарь проекта</summary>
+      <p class="coverage-muted">AD, DHCP и CMDB дают список адресов для сверки. Наличие адреса в реестре само по себе не подтверждает его доступность.</p>
+      {% if can_import %}
+      <form method="post" action="{{ url }}/inventory" enctype="multipart/form-data" class="stack">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <label for="inventory-kind">Тип источника
+          <select id="inventory-kind" name="kind" aria-describedby="inventory-type-help">{% for key, label in kinds.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select>
+          <small id="inventory-type-help">Показывает происхождение записей. AD даёт список компьютеров, DHCP — аренды адресов, CMDB — учтённые активы.</small>
+        </label>
+        <label for="inventory-name">Название источника
+          <input id="inventory-name" name="name" maxlength="80" required placeholder="Например, DHCP офисной сети" aria-describedby="inventory-name-help">
+          <small id="inventory-name-help">Повторите тип и название, чтобы заменить предыдущий список целиком.</small>
+        </label>
+        <label for="inventory-file">Файл CSV
+          <input id="inventory-file" type="file" name="inventory" accept=".csv,text/csv" required aria-describedby="inventory-file-help">
+          <small id="inventory-file-help">UTF-8, до 240 КиБ и 4096 строк. Столбец <code>ip</code>, <code>IPAddress</code> или <code>IPv4Address</code> обязателен. Имя и ОС можно добавить отдельными столбцами.</small>
+        </label>
+        <button>Импортировать инвентарь</button>
+      </form>
+      {% endif %}
+      {% if feeds %}
+      <ul class="clean">
+        {% for feed in feeds %}
+        <li><strong>{{ feed.label }}</strong> · {{ kinds[feed.kind] }}
+          <small>{{ feed.hosts | length }} адресов · импорт {{ timestamp(feed.imported_at) }}{% if feed.skipped %} · пропущено строк без IP {{ feed.skipped }}{% endif %}</small>
+          <details><summary>Сведения об импорте</summary>
+          <small>SHA-256 <code>{{ feed.sha256 }}</code></small>
+          {% if can_configure %}
+          <form method="post" action="{{ url }}/inventory/{{ feed.id }}/remove">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <p>Удаление уберёт адреса этого источника из инвентаря. Наблюдения и отчёты проверок сохранятся.</p>
+            <button class="secondary">Удалить источник</button>
+          </form>
+          {% endif %}
+          </details>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}<p>Инвентарь пока пуст.</p>{% endif %}
+    </details>
+    <details class="panel coverage-editor" id="settings"{% if open_panel == "settings" %} open{% endif %}>
+      <summary>Настройки покрытия</summary>
+      {% if can_configure %}
+      <form method="post" action="{{ url }}/settings" class="stack">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <label for="default-scope">Диапазон по умолчанию
+          <input id="default-scope" name="scope" value="{{ settings.scope }}" maxlength="128" placeholder="Все известные адреса" aria-describedby="default-scope-help">
+          <small id="default-scope-help">Открывает сводку проекта в выбранной области. Пустое поле даёт все известные адреса. Поле не запускает сетевой сбор.</small>
+        </label>
+        {% for key, label, help_text, standard in [
+          ("observation_hours", "Свежесть наблюдений, часы", "Считается от импорта записи об адресе. После срока запись отмечается как устаревшая.", 24),
+          ("inventory_hours", "Свежесть инвентаря, часы", "Считается от импорта текущего CSV для источника. Повтор того же файла не продлевает срок.", 168),
+          ("audit_hours", "Свежесть проверки, часы", "Считается от времени сбора в отчёте или времени готового результата OVAL. Порог также определяет, сколько свежая ошибка чтения влияет на сводку.", 72)
+        ] %}
+        <label for="{{ key }}">{{ label }}
+          <input id="{{ key }}" type="number" name="{{ key }}" value="{{ settings[key] }}" min="1" max="8760" required aria-describedby="{{ key }}-help">
+          <small id="{{ key }}-help">{{ help_text }} По умолчанию {{ standard }} ч. Допустимо от 1 до 8760 ч.</small>
+        </label>
+        {% endfor %}
+        <label class="coverage-check" for="signed-only">
+          <input id="signed-only" type="checkbox" name="signed_only" value="true" aria-describedby="signed-only-help"{% if settings.signed_only %} checked{% endif %}>
+          Засчитывать только подписанные проверки
+        </label>
+        <small id="signed-only-help">Неподписанный результат останется в истории и получит статус «Требуется подпись». Обязательность подписи при чтении задаётся отдельно ключами <code>collector_keys</code> в манифесте источника на сервере.</small>
+        <button>Сохранить настройки проекта</button>
+      </form>
+      {% else %}
+      <dl class="metadata coverage-values">
+        <dt>Диапазон</dt><dd>{{ settings.scope or "Все известные адреса" }}</dd>
+        <dt>Наблюдения</dt><dd>{{ settings.observation_hours }} ч от импорта записи</dd>
+        <dt>Инвентарь</dt><dd>{{ settings.inventory_hours }} ч от загрузки CSV</dd>
+        <dt>Проверки</dt><dd>{{ settings.audit_hours }} ч от времени данных</dd>
+        <dt>Подпись</dt><dd>{{ "Нужна для зачёта проверки" if settings.signed_only else "Не обязательна для зачёта проверки" }}</dd>
+      </dl>
+      {% endif %}
+      <details>
+        <summary>Какая подпись проверяется</summary>
+        <p>AuditLedger сверяет Ed25519 с ключом сборщика из <code>collector_keys</code> и проверяет, что подпись относится к этому файлу, IP, формату и источнику проекта. Подпись правил OVAL проверяется отдельно.</p>
+      </details>
+    </details>
+  </div>
+</div>
+{% endblock %}

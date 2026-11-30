@@ -1,0 +1,66 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "laptop-audit-comparison.json",
+      "sha256": "138e52ddf027dff0a018d44f41f1560a2edc0f4b2caefc04108b27b4a194085c"
+    },
+    {
+      "name": "laptop-administrator-audit.json",
+      "sha256": "6319615b4c77db80c95b78a3a4792f5a5e19440214e464ba0e90edbb633c625f"
+    },
+    {
+      "name": "laptop-administrator-audit-repeat.json",
+      "sha256": "7038c26c7f6867db6882e24e4d5fa62d36daa8d9fd58defe7b4c2b9597779404"
+    }
+  ],
+  "data": {
+    "system": "Windows 11 Pro 10.0.26300",
+    "captured": [
+      "2026-11-30T23:22:38+08:00",
+      "2026-11-30T23:34:31+08:00"
+    ],
+    "same_host": true,
+    "same_os": true,
+    "same_identity": true,
+    "same_catalogs": true,
+    "same_sections": true,
+    "software": [
+      2014,
+      2096
+    ],
+    "updates": [
+      5,
+      5
+    ],
+    "config": [
+      12,
+      12
+    ],
+    "cve": [
+      26,
+      26
+    ],
+    "bdu_without_cve": [
+      163,
+      163
+    ],
+    "warnings": [
+      [
+        "windows_software_incomplete"
+      ],
+      [
+        "windows_software_incomplete"
+      ]
+    ],
+    "runtime": "Workspace Python CLI with installed PostgreSQL; candidate not installed",
+    "sections_collected": [
+      17,
+      17
+    ],
+    "catalog_input_counts": {
+      "bdu": 101190,
+      "cve": 433412
+    }
+  }
+}

@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Сравнение запусков · AuditLedger</title>
+<style>
+{% include "_report_theme.html" %}
+  body { margin: 0; color: var(--report-ink); background: var(--report-paper); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 76rem; margin: auto; padding: 1.5rem; }
+  header { background: var(--report-graphite); color: #fff; border-radius: .5rem; padding: 1rem 1.5rem;
+           border-bottom: 5px solid var(--report-gold); }
+  h1 { margin: 0; }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
+  .metrics div, .scroll, .source { background: #fff; border: 1px solid var(--report-line); border-radius: .5rem; }
+  .metrics div, .source { padding: .75rem; }
+  .metrics div:first-child { background: var(--report-wash); border-color: var(--report-gold); }
+  .metrics dd { margin: .25rem 0 0; font-size: 1.5rem; font-weight: 700; }
+  .scroll { overflow: auto; }
+  table { width: 100%; border-collapse: collapse; text-align: left; }
+  th, td { padding: .65rem .8rem; vertical-align: top; }
+  thead { background: var(--report-graphite); color: #fff; }
+  tbody tr:nth-child(even) { background: var(--report-stripe); }
+  code { overflow-wrap: anywhere; }
+  .source { margin: .5rem 0; }
+</style>
+<main>
+  <header><h1>Сравнение запусков</h1>
+    <p>Ранний запуск · {{ older.name }} · <time>{{ older.created_at.isoformat(timespec='seconds') }}</time> · <code>{{ older.id }}</code></p>
+    <p>Поздний запуск · {{ newer.name }} · <time>{{ newer.created_at.isoformat(timespec='seconds') }}</time> · <code>{{ newer.id }}</code></p>
+  </header>
+  <dl class="metrics">
+    {% for key in ('introduced', 'resolved', 'inconclusive', 'persistent') %}<div><dt>{{ statuses[key][1] }}</dt><dd>{{ delta.oval.get(key, 0) }}</dd></div>{% endfor %}
+  </dl>
+  {% if not delta.same_scope %}<p>Области или параметры запусков различаются.</p>{% endif %}
+  {% if not delta.complete %}<p>Один из запусков содержит неполные данные об области проверки.</p>{% endif %}
+  {% if delta.skipped %}<p>Пар с отсутствующими или несопоставимыми данными · {{ delta.skipped }}.</p>{% endif %}
+  {% if delta.nodes %}<section aria-labelledby="coverage-title"><h2 id="coverage-title">Изменения покрытия</h2>
+    <div class="scroll" role="region" aria-labelledby="coverage-title" tabindex="0"><table>
+      <thead><tr><th scope="col">Узел</th><th scope="col">Ранний запуск</th><th scope="col">Поздний запуск</th></tr></thead>
+      <tbody>{% for row in delta.nodes %}<tr><th scope="row">{{ row.asset }}</th>
+        <td>{{ coverage_labels.get(row.before, row.before or 'Нет данных') }}</td>
+        <td>{{ coverage_labels.get(row.after, row.after or 'Нет данных') }}</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </section>{% endif %}
+  <section aria-labelledby="finding-title"><h2 id="finding-title">Изменения находок</h2>
+    {% if delta.findings %}<div class="scroll" role="region" aria-labelledby="finding-title" tabindex="0"><table>
+      <thead><tr><th scope="col">Узел</th><th scope="col">Находка и версии</th><th scope="col">Результат и основание</th><th scope="col">Источники</th></tr></thead>
+      <tbody>{% for item in delta.findings %}<tr><td><code>{{ item.asset }}</code></td>
+        <th scope="row">{{ item.references | join(', ') or item.id }}<br>{{ item.title or item.id }}<br>
+          {{ item.before_version or '—' }} → {{ item.after_version or '—' }}</th>
+        <td><strong>{{ statuses[item.status][1] }}</strong><br>{{ item.reason }}</td>
+        <td>{% for source in (item.before_provenance, item.after_provenance) %}
+          {% if source %}<a href="#source-{{ source.id }}">{{ 'Ранний' if loop.first else 'Поздний' }}</a>{% else %}—{% endif %}{% if not loop.last %} → {% endif %}
+        {% endfor %}</td></tr>{% endfor %}</tbody>
+    </table></div>{% else %}<p>В сопоставленных данных изменений находок не обнаружено.</p>{% endif %}
+    {% if delta.finding_count > delta.findings | length %}<p>Показано {{ delta.findings | length }} из {{ delta.finding_count }} изменений.</p>{% endif %}
+  </section>
+  {% if sources %}<section><h2>Происхождение данных</h2>
+  {% for item in sources %}<details class="source" id="source-{{ item.id }}" open>
+    <summary><code>{{ item.id }}</code>{% if item.captured_at %} · {{ item.captured_at }}{% endif %}</summary>
+    {% if item.sha256 %}<div>SHA-256 · <code>{{ item.sha256 }}</code></div>{% endif %}
+    {% if item.origin_id %}<div>Исходный снимок · <code>{{ item.origin_id }}</code></div>{% endif %}
+    {% for name, revision in item.get('revisions', {}).items() %}{% if revision %}<div>{{ name | upper }} · <code>{{ revision }}</code></div>{% endif %}{% endfor %}
+  </details>{% endfor %}</section>{% endif %}
+</main>
+</html>

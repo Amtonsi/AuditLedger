@@ -1,0 +1,3 @@
+[workspace]
+members = ["worker", "star-engine"]
+resolver = "3"

@@ -1,0 +1,75 @@
+{% extends "workspace.html" %}
+{% block title %}Обследование {{ run.label }} · AuditLedger{% endblock %}
+{% block workspace %}
+<header class="workspace-heading"><h1>{{ run.label }}</h1></header>
+{% if run.collector == "synthetic-test/1" %}<p class="alert">Учебные данные. Факты смоделированы.</p>{% endif %}
+<section class="panel">
+  <div class="heading">
+    <h2>Обследование</h2>
+    <span class="status {{ run.status }}">{{ labels[run.status] }}</span>
+  </div>
+  <dl class="metadata">
+    <dt>Платформа</dt><dd>{{ run.platform }} {{ run.os_release }} · {{ run.architecture }}</dd>
+    <dt>Снимок</dt><dd>{{ run.captured_at.isoformat(timespec="seconds") }} · {{ run.collector }}</dd>
+    <dt>Запуск</dt><dd>{{ run.created_at.isoformat(timespec="seconds") }}</dd>
+    {% if run.operation == "reassessment" %}
+      <dt>Переоценка</dt><dd><a href="/projects/{{ run.project_id }}/runs/{{ run.origin_run_id }}">Исходный запуск</a></dd>
+    {% endif %}
+    <dt>Завершение</dt><dd>{{ run.completed_at.isoformat(timespec="seconds") if run.completed_at else "—" }}</dd>
+    <dt>Версии</dt><dd>Движок {{ run.engine_version }} · Правила {{ run.rule_pack_version }}</dd>
+    <dt>SHA-256 снимка</dt><dd><code>{{ run.snapshot_sha256 }}</code></dd>
+    <dt>SHA-256 правил</dt><dd><code>{{ run.rule_sha256 }}</code></dd>
+  </dl>
+  <details>
+    <summary>Редакции каталогов на момент запуска</summary>
+    <ul>{% for source, revision in run.source_revisions | dictsort %}<li>{{ source }} · {{ revision or "без редакции" }}</li>{% endfor %}</ul>
+  </details>
+  {% if run.attempts %}
+  <details>
+    <summary>Попытки исполнения</summary>
+    <ul>{% for attempt in run.attempts %}<li>{{ attempt.fencing_token }} · {{ attempt.state }} · {{ attempt.started_at.isoformat(timespec="seconds") }}</li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+  <div class="actions">
+    {% if run.status in ("queued", "running", "cancel_requested") %}<a href="">Обновить состояние</a>{% endif %}
+    {% if can_write and run.status in ("queued", "running") %}
+      <form action="/projects/{{ run.project_id }}/runs/{{ run.id }}/cancel" method="post">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <button class="secondary">Отменить</button>
+      </form>
+    {% endif %}
+    {% if can_write and run.status in ("completed", "partial", "cancelled", "failed") %}
+      <form action="/projects/{{ run.project_id }}/runs/{{ run.id }}/reassess" method="post">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <button class="secondary">Переоценить снимок</button>
+      </form>
+    {% endif %}
+    <a href="/api/v1/projects/{{ run.project_id }}/runs/{{ run.id }}/report.json">JSON</a>
+    <a href="/api/v1/projects/{{ run.project_id }}/runs/{{ run.id }}/report.csv">CSV</a>
+  </div>
+</section>
+<section class="panel">
+  <h2>Результаты проверок</h2>
+  {% if run.results %}
+  <div class="scroll"><table><thead><tr><th>Проверка</th><th>Результат</th><th>Факт</th><th>Ожидание</th><th>Доказательство</th></tr></thead><tbody>
+  {% for item in run.results %}
+    <tr>
+      <td>{{ item.title }} <small>{{ item.rule_id }} · {{ item.rule_version }}</small>
+        {% if item.status == "detected" %}<p>{{ item.remediation }}</p>{% endif %}
+      </td>
+      <td><span class="status {{ item.status }}">{{ labels[item.status] }}</span><small>{{ labels[item.reason] }}</small></td>
+      <td>{{ item.actual | tojson if item.actual is not none else "—" }}</td>
+      <td>{{ item.expected | tojson }}</td>
+      <td>{% if item.evidence %}
+        <details><summary>Показать</summary>
+          <p>{{ item.evidence.fragment.fact }} = {{ item.evidence.fragment.value | tojson }}</p>
+          <p>{{ item.evidence.source }} · {{ item.evidence.observed_at }}</p>
+          <code>{{ item.evidence.sha256 }}</code>
+        </details>
+      {% else %}—{% endif %}</td>
+    </tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% else %}<p>Сохранённых результатов пока нет.</p>{% endif %}
+</section>
+{% endblock %}

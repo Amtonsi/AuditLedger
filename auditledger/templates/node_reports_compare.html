@@ -1,0 +1,69 @@
+{% extends "workspace.html" %}
+{% block title %}Сравнение обследований · AuditLedger{% endblock %}
+{% block workspace %}
+{% set root = "/projects/" ~ project_id ~ "/network/node-reports" %}
+{% set params = "?report_id=" ~ current.id ~ "&baseline_id=" ~ baseline.id %}
+{% set platforms = {"windows": "Windows", "linux": "Linux"} %}
+<a class="back" href="{{ root }}?report_id={{ current.id }}">← К отчёту узла</a>
+<h1>Сравнение обследований</h1>
+<p><code>{{ current.asset }}</code> · {{ platforms[current.platform] }}</p>
+<div class="grid">
+  {% for heading, item in (("Базовый отчёт", baseline), ("Сравниваемый отчёт", current)) %}
+  <section class="panel">
+    <h2>{{ heading }}</h2>
+    <dl class="metadata">
+      <dt>Источник</dt><dd>{{ item.source_name }}</dd>
+      {% if item.report.completed_at %}<dt>Время проверки</dt><dd>{{ item.report.completed_at }}</dd>{% endif %}
+      <dt>Сохранён</dt><dd><time datetime="{{ item.created_at.isoformat() }}">{{ item.created_at.isoformat(timespec="seconds") }}</time></dd>
+      <dt>SHA-256</dt><dd><code>{{ item.input_sha256 }}</code></dd>
+    </dl>
+    <a href="{{ root }}?report_id={{ item.id }}">Открыть отчёт</a>
+  </section>
+  {% endfor %}
+</div>
+<section class="panel">
+  <h2>Изменения по определениям OVAL</h2>
+  <div class="actions" aria-label="Результаты сравнения">
+    <a href="{{ params }}" {% if not status %}aria-current="page"{% endif %}>Все результаты</a>
+    {% for key, (style, label) in statuses.items() if counts[key] %}
+    <a class="status {{ style }}" href="{{ params }}&amp;status={{ key }}"
+       {% if status == key %}aria-current="page"{% endif %}>{{ label }} · {{ counts[key] }}</a>
+    {% endfor %}
+  </div>
+  {% if rows %}
+  <div class="scroll"><table>
+    <thead><tr><th>Определение</th><th>Базовый</th><th>Сравниваемый</th><th>Итог</th></tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{% if row.title %}<strong>{{ row.title }}</strong><br>{% endif %}<code>{{ row.id }}</code>
+          {% if row.instance != "1" %}<small>Экземпляр {{ row.instance }}</small>{% endif %}
+          {% if row.references %}<small>{{ row.references | join(", ") }}</small>{% endif %}
+        </td>
+        {% for side in (row.before, row.after) %}
+        <td>{% if side %}
+          <span class="status {{ result_labels[side.result][0] }}">{{ result_labels[side.result][1] }}</span>
+          <small>Версия {{ side.version }}</small>
+          {% else %}Запись отсутствует{% endif %}
+        </td>
+        {% endfor %}
+        <td><span class="status {{ statuses[row.status][0] }}">{{ statuses[row.status][1] }}</span>
+          {% if row.reason %}<small>{{ reasons[row.reason] }}</small>{% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% if pages > 1 %}
+  {% set filter = "&status=" ~ status if status else "" %}
+  <nav class="actions" aria-label="Страницы сравнения">
+    {% if page_number > 1 %}<a href="{{ params }}{{ filter }}&amp;page={{ page_number - 1 }}">Предыдущая</a>{% endif %}
+    <span>Страница {{ page_number }} из {{ pages }}</span>
+    {% if page_number < pages %}<a href="{{ params }}{{ filter }}&amp;page={{ page_number + 1 }}">Следующая</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% else %}
+  <p>{{ "Результатов с таким итогом нет." if status else "В отчётах нет определений класса «уязвимость»." }}</p>
+  {% endif %}
+</section>
+{% endblock %}

@@ -1,0 +1,147 @@
+{% extends "workspace.html" %}
+{% block title %}Настройки сервера · AuditLedger{% endblock %}
+{% set source_names = {"bdu": "БДУ", "bda": "БДА", "cve": "CVE", "oval": "OVAL", "software": "AuditLedger"} %}
+{% set scope_names = {"complete": "Полная редакция", "selection": "Выборка", "incremental": "Дополнение"} %}
+{% macro package_form(kind, label, ready=true) %}
+  {% if state.files[kind] and ready %}
+  <form method="post" action="/settings/update/{{ kind }}" class="operations-package">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label for="package-{{ kind }}">Пакет {{ source_names[kind] }}</label>
+    <select id="package-{{ kind }}" name="package" required>
+      {% for file in state.files[kind] %}<option value="{{ file }}">{{ file }}</option>{% endfor %}
+    </select>
+    <button class="secondary">{{ label }}</button>
+  </form>
+  {% endif %}
+{% endmacro %}
+{% macro mirror_form(kind) %}
+  {% if kind in state.mirrored %}
+  <form method="post" action="/settings/update/{{ kind }}" class="operations-package">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="via" value="mirror">
+    <button class="secondary">Из зеркала · {{ source_names[kind] }}</button>
+  </form>
+  {% endif %}
+{% endmacro %}
+{% block workspace %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Настройки сервера</h1><p>Безопасность, хранение данных, версии каталогов и обновления.</p></div>
+  <a class="secondary operations-refresh" href="/settings">Обновить статус</a>
+</header>
+<nav class="operations-tabs" aria-label="Разделы настроек">
+  <a href="/settings/security">Безопасность</a><a href="#catalogs">Базы уязвимостей</a><a href="#oval">Правила OVAL</a><a href="#software">Обновление ПО</a><a href="#mirror">Зеркало</a><a href="#update-history">История</a><a href="/settings/storage">Хранение данных</a>
+</nav>
+{% if not state.inbox %}<p class="operations-note">Для работы с локальными пакетами задайте каталог AUDIT_UPDATE_INBOX на сервере.</p>{% endif %}
+<section class="operations-group" id="catalogs" aria-labelledby="catalog-title">
+  <header class="operations-section-title"><h2 id="catalog-title">Базы уязвимостей</h2></header>
+  <div class="operations-catalogs">
+    {% for item in catalogs %}
+    <article class="panel operations-catalog" aria-labelledby="catalog-{{ item.name }}">
+      <header class="operations-section-title"><h3 id="catalog-{{ item.name }}"><span class="nav-glyph icon-database" aria-hidden="true"></span>{{ source_names[item.name] }}</h3>
+        <span class="status {{ 'completed' if item.coverage else 'unknown' }}">{{ scope_names.get(item.coverage, "Нет редакции") }}</span></header>
+      <p>{% if item.name == "bdu" %}Банк данных угроз ФСТЭК России.{% elif item.name == "bda" %}Публичные карточки БДА. Импортирует выборку, доступную в публичном реестре.{% else %}Ежедневный полный архив программы CVE.{% endif %}</p>
+      {% if item.name in official_pages %}
+      <div class="operations-actions">
+        <a href="{{ official_pages[item.name] }}">{{ "Реестр ФСТЭК" if item.name == "bdu" else "БДУ АСУ ТП" }}</a>
+        {% if item.name == "bdu" %}<a href="{{ bdu_download }}">Выгрузка XML</a>{% endif %}
+      </div>
+      {% endif %}
+      <dl class="operations-data">
+        <div><dt>Записей</dt><dd>{{ item.record_count if item.record_count is not none else "—" }}</dd></div>
+        <div><dt>Последнее успешное обновление</dt><dd>{% if item.last_success %}<time datetime="{{ item.last_success.isoformat() }}">{{ item.last_success.strftime("%d.%m.%Y %H:%M %Z") }}</time>{% else %}—{% endif %}</dd></div>
+      </dl>
+      {% if item.name == "bda" %}<details>
+        <summary>Разделы и покрытие</summary>
+        <ul class="operations-results-list">
+          {% for label, count in bda_sections %}
+          <li><span>{{ label }}</span><span>{{ count }}</span></li>
+          {% endfor %}
+        </ul>
+      </details>{% endif %}
+      {% if item.name == "cve" and state.cve_transfer %}<p class="operations-note">
+        Архив {{ state.cve_transfer.date }} · получено {{ "%.1f" | format(state.cve_transfer.received / 1048576) }}
+        из {{ "%.1f" | format(state.cve_transfer.total / 1048576) }} МиБ</p>{% endif %}
+      {% if item.last_error %}<p class="operations-note">Последняя ошибка · {{ item.last_error }}</p>{% endif %}
+      <form method="post" action="/settings/update/{{ item.name }}">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}"><button>Обновить {{ source_names[item.name] }}</button>
+      </form>
+      {{ package_form(item.name, "Импортировать пакет") }}
+    </article>
+    {% endfor %}
+  </div>
+</section>
+<div class="operations-maintenance">
+  <section id="oval" class="panel" aria-labelledby="oval-title">
+    <h2 id="oval-title">Правила OVAL</h2>
+    <p>Подписанные профили Windows и Linux и архивы Astra Linux SE 1.8. Закрепите SHA-256 редакции в конфигурации источника.</p>
+    {% if state.fstec_oval_ready %}
+    <form action="/settings/update/oval" method="post" class="operations-package">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <input type="hidden" name="via" value="fstec">
+      <button class="secondary">Обновить Windows OVAL из БДУ ФСТЭК</button>
+    </form>
+    <p class="operations-note">Архив ФСТЭК содержит несколько XML. Обновление проверяет все части вместе и сохраняет предыдущие редакции.</p>
+    {% if state.fstec_oval %}
+    <p>ФСТЭК · {{ state.fstec_oval.published_date }} · {{ state.fstec_oval.records }} определений</p>
+    <ul class="workspace-list operations-results-list">
+    {% for part in state.fstec_oval.parts %}
+      <li><span>{{ part.profile }} · {{ part.records }} определений</span><code>{{ part.sha256 }}</code></li>
+    {% endfor %}
+    </ul>
+    {% endif %}
+    {% endif %}
+    {% if state.ovals %}<ul class="workspace-list operations-results-list">
+      {% for item in state.ovals %}<li><span>{{ item.timestamp or "Без даты" }} · {{ item.count }} правил</span><code title="{{ item.id }}">{{ item.id[:12] }}</code></li>{% endfor %}
+    </ul>{% endif %}
+    {% if state.oval_profiles %}<ul class="workspace-list operations-results-list">
+      {% for item in state.oval_profiles %}<li><span>{{ item.profile }} · {{ item.platform }} · {{ item.records }} правил</span><code title="{{ item.sha256 }}">{{ item.sha256 }}</code></li>{% endfor %}
+    </ul>{% endif %}
+    {% if not state.oval_ready %}<p class="operations-note">Для подписанных ZIP задайте AUDIT_OVAL_TRUST_DIR. Для архивов Astra Linux задайте AUDIT_OVAL_ASTRA18_SPKI.</p>
+    {% elif state.inbox and not state.files.oval %}<p class="operations-note">Поместите подписанный ZIP или архив Astra Linux .tar.gz в папку oval.</p>{% endif %}
+    {{ package_form("oval", "Проверить и импортировать", state.oval_ready) }}
+  </section>
+  <section id="software" class="panel" aria-labelledby="software-title">
+    <h2 id="software-title">Обновление AuditLedger</h2>
+    <dl class="operations-data">
+      <div><dt>Запущенная версия</dt><dd>{{ state.running }}</dd></div>
+      <div><dt>Выбрано для следующего запуска</dt><dd>{{ state.selected or "—" }}</dd></div>
+      <div><dt>Подготовленные версии</dt><dd>{{ state.versions | join(", ") if state.versions else "—" }}</dd></div>
+    </dl>
+    <p>Сервер проверяет подпись издателя и хеши файлов. Оператор выбирает выпуск на сервере и запускает службу с новой версией.</p>
+    {% if not state.software_ready %}<p class="operations-note">Укажите хранилище обновлений и каталог ключей AUDIT_SOFTWARE_TRUST_DIR.</p>
+    {% elif state.inbox and not state.files.software %}<p class="operations-note">В папке software пока нет подписанных ZIP-пакетов.</p>{% endif %}
+    {{ package_form("software", "Подготовить обновление", state.software_ready) }}
+  </section>
+</div>
+<section id="mirror" class="panel operations-history" aria-labelledby="mirror-title">
+  <h2 id="mirror-title">Локальное зеркало обновлений</h2>
+  {% if state.mirror %}
+    <p>Сервер читает пакеты из доступного только для чтения каталога и проверяет подпись манифеста и SHA-256.</p>
+    {% if state.mirrored or state.mirror_oval %}
+    <div class="operations-actions">{% for kind in state.mirrored %}{{ mirror_form(kind) }}{% endfor %}</div>
+    {% if state.mirror_oval %}<form action="/settings/update/oval" method="post" class="operations-package">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="via" value="mirror">
+      <label for="mirror-oval">Профиль OVAL из зеркала</label>
+      <select id="mirror-oval" name="profile" required>{% for profile in state.mirror_oval %}<option>{{ profile }}</option>{% endfor %}</select>
+      <button class="secondary">Импортировать профиль OVAL</button>
+    </form>{% endif %}
+    {% else %}<p class="operations-note">В зеркале пока нет опубликованных пакетов.</p>{% endif %}
+  {% else %}<p class="operations-note">Чтобы использовать зеркало, задайте AUDIT_MIRROR_ROOT и AUDIT_MIRROR_TRUST_DIR на сервере.</p>{% endif %}
+</section>
+<section id="update-history" class="panel operations-history" aria-labelledby="history-title">
+  <h2 id="history-title">История обновлений</h2>
+  {% if operations %}<div class="scroll"><table>
+    <thead><tr><th scope="col">Источник</th><th scope="col">Статус</th><th scope="col">В очереди с</th><th scope="col">Результат</th></tr></thead>
+    <tbody>{% for item in operations %}<tr>
+      <th scope="row">{{ source_names[item.kind] }}</th>
+      <td><span class="status {{ item.status }}">{{ operation_labels[item.status] }}</span></td>
+      <td><time datetime="{{ item.created_at.isoformat() }}">{{ item.created_at.strftime("%d.%m.%Y %H:%M %Z") }}</time></td>
+      <td>{% if item.error %}{{ item.error }}{% elif item.result %}
+          {% if item.result.version %}Подписанный выпуск {{ item.result.version }} подготовлен
+          {% elif item.result.records is defined %}Записей в редакции: {{ item.result.records }}
+          {% else %}Редакция проверена{% endif %}
+          {% if item.result.duplicate %} · повторная публикация{% endif %}
+        {% else %}—{% endif %}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>{% else %}<p class="workspace-empty">Обновлений пока нет.</p>{% endif %}
+</section>
+{% endblock %}

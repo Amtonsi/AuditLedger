@@ -1,0 +1,29 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "laptop-report-verification.json",
+      "sha256": "05f3c5c4470ed9497ecf6f748e4aed43f29602a304adb4995b61b1c3f66e87e8"
+    },
+    {
+      "name": "laptop-report-render.json",
+      "sha256": "e3427befc9abbb60f4ca94b83494aa9e407e61371f0303bbbcdcccbadbd0c6ff"
+    }
+  ],
+  "data": {
+    "local_time": "2026-11-30T23:24:55+08:00",
+    "testing": {
+      "pdf_bytes": 1535766,
+      "page_objects": 395,
+      "round_trip": true
+    },
+    "render": {
+      "pages": 395,
+      "rendered": [
+        1,
+        4,
+        395
+      ]
+    }
+  }
+}

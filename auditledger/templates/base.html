@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{% block title %}AuditLedger{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+  {% block styles %}{% endblock %}
+</head>
+<body{% block body_attributes %}{% endblock %}>
+  <a class="skip-link" href="#main-content">Перейти к содержанию</a>
+  <header class="site"><nav class="wrap">
+    <a class="brand" href="/"><span class="nav-glyph icon-shield-check" aria-hidden="true"></span>AuditLedger</a>
+    {% if assembly %}<span class="layout-label layout-label-nav" aria-hidden="true">Навигация</span>{% endif %}
+    {% if user %}
+      <form action="/logout" method="post" class="session">
+        {% if user.server_admin and not user.must_change_password %}
+        <a class="server-settings" href="/settings"{% if request.url.path.startswith("/settings") %} aria-current="page"{% endif %}><span class="nav-glyph icon-settings" aria-hidden="true"></span>Настройки сервера</a>
+        {% endif %}
+        <a href="/account" aria-label="Настройки учётной записи {{ user.username }}"><span class="nav-glyph icon-user-round" aria-hidden="true"></span>{{ user.username }}</a>
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <button class="secondary">Выйти</button>
+      </form>
+    {% endif %}
+  </nav></header>
+  <main class="wrap" id="main-content">{% block content %}{% endblock %}</main>
+</body>
+</html>

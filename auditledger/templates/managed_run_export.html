@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · AuditLedger</title>
+<style>
+{% include "_report_theme.html" %}
+  * { box-sizing: border-box; }
+  body { margin: 0; color: var(--report-ink); background: var(--report-paper); font: 16px/1.5 system-ui, sans-serif; }
+  main { max-width: 70rem; margin: auto; padding: 2rem 1.25rem; }
+  header { padding: clamp(1rem, 3vw, 2rem); border-radius: .5rem; color: #fff; background: var(--report-graphite);
+           border-bottom: 5px solid var(--report-gold); }
+  h1 { margin: .25rem 0; line-height: 1.18; font-size: clamp(1.6rem, 4vw, 2.5rem); }
+  .brand { color: var(--report-gold); font-weight: 700; }
+  header .note { color: #e5e1d8; }
+  nav ul, .coverage-legend { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin: 0; padding: 0; list-style: none; }
+  nav { margin: 1.1rem 0; }
+  nav a { display: inline-block; padding: .35rem 0; }
+  .metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .75rem; }
+  .metrics div, .grid { border: 1px solid var(--report-line); border-radius: .5rem; background: white; }
+  .metrics div { padding: 1rem; }
+  .metrics div:first-child { background: var(--report-wash); border-color: var(--report-gold); }
+  .metrics dd { margin: .2rem 0 0; font-size: 1.5rem; font-weight: 700; }
+  .fields { display: grid; grid-template-columns: auto 1fr; gap: .25rem 1rem; }
+  .fields dd { margin: 0; overflow-wrap: anywhere; }
+  .grid { overflow-x: auto; }
+  .coverage-chart { margin: 1.15rem 0; padding: 1rem; border: 1px solid var(--report-line); border-radius: .5rem; background: white; }
+  .coverage-chart h2 { margin: 0 0 .6rem; font-size: 1.1rem; }
+  .coverage-bar { display: flex; overflow: hidden; height: .65rem; margin-bottom: .55rem; border-radius: 1rem; }
+  .coverage-legend { color: var(--report-muted); font-size: .875rem; }
+  .coverage-legend strong { color: var(--report-ink); }
+  details { margin: 1rem 0; padding: .75rem 1rem; border: 1px solid var(--report-line); border-radius: .5rem; background: white; }
+  summary { color: var(--report-ink); cursor: pointer; font-weight: 700; }
+  table { width: 100%; border-collapse: collapse; text-align: left; }
+  th, td { padding: .65rem .8rem; vertical-align: top; }
+  thead { background: var(--report-graphite); color: #fff; }
+  tbody tr:nth-child(even) { background: var(--report-stripe); }
+  .critical { color: #9b1d30; font-weight: 700; }
+  .note { color: var(--report-muted); }
+</style>
+<main>
+  <header>
+    <span class="brand">AuditLedger</span>
+    <h1>{{ title }}</h1>
+    {% if demo %}<p class="note">Демонстрационный отчёт · используются синтетические данные</p>{% endif %}
+    {% if template_note %}<p>{{ template_note }}</p>{% endif %}
+  </header>
+  <nav aria-label="Разделы отчёта"><ul>
+    {% if "nodes" in sections %}<li><a href="#nodes-title">Результаты по узлам</a></li>{% endif %}
+    {% if "findings" in sections %}<li><a href="#findings-title">Подробные находки</a></li>{% endif %}
+    {% if services %}<li><a href="#services">Метаданные сервисов</a></li>{% endif %}
+    {% if catalogs %}<li><a href="#catalogs">Редакции каталогов</a></li>{% endif %}
+  </ul></nav>
+  <dl class="metrics">
+    {% for label, value in metrics %}<div><dt>{{ label }}</dt><dd>{{ value }}</dd></div>{% endfor %}
+  </dl>
+  {% if nodes %}<section class="coverage-chart" aria-labelledby="coverage-title">
+    <h2 id="coverage-title">Покрытие сбора</h2>
+    <div class="coverage-bar" aria-hidden="true">
+      {% for label, color, count in collection_chart %}{% if count %}<span style="flex: {{ count }}; background: {{ color }}"></span>{% endif %}{% endfor %}
+    </div>
+    <ul class="coverage-legend">
+      {% for label, color, count in collection_chart %}<li>{{ label }} <strong>{{ count }}</strong></li>{% endfor %}
+    </ul>
+  </section>{% endif %}
+  <dl class="fields">
+    {% for label, value in fields %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+  </dl>
+  <p>{{ coverage }}</p>
+  {% if window_closed %}<p class="note">Окно обслуживания закрыто. Для оставшихся узлов сбор не начат.</p>{% endif %}
+  {% if "nodes" in sections %}<h2 id="nodes-title">Результаты по узлам</h2>
+  {% if nodes %}
+  <div class="grid" tabindex="0" role="region" aria-labelledby="nodes-title">
+    <table>
+      <thead><tr><th scope="col">Узел</th><th scope="col">ОС и сбор</th><th scope="col">ПО и оценка</th><th scope="col">Находки</th></tr></thead>
+      <tbody>
+        {% for node in nodes %}
+        <tr>
+          <th scope="row">{% if node.link %}<a href="{{ node.link }}">{{ node.hostname }}</a>{% else %}{{ node.hostname }}{% endif %}<br><code>{{ node.asset }}</code></th>
+          <td>{{ node.os }}<br>{{ node.collection }}{% if node.detail %}<br><small>{{ node.detail }}</small>{% endif %}</td>
+          <td>{{ node.software if node.software is not none else "—" }}<br>{{ node.evaluation }}</td>
+          <td>{% if node.findings is not none %}{{ node.findings }}{% if node.critical is not none %}
+            <br><small{% if node.critical %} class="critical"{% endif %}>Критических {{ node.critical }}</small>
+            <br><small>Высоких {{ node.high }}</small>{% endif %}{% else %}Без оценки{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p>Узлы в результатах запуска отсутствуют.</p>{% endif %}{% endif %}
+  {% if "findings" in sections %}
+  <h2 id="findings-title">Подробные находки</h2>
+  {% if findings %}<div class="grid" tabindex="0" role="region" aria-labelledby="findings-title">
+    <table><thead><tr><th scope="col">Узел</th><th scope="col">Находка</th><th scope="col">Версия</th><th scope="col">Опасность</th></tr></thead>
+    <tbody>{% for item in findings %}<tr><td><code>{{ item.asset }}</code></td><th scope="row">{{ item.identifiers }}<br>{{ item.title }}{% if item.applicability %}<br><small>{{ item.applicability }}</small>{% endif %}</th>
+      <td>{{ item.version }}</td><td{% if item.severity == "critical" %} class="critical"{% endif %}>{{ severity_labels.get(item.severity, "Без уровня") }}</td></tr>{% endfor %}</tbody></table>
+  </div>{% else %}<p>Среди сохранённых находок нет записей, подходящих под фильтр.</p>{% endif %}
+  {% endif %}
+  {% if services %}
+  <details id="services" open><summary>Метаданные сервисов</summary>
+  <ul>{% for row in services %}<li><code>{{ row.asset }}</code> · {{ row.kind | upper }}
+    {% if row.port %}{{ row.port }}{% endif %}
+    · {{ {"complete": "Собрано", "timeout": "Истекло время сбора", "unavailable": "Недоступно"}[row.status] }}
+    {% if row.product %} · {{ row.product }} {{ row.version }}{% endif %}
+    {% if row.banner %} · {{ row.banner }}{% endif %}
+  </li>{% endfor %}</ul></details>
+  {% endif %}
+  {% if catalogs %}
+  <details id="catalogs" open><summary>Редакции каталогов</summary>
+  <dl class="fields">
+    {% for source, revision in catalogs %}<dt>{{ source }}</dt><dd>{{ revision }}</dd>{% endfor %}
+  </dl></details>
+  {% endif %}
+</main>
+</html>

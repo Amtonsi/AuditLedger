@@ -1,0 +1,45 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "compare-targeted-cast-part1.json",
+      "sha256": "997d36ffdb55736b54eba076a9ea167c5e20c2d8d0d880cb7ebc6087832dc387"
+    },
+    {
+      "name": "compare-targeted-cast-part2.json",
+      "sha256": "46507f7cad5dcf1c28af319c5f7853aab81865988bc873423ea6b3522ed5faad"
+    },
+    {
+      "name": "summary.json",
+      "sha256": "ec7387e4028e20c63a68dc73d89770f285b914bf101b8b1a8172db3cc586319d"
+    }
+  ],
+  "data": {
+    "local_time_win10": "2026-11-30T22:18:53+08:00",
+    "local_time_win7": "2026-11-30T22:33:02+08:00",
+    "windows_10": [
+      {
+        "vulnerability_definitions": 15000,
+        "scanoval_true": 985,
+        "auditledger_true": 985,
+        "true_overlap": 985,
+        "audit_only_true": 0
+      },
+      {
+        "vulnerability_definitions": 27407,
+        "scanoval_true": 1509,
+        "auditledger_true": 1509,
+        "true_overlap": 1509,
+        "audit_only_true": 0
+      }
+    ],
+    "windows_7": {
+      "vulnerability_definitions": 42407,
+      "scanoval_true": 311,
+      "auditledger_true": 311,
+      "true_overlap": 311,
+      "audit_only_true": 0
+    },
+    "same_facts_and_definitions": true
+  }
+}

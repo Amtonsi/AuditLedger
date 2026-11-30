@@ -1,0 +1,37 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "tests.log",
+      "sha256": "629bf3e367bb39f151c565dd5ca148073044eb04c2eeb860e6ad1197b2371de4"
+    },
+    {
+      "name": "rust-tests.log",
+      "sha256": "d1f3e2a2e33ff50157b53eb122b96710549efbfe8b4a8832a849e44492a75592"
+    }
+  ],
+  "data": {
+    "local_time": "2026-11-30T23:03:03+08:00",
+    "python_total": 165,
+    "python_pass": 162,
+    "python_skipped": 3,
+    "python_seconds": 287.158,
+    "postgresql": "17.12",
+    "selected_scenarios": {
+      "test_03_offline_import_idempotency_and_rollback": "PASS",
+      "test_040_server_tasks_permissions_queue_and_schedule": "PASS",
+      "test_042_daily_cve_archive_publication_is_atomic": "PASS",
+      "test_administrator_mfa_blocks_password_sessions_and_replay": "PASS",
+      "test_managed_inventory_resumes_encrypted_file_progress_on_next_run": "PASS",
+      "test_node_reports_targeted_windows_preserves_original_and_rechecks_pinned_source": "PASS",
+      "test_project_report_template_is_fixed_at_enqueue_and_scoped": "PASS",
+      "test_compare_windows_demands_current_evidence_for_resolution": "PASS",
+      "test_missing_later_oval_report_exposes_prior_finding_for_recheck": "PASS"
+    },
+    "rust": {
+      "total": 7,
+      "suites": 4,
+      "seconds": 0.01
+    }
+  }
+}

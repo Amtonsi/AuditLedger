@@ -1,0 +1,47 @@
+{% extends "workspace.html" %}
+{% block title %}Профили оценки · {{ project.name }} · AuditLedger{% endblock %}
+{% block workspace %}
+{% set tasks = "/projects/" ~ project.id ~ "/tasks" %}
+{% set path = tasks ~ "/profiles" %}
+{% set platforms = {"any": "Любая", "windows": "Windows", "linux": "Linux"} %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Профили оценки</h1><p>Режим, платформа и нагрузка для нескольких заданий одного проекта.</p></div>
+  <a class="secondary operations-refresh" href="{{ tasks }}">К заданиям</a>
+</header>
+<div class="operations-layout{% if not can_manage %} operations-readonly{% endif %}">
+  <section class="panel operations-list">
+    <h2>Профили проекта</h2>
+    {% if profiles %}<ul class="workspace-list">
+      {% for profile in profiles %}<li class="operations-task">
+        <h3>{{ profile.name }}</h3>
+        <p>{{ modes[profile.mode] }} · {{ platforms[profile.platform] }}</p>
+        <p>Одновременных источников · {{ profile.parallelism }}<br>Заданий с этим профилем · {{ profile.task_count }}</p>
+        {% if can_manage %}<a href="{{ path }}?edit={{ profile.id }}#profile-form">Изменить</a>{% endif %}
+      </li>{% endfor %}
+    </ul>{% else %}<p class="workspace-empty">В проекте пока нет общих профилей.</p>{% endif %}
+  </section>
+  {% if can_manage %}<section id="profile-form" class="panel operations-create">
+    <h2>{{ "Изменение профиля" if edit else "Новый профиль" }}</h2>
+    {% if form_error %}<p class="alert" role="alert">{{ form_error }}</p>{% endif %}
+    <form method="post" action="{{ path }}{% if edit %}/{{ edit }}{% endif %}">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label for="profile-name">Название</label>
+      <input id="profile-name" name="name" value="{{ draft.get('name', '') }}" maxlength="120" required>
+      <label for="profile-mode">Режим</label>
+      <select id="profile-mode" name="mode">
+        {% for key, label in modes.items() if key != "managed_inventory" and (not project.training or key == "inventory") %}
+        <option value="{{ key }}"{% if draft.mode == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>
+      {% if not project.training %}<label for="profile-platform">Платформа</label>
+      <select id="profile-platform" name="platform">
+        {% for key, label in platforms.items() %}<option value="{{ key }}"{% if draft.platform == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select>{% endif %}
+      <label for="profile-parallelism">Одновременных источников</label>
+      <input id="profile-parallelism" type="number" name="parallelism" value="{{ draft.get('parallelism', 4) }}" min="1" max="4" aria-describedby="profile-help" required>
+      <small id="profile-help">Изменения применятся к новым запускам заданий с этим профилем.</small>
+      <button class="operations-submit">Сохранить профиль</button>
+      {% if edit %}<a href="{{ path }}">Отменить редактирование</a>{% endif %}
+    </form>
+  </section>{% endif %}
+</div>
+{% endblock %}

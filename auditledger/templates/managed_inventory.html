@@ -1,0 +1,224 @@
+{% extends "workspace.html" %}
+{% block title %}Инвентаризация узлов · AuditLedger{% endblock %}
+{% block workspace %}
+{% set root = "/projects/" ~ project.id %}
+{% set base = root ~ "/network/managed-inventory" %}
+{% macro software_table(records, title, show_sources=false) %}
+  {% set limit = 300 if show_sources else 100 %}
+  <div class="scroll" tabindex="0" role="region" aria-label="{{ title }}"><table>
+    <thead><tr><th scope="col">Название</th><th scope="col">Версия</th><th scope="col">{{ "Издатель" if selected.platform == "windows" else "Архитектура" }}</th>
+      {% if show_sources %}<th scope="col">Источник</th>{% endif %}</tr></thead>
+    <tbody>{% for row in records[:limit] %}
+      <tr><td>{{ row.name }}</td><td>{{ row.version or "—" }}</td><td>{{ row.vendor or row.architecture or "—" }}</td>
+        {% if show_sources %}
+        <td><details>
+          <summary>{% for source in row.evidence | map(attribute='source') | unique %}{{ software_sources[source] }}{{ ", " if not loop.last }}{% endfor %}</summary>
+          <ul>{% for item in row.evidence %}
+            <li>{{ software_sources[item.source] }}{% if item.reference %} · <code>{{ item.reference }}</code>{% endif %}
+              {% if item.scope and item.scope != "machine" %} · {{ item.scope }}{% endif %}
+              {% if item.observed_at %} · <time datetime="{{ item.observed_at }}">{{ item.observed_at }}</time>{% endif %}
+              {% if item.previous_pass %} · предыдущий проход{% endif %}
+              {% if item.registrations %} · регистраций: {{ item.registrations }}{% endif %}</li>
+          {% endfor %}</ul>
+        </details></td>
+        {% endif %}
+      </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% if records | length > limit %}<p class="exchange-note">Первые {{ limit }} записей. Весь список доступен в JSON.</p>{% endif %}
+{% endmacro %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Инвентаризация узлов</h1><p>ОС, установленное ПО и сведения об обновлениях.</p></div>
+  <a class="secondary operations-refresh" href="{{ root }}/tasks">К заданиям</a>
+</header>
+{% if selected %}
+{% set inventory = selected.report %}
+<section class="panel" aria-labelledby="inventory-host">
+  <div class="exchange-heading">
+    <h2 id="inventory-host">{{ selected.hostname }}</h2>
+    <div class="operations-actions">
+      <a href="{{ root }}/tasks?operation={{ selected.operation_id }}#task-result">Результат запуска</a>
+      <a href="{{ base }}/{{ selected.id }}/download">Скачать JSON</a>
+      <a href="{{ base }}/{{ selected.id }}/download?format=pdf">Скачать PDF</a>
+      <a href="{{ base }}/{{ selected.id }}/download?format=html">Скачать HTML</a>
+      {% if can_reassess %}
+      <form method="post" action="{{ base }}/{{ selected.id }}/reassess">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <button class="secondary">Пересчитать по текущим базам</button>
+      </form>
+      {% endif %}
+    </div>
+  </div>
+  <dl class="metadata">
+    <dt>Адрес</dt><dd><code>{{ selected.address }}</code></dd>
+    <dt>ОС</dt><dd>{{ inventory.distribution or inventory.os }}</dd>
+    <dt>Версия ОС</dt><dd>{{ inventory.distribution_version or inventory.release or "—" }}{% if inventory.build %} · сборка {{ inventory.build }}{% endif %}{% if inventory.os_source == "registry" %} · по реестру{% endif %}</dd>
+    <dt>Архитектура</dt><dd>{{ inventory.architecture or "—" }}</dd>
+    <dt>Факты собраны</dt><dd>{{ inventory.facts_captured_at or selected.captured_at.strftime('%d.%m.%Y %H:%M %Z') }} · {{ selected.transport | upper }} · {{ selected.identity }}</dd>
+    {% if selected.origin_snapshot_id %}
+    <dt>Пересчёт сохранён</dt><dd>{{ selected.captured_at.strftime('%d.%m.%Y %H:%M %Z') }} · <a href="{{ base }}?report={{ selected.origin_snapshot_id }}">Исходный снимок</a></dd>
+    {% endif %}
+  </dl>
+  {% if can_reassess %}<p class="exchange-note">Сервер использует сохранённые факты Windows и активные редакции БДУ и CVE. Подключение к узлу не требуется.</p>{% endif %}
+  {% if reassessments %}
+  <details>
+    <summary>История пересчётов</summary>
+    <ul>{% for row in reassessments %}
+      <li>{% if row.id == selected.id %}<strong>{{ row.captured_at.strftime('%d.%m.%Y %H:%M:%S %Z') }}</strong>{% else %}
+        <a href="{{ base }}?report={{ row.id }}">{{ row.captured_at.strftime('%d.%m.%Y %H:%M:%S %Z') }}</a>{% endif %}</li>
+    {% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% if inventory.warnings %}
+  <ul class="alert">
+    {% set messages = {"software_unavailable": "Часть данных об установленном ПО недоступна.",
+                        "updates_unavailable": "Список обновлений недоступен.",
+                        "windows_software_incomplete": "По одному или нескольким источникам собраны неполные данные.",
+                        "windows_audit_incomplete": "Часть дополнительных проверок Windows недоступна.",
+                        "windows_bdu_unavailable": "Связи с редакцией БДУ недоступны.",
+                        "windows_cve_unavailable": "Часть проверки редакции CVE недоступна.",
+                        "linux_oval_no_profile": "Для этого выпуска Linux не настроен профиль OVAL.",
+                        "linux_oval_unavailable": "Профиль OVAL или OpenSCAP недоступен либо оценка завершилась ошибкой.",
+                        "linux_oval_incomplete": "Для части правил Linux недостаточно фактов.",
+                        "software_truncated": "Записей больше лимита. В снимке сохранена доступная часть.",
+                        "updates_truncated": "Обновлений больше лимита. В снимке сохранена доступная часть."} %}
+    {% for item in inventory.warnings %}<li>{{ messages[item] }}</li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% if inventory.updates %}
+  <details><summary>Обновления Windows · {{ inventory.updates | length }}</summary>
+    <p>{{ inventory.updates | join(", ") }}</p>
+  </details>
+  {% endif %}
+  {% if inventory.linux_oval %}
+  {% set results = inventory.linux_oval %}
+  {% set scope = results.evaluation.coverage %}
+  <details open><summary>Аудит пакетов Linux · {{ results.profile }}</summary>
+    <p>{{ scope.available }} объектов доступны · {{ scope.incomplete }} неполны · {{ scope.missing }} отсутствуют.</p>
+    <p>Условие уязвимости выполнено для {{ results.counts.get('true', 0) }} правил.</p>
+    <ul>{% for row in results.results if row.result == 'true' %}
+      <li>{{ row.title or row.id }} · {{ row.references | join(", ") or row.id }}</li>
+    {% endfor %}</ul>
+  </details>
+  {% endif %}
+  {% set fallback = inventory.get('linux_cpe') %}
+  {% if fallback %}
+  <details><summary>Сопоставление Linux по CPE</summary>
+    <p><code>{{ fallback.cpe }}</code> · {{ fallback.revision or 'Каталог NVD недоступен' }}</p>
+    {% if fallback.findings %}<ul>{% for item in fallback.findings %}
+    <li>Вероятно · <a href="https://nvd.nist.gov/vuln/detail/{{ item.id }}">{{ item.id }}</a> · {{ item.reason }}</li>
+    {% endfor %}</ul>{% elif fallback.status == 'evaluated' %}<p>В проверенной редакции точных совпадений CPE нет.</p>{% endif %}
+  </details>
+  {% endif %}
+  {% if inventory.audit %}
+  {% set audit = inventory.audit %}
+  <details open>
+    <summary>Наблюдения по безопасности</summary>
+    {% if audit.catalog_status == "evaluated" %}
+    <p>Совпадений CVE по версиям · {{ audit.vulnerability_matches | length }}. Перечень с уровнями риска доступен в PDF.</p>
+    {% else %}<p>Для этого снимка редакция CVE недоступна.</p>{% endif %}
+    {% if audit.os_catalog_note %}<p>{{ audit.os_catalog_note }}</p>{% endif %}
+    {% if audit.applicability_counts %}<p>Подтверждено {{ audit.applicability_counts.get('confirmed', 0) }} · вероятно {{ audit.applicability_counts.get('probable', 0) }} · недостаточно данных {{ audit.applicability_counts.get('insufficient', 0) }} · неприменимо {{ audit.applicability_counts.get('not_applicable', 0) }}</p>{% endif %}
+    {% if audit.legacy_oval %}<p>Проверки системных файлов OVAL · {{ audit.legacy_oval.counts.get('true', 0) }} сработало из {{ audit.legacy_oval.total }}. Статус остальных проверок сохранён в снимке.</p>{% endif %}
+    {% if audit.findings %}
+    <ul>{% for item in audit.findings %}
+      <li><strong>{{ audit_levels[item.severity] }} · {{ item.title }}</strong>. {{ item.evidence }}</li>
+    {% endfor %}</ul>
+    {% endif %}
+  </details>
+  {% if audit.version_disagreements %}
+  <details>
+    <summary>Расхождения версий ПО · {{ audit.version_disagreements | length }}</summary>
+    {% for item in audit.version_disagreements %}
+    <details><summary>{{ item.product }} · {{ item.vendor }}</summary>
+      <ul>{% for record in item.observations %}<li>{{ software_sources[record.source] }} · {{ record.version }}{% if record.reference %} · <code>{{ record.reference }}</code>{% endif %}</li>{% endfor %}</ul>
+    </details>
+    {% endfor %}
+  </details>
+  {% endif %}
+  {% if audit.sections.get("password_policy", {}).status == "collected" %}
+  <details>
+    <summary>Парольная политика и блокировка</summary>
+    <dl class="metadata">{% for key, label in password_fields.items() %}
+      <dt>{{ label }}</dt><dd>{{ audit.sections.password_policy.value["values"].get(key, "—") }}</dd>
+    {% endfor %}</dl>
+  </details>
+  {% endif %}
+  {% if audit.sections.get("local_accounts", {}).value is defined %}
+  {% set local_accounts = audit.sections.local_accounts.value.accounts %}
+  <details>
+    <summary>Локальные учётные записи · {{ local_accounts | length }}</summary>
+    <div class="scroll" tabindex="0" role="region" aria-label="Локальные учётные записи"><table>
+      <thead><tr><th scope="col">Учётная запись</th><th scope="col">Состояние</th><th scope="col">Группы</th><th scope="col">Последний вход</th></tr></thead>
+      <tbody>{% for account in local_accounts %}
+        <tr><td>{{ account.name }}{% if account.admin_group %} · администратор{% endif %}</td>
+          <td>{{ "Заблокирована" if account.locked else ("Включена" if account.enabled is sameas true else
+            ("Отключена" if account.enabled is sameas false else "Недоступно")) }}</td>
+          <td>{{ account.member_groups | map(attribute="name") | join(", ") or "—" }}</td>
+          <td>{{ account.last_logon or "—" }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    <p class="exchange-note">Атрибуты паролей, сроки и назначения прав доступны в PDF и JSON.</p>
+  </details>
+  {% endif %}
+  {% if audit.ports %}
+  <details>
+    <summary>Локальные слушатели и сокеты · {{ audit.ports | length }}</summary>
+    <div class="scroll" tabindex="0" role="region" aria-label="Локальные порты"><table>
+      <thead><tr><th scope="col">Сокет</th><th scope="col">Процесс</th><th scope="col">Доступ</th><th scope="col">Риск и основание</th></tr></thead>
+      <tbody>{% for port in audit.ports %}
+        <tr><td>{{ port.protocol }} {{ port.port }} · <code>{{ port.ip }}</code></td>
+          <td>{{ port.process or port.service or "—" }}</td>
+          <td>{{ audit_port_states[port.reachability] }}</td>
+          <td>{{ audit_levels[port.severity] }} · {{ port.explanation }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endif %}
+  {% endif %}
+  {% if inventory.software_coverage %}
+  <details open>
+    <summary>Источники инвентаризации</summary>
+    <dl class="metadata">
+    {% for source, label in software_sources.items() %}
+      {% set item = inventory.software_coverage[source] %}
+      <dt>{{ label }}</dt><dd>{{ software_coverage_labels[item.status] }}{% if item.status in ("complete", "partial") %} · записей {{ item.records }}{% endif %}
+        {% if item.profiles is defined %} · профилей {{ item.profiles }}, не загружено {{ item.profiles_unloaded }}{% endif %}
+        {% if item.errors %} · ошибок {{ item.errors }}{% endif %}{% if item.limited %} · достигнут лимит сбора{% endif %}
+        {% if item.passes %}<br>Проходов {{ item.passes }} · с <time datetime="{{ item.started_at }}">{{ item.started_at }}</time>
+          {% if item.continuation_pending %} · следующий запуск продолжит с <code>{{ item.continuation_directory }}</code>{% endif %}{% endif %}
+        {% for path in item.roots %}<br><code>{{ path }}</code>{% endfor %}</dd>
+    {% endfor %}
+    </dl>
+  </details>
+  {% for kind, title in software_groups.items() %}
+    {% set records = inventory.software | selectattr('kind', 'equalto', kind) | list %}
+    {% if records %}
+    <details{% if kind == "application" %} open{% endif %}>
+      <summary>{{ title }} · {{ records | length }}</summary>
+      {{ software_table(records, title, true) }}
+    </details>
+    {% endif %}
+  {% endfor %}
+  {% if not inventory.software %}<p class="workspace-empty">В снимке нет записей о ПО.</p>{% endif %}
+  {% else %}
+  <h3>Установленное ПО · {{ inventory.software | length }}</h3>
+  {% if inventory.software %}{{ software_table(inventory.software, "Установленное ПО") }}
+  {% else %}<p class="workspace-empty">В снимке нет записей об установленном ПО.</p>{% endif %}
+  {% endif %}
+</section>
+{% endif %}
+<section class="panel">
+  <h2>Сохранённые снимки</h2>
+  {% if rows %}
+  <div class="scroll" tabindex="0" role="region" aria-label="История инвентаризации"><table>
+    <thead><tr><th scope="col">Узел</th><th scope="col">Адрес</th><th scope="col">Платформа</th><th scope="col">Сохранён</th></tr></thead>
+    <tbody>{% for row in rows %}
+      <tr><td><a href="{{ base }}?report={{ row.id }}">{{ row.hostname }}</a></td><td><code>{{ row.asset }}</code></td>
+        <td>{{ row.platform | capitalize }}</td><td>{{ row.captured_at.strftime('%d.%m.%Y %H:%M %Z') }}{% if row.origin_snapshot_id %} · Пересчёт{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% if next_page %}<p><a href="{{ base }}?before={{ next_page }}" rel="next">Следующая страница</a></p>{% endif %}
+  {% else %}<p class="workspace-empty">Запустите задание «Сетевая инвентаризация», чтобы получить снимки узлов.</p>{% endif %}
+</section>
+{% endblock %}

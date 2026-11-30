@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" role="img" aria-label="Монохромная композиция из архитектурных фасадов">
+<defs>
+  <pattern id="glass" width="48" height="42" patternUnits="userSpaceOnUse">
+    <rect width="48" height="42" fill="#484c4e"/>
+    <path d="M0 0h48v42H0zM12 0v42M36 0v42" fill="none" stroke="#111" stroke-width="2"/>
+    <path d="M1 38L43 2h5L6 42z" fill="#c2c4c4" opacity=".38"/>
+  </pattern>
+  <pattern id="mesh" width="26" height="37" patternUnits="userSpaceOnUse">
+    <rect width="26" height="37" fill="#979c9d"/>
+    <path d="M0 0h26v37H0zM5 0v37M20 0v37" fill="none" stroke="#2c3032" stroke-width="2"/>
+  </pattern>
+</defs>
+<rect width="1200" height="620" fill="#dedfdf"/>
+<path d="M0 0L452 68 609 620H0z" fill="#111"/>
+<path d="M0 18L430 83 581 620H0z" fill="url(#mesh)"/>
+<path d="M0 92L449 140M0 178L476 222M0 260L502 302M0 362L533 409M0 470L567 515" stroke="#1e2224" stroke-width="8"/>
+<path d="M0 620L258 280 454 395 534 620z" fill="#272b2d"/>
+<path d="M24 620L263 300 432 401 509 620z" fill="url(#glass)"/>
+<path d="M112 620L293 332M189 620L329 355M267 620L369 379M343 620L411 410" stroke="#b2b4b4" stroke-width="4" opacity=".7"/>
+<path d="M1200 0L773 46 582 620h618z" fill="#111"/>
+<path d="M1200 16L797 55 614 620h586z" fill="url(#glass)"/>
+<path d="M1200 62L769 137M1200 167L731 241M1200 276L692 349M1200 392L652 464M1200 511L617 568" stroke="#111" stroke-width="7"/>
+<path d="M503 620l69-254 117-55 93 309z" fill="#272b2d"/>
+<path d="M524 620l62-239 90-44 74 283z" fill="url(#mesh)"/>
+<path d="M563 620l55-255M627 620l37-277M699 620l-18-263" stroke="#232728" stroke-width="5"/>
+</svg>

@@ -1,0 +1,30 @@
+{% extends "workspace.html" %}
+{% block title %}Контроль устранения · {{ project.name }} · AuditLedger{% endblock %}
+{% block workspace %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Контроль устранения</h1><p>Сроки по узлам и результаты последних оценок.</p></div>
+</header>
+<section class="panel">
+  {% if rows %}
+  {% set reports = "/projects/" ~ project.id ~ "/network/applicability" %}
+  <div class="scroll"><table><thead><tr>
+    <th scope="col">Срок</th><th scope="col">Узел</th><th scope="col">Находка</th><th scope="col">Состояние</th><th scope="col">Отчёты</th><th scope="col">Комментарий</th>
+  </tr></thead><tbody>
+  {% for row in rows %}
+  <tr>
+    <td>{{ row.due_date.strftime('%d.%m.%Y') }}{% if row.overdue %}<br><strong>Просрочено</strong>{% endif %}</td>
+    <td>{{ row.asset }}</td>
+    <td>{% if row.revision %}<a href="{{ url('/catalog/record/' ~ row.revision, source=source_for(row.reference), identifier=row.reference) }}#remediation">{{ row.reference }}</a>{% else %}{{ row.reference }}{% endif %}</td>
+    <td>{{ statuses[row.status] }}</td>
+    <td><a href="{{ url(reports, report_id=row.baseline_report_id) }}">Исходный</a>
+        {% if row.id != row.baseline_report_id %}<br><a href="{{ url(reports, report_id=row.id) }}">Последний</a>{% endif %}</td>
+    <td>{{ row.note }}</td>
+  </tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% if more %}<p><a rel="next" href="{{ url(request.url.path, after_due=more[0], after_id=more[1]) }}">Следующая страница</a></p>{% endif %}
+  {% else %}
+  <p class="workspace-empty">Назначьте срок в карточке уязвимости, чтобы отслеживать находку на этой странице.</p>
+  {% endif %}
+</section>
+{% endblock %}

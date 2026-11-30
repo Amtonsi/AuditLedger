@@ -1,0 +1,221 @@
+{
+  "schema_version": 1,
+  "version": "1.0.0",
+  "rules": [
+    {
+      "id": "WIN-FW-DOMAIN",
+      "version": "1.0.0",
+      "title": "Брандмауэр Windows — доменный профиль",
+      "description": "Проверяет состояние профиля в ActiveStore.",
+      "type": "configuration",
+      "platforms": [
+        "windows"
+      ],
+      "fact": "windows.firewall.domain",
+      "transport": "local_snapshot",
+      "required_rights": "Read access to the active local configuration",
+      "version_comparator": "none",
+      "operator": "not_equal",
+      "expected": true,
+      "evidence": "An observed scalar from this fact with the original capture time",
+      "impact": "read_only",
+      "limits": {
+        "facts": 1
+      },
+      "references": [
+        {
+          "kind": "requirement_reference",
+          "url": "https://learn.microsoft.com/en-us/powershell/module/netsecurity/get-netfirewallprofile"
+        }
+      ],
+      "severity": "medium",
+      "remediation": "Включите брандмауэр для этого профиля через применяемую политику Windows.",
+      "examples": [
+        {
+          "actual": true,
+          "status": "not_detected"
+        },
+        {
+          "actual": false,
+          "status": "detected"
+        },
+        {
+          "actual": null,
+          "status": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "WIN-FW-PRIVATE",
+      "version": "1.0.0",
+      "title": "Брандмауэр Windows — частный профиль",
+      "description": "Проверяет состояние профиля в ActiveStore.",
+      "type": "configuration",
+      "platforms": [
+        "windows"
+      ],
+      "fact": "windows.firewall.private",
+      "transport": "local_snapshot",
+      "required_rights": "Read access to the active local configuration",
+      "version_comparator": "none",
+      "operator": "not_equal",
+      "expected": true,
+      "evidence": "An observed scalar from this fact with the original capture time",
+      "impact": "read_only",
+      "limits": {
+        "facts": 1
+      },
+      "references": [
+        {
+          "kind": "requirement_reference",
+          "url": "https://learn.microsoft.com/en-us/powershell/module/netsecurity/get-netfirewallprofile"
+        }
+      ],
+      "severity": "medium",
+      "remediation": "Включите брандмауэр для этого профиля через применяемую политику Windows.",
+      "examples": [
+        {
+          "actual": true,
+          "status": "not_detected"
+        },
+        {
+          "actual": false,
+          "status": "detected"
+        },
+        {
+          "actual": null,
+          "status": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "WIN-FW-PUBLIC",
+      "version": "1.0.0",
+      "title": "Брандмауэр Windows — общедоступный профиль",
+      "description": "Проверяет состояние профиля в ActiveStore.",
+      "type": "configuration",
+      "platforms": [
+        "windows"
+      ],
+      "fact": "windows.firewall.public",
+      "transport": "local_snapshot",
+      "required_rights": "Read access to the active local configuration",
+      "version_comparator": "none",
+      "operator": "not_equal",
+      "expected": true,
+      "evidence": "An observed scalar from this fact with the original capture time",
+      "impact": "read_only",
+      "limits": {
+        "facts": 1
+      },
+      "references": [
+        {
+          "kind": "requirement_reference",
+          "url": "https://learn.microsoft.com/en-us/powershell/module/netsecurity/get-netfirewallprofile"
+        }
+      ],
+      "severity": "medium",
+      "remediation": "Включите брандмауэр для этого профиля через применяемую политику Windows.",
+      "examples": [
+        {
+          "actual": true,
+          "status": "not_detected"
+        },
+        {
+          "actual": false,
+          "status": "detected"
+        },
+        {
+          "actual": null,
+          "status": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "LINUX-ASLR",
+      "version": "1.0.0",
+      "title": "Рандомизация адресного пространства Linux",
+      "description": "Полная рандомизация включена при randomize_va_space=2.",
+      "type": "configuration",
+      "platforms": [
+        "linux"
+      ],
+      "fact": "linux.aslr",
+      "transport": "local_snapshot",
+      "required_rights": "Read access to the active local configuration",
+      "version_comparator": "none",
+      "operator": "not_equal",
+      "expected": 2,
+      "evidence": "An observed scalar from this fact with the original capture time",
+      "impact": "read_only",
+      "limits": {
+        "facts": 1
+      },
+      "references": [
+        {
+          "kind": "requirement_reference",
+          "url": "https://docs.kernel.org/admin-guide/sysctl/kernel.html#randomize-va-space"
+        }
+      ],
+      "severity": "medium",
+      "remediation": "Сверьте настройку с назначением системы и задайте утверждённое значение через системную конфигурацию.",
+      "examples": [
+        {
+          "actual": 2,
+          "status": "not_detected"
+        },
+        {
+          "actual": 0,
+          "status": "detected"
+        },
+        {
+          "actual": null,
+          "status": "unknown"
+        }
+      ]
+    },
+    {
+      "id": "LINUX-IP-FORWARD",
+      "version": "1.0.0",
+      "title": "Перенаправление IPv4 в Linux",
+      "description": "Базовый профиль обычного конечного узла предполагает отключённую маршрутизацию.",
+      "type": "configuration",
+      "platforms": [
+        "linux"
+      ],
+      "fact": "linux.ipv4_forwarding",
+      "transport": "local_snapshot",
+      "required_rights": "Read access to the active local configuration",
+      "version_comparator": "none",
+      "operator": "not_equal",
+      "expected": 0,
+      "evidence": "An observed scalar from this fact with the original capture time",
+      "impact": "read_only",
+      "limits": {
+        "facts": 1
+      },
+      "references": [
+        {
+          "kind": "requirement_reference",
+          "url": "https://docs.kernel.org/networking/ip-sysctl.html"
+        }
+      ],
+      "severity": "low",
+      "remediation": "Сверьте настройку с назначением системы и задайте утверждённое значение через системную конфигурацию.",
+      "examples": [
+        {
+          "actual": 0,
+          "status": "not_detected"
+        },
+        {
+          "actual": 1,
+          "status": "detected"
+        },
+        {
+          "actual": null,
+          "status": "unknown"
+        }
+      ]
+    }
+  ]
+}

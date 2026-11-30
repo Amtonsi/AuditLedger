@@ -1,0 +1,45 @@
+{% extends "workspace.html" %}
+{% block title %}Шаблоны отчётов · {{ project.name }} · AuditLedger{% endblock %}
+{% block workspace %}
+{% set base = "/projects/" ~ project.id ~ "/tasks/report-templates" %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Шаблоны отчётов</h1><p>Разделы и фильтры выгрузок PDF и HTML для этого проекта.</p></div>
+  <a class="secondary operations-refresh" href="/projects/{{ project.id }}/tasks">К заданиям</a>
+</header>
+<div class="exchange-grid">
+  <section class="panel">
+    <h2>Сохранённые шаблоны</h2>
+    {% if profiles %}
+    <ul class="workspace-list exchange-source-list">
+      {% for item in profiles %}<li><strong>{{ item.name }}</strong>
+        <span>{% for key in item.sections %}{{ sections[key] }}{% if not loop.last %}, {% endif %}{% endfor %}</span>
+        {% if can_manage %}<a href="{{ base }}?edit={{ item.id }}#report-template-form" aria-label="Изменить шаблон {{ item.name }}">Изменить</a>{% endif %}
+      </li>{% endfor %}
+    </ul>
+    {% else %}<p class="workspace-empty">У проекта пока нет шаблонов.</p>{% endif %}
+    <p class="exchange-note">Выберите шаблон в настройках автоматической выгрузки или при скачивании завершённого запуска. Отчёт включает доступные для этого запуска разделы.</p>
+  </section>
+  {% if can_manage %}
+  <section class="panel" id="report-template-form">
+    <h2>{{ "Редактировать шаблон" if edit else "Новый шаблон" }}</h2>
+    {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="{{ base }}{% if edit %}/{{ edit }}{% endif %}" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Название<input name="name" value="{{ draft.name or '' }}" maxlength="120" required></label>
+      <fieldset class="exchange-fields"><legend>Разделы</legend>
+        {% for key, label in sections.items() %}<label class="exchange-option">
+          <input type="checkbox" name="sections" value="{{ key }}"{% if key in draft.sections %} checked{% endif %}> {{ label }}
+        </label>{% endfor %}
+      </fieldset>
+      <fieldset class="exchange-fields" aria-describedby="report-filter-help"><legend>Уровни опасности находок</legend>
+        {% for key, label in severities.items() %}<label class="exchange-option">
+          <input type="checkbox" name="severities" value="{{ key }}"{% if key in draft.get('severities', []) %} checked{% endif %}> {{ label }}
+        </label>{% endfor %}
+      </fieldset>
+      <p class="exchange-note" id="report-filter-help">Пустой выбор включает все уровни. Правила OVAL без записанной опасности входят в «Без уровня».</p>
+      <div class="operations-actions"><button>Сохранить шаблон</button>{% if edit %}<a href="{{ base }}">Отмена</a>{% endif %}</div>
+    </form>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

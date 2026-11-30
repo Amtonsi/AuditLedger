@@ -1,0 +1,263 @@
+{% extends "workspace.html" %}
+{% block title %}Проверки узлов · AuditLedger{% endblock %}
+{% block workspace %}
+{% set platforms = {"windows": "Windows", "linux": "Linux"} %}
+<header class="workspace-heading"><h1>Проверки узлов</h1></header>
+<p>Читайте отчёты из настроенных источников или загружайте OVAL Results в XML.</p>
+{% if asset %}
+<p>Узел <code>{{ asset }}</code> · <a href="/projects/{{ project_id }}/network/node-reports">Все узлы</a></p>
+{% endif %}
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if coverage_preview %}
+<section class="panel">
+  <h2>Покрытие до оценки · {{ coverage_preview.source }}</h2>
+  <p>{{ coverage_preview.available }} объектов доступны · {{ coverage_preview.incomplete }} неполны · {{ coverage_preview.missing }} отсутствуют.</p>
+  {% if coverage_preview.examples %}<details open><summary>Примеры недостающих объектов</summary>
+    <ul>{% for item in coverage_preview.examples %}<li><code>{{ item.id }}</code>
+      · {{ "нет в снимке" if item.status == "missing" else "неполный сбор" }}</li>{% endfor %}</ul>
+  </details>{% endif %}
+</section>
+{% endif %}
+{% if batch %}
+<section class="panel">
+  <h2>Результат чтения</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>Источник</th><th>Узел</th><th>Результат</th></tr></thead>
+    <tbody>{% for item in batch %}
+      <tr><td>{{ item.source }}</td><td><code>{{ item.asset }}</code></td>
+      <td>{% if item.link %}<a href="{{ item.link }}">Открыть отчёт</a>{% else %}<span class="status error">{{ item.message }}</span>{% endif %}</td></tr>
+    {% endfor %}</tbody>
+  </table></div>
+</section>
+{% endif %}
+{% if selected %}
+<section class="panel">
+  <h2>OVAL Results для {{ selected.asset }}</h2>
+  <form class="actions report-export" method="get"
+        action="/projects/{{ project_id }}/network/node-reports/{{ selected.id }}/export">
+    <label for="node-report-format">Формат отчёта</label>
+    <select id="node-report-format" name="format">
+      <option value="pdf">PDF</option>
+      <option value="xml">XML</option>
+      <option value="html">HTML</option>
+    </select>
+    <button>Скачать отчёт</button>
+  </form>
+  {% if baselines %}
+  <form class="actions report-export" method="get" action="/projects/{{ project_id }}/network/node-reports/compare">
+    <input type="hidden" name="report_id" value="{{ selected.id }}">
+    <label for="baseline-report">Базовый отчёт</label>
+    <select id="baseline-report" name="baseline_id" required>
+      <option value="">Выберите отчёт</option>
+      {% for candidate in baselines %}
+      <option value="{{ candidate.id }}">{{ candidate.created_at.isoformat(timespec="seconds") }} · {{ candidate.source_name }}</option>
+      {% endfor %}
+    </select>
+    <button class="secondary">Сравнить отчёты</button>
+  </form>
+  {% endif %}
+  {% if targeted_groups %}
+  <details>
+    <summary>Точечная проверка Windows</summary>
+    <p>По выбранному определению сервер запросит недостающие версии системных файлов и значения реестра. Результат сохранится отдельным отчётом.</p>
+    <form class="actions" method="post" action="/projects/{{ project_id }}/network/node-reports/{{ selected.id }}/targeted">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Определение на этой странице
+        <select name="definition_id" required>
+          {% for row in rows if row.result in ("unknown", "error", "not evaluated") %}
+          <option value="{{ row.id }}">{{ row.id }}{% if row.title %} · {{ row.title|truncate(90) }}{% endif %}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label>Группа инвентаризации
+        <select name="group_id" required>
+          {% for group in targeted_groups %}<option value="{{ group.id }}">{{ group.name }}</option>{% endfor %}
+        </select>
+      </label>
+      <button>Проверить определение</button>
+    </form>
+  </details>
+  {% endif %}
+  {% if selected.report.evaluation and selected.report.evaluation.targeted %}
+  {% set targeted = selected.report.evaluation.targeted %}
+  <section aria-label="Точечная оценка">
+    <h3>Точечная оценка</h3>
+    <p>Собрано {{ targeted.collected }} из {{ targeted.requested }} дополнительных фактов.
+    {% if targeted.collected_at %}<time datetime="{{ targeted.collected_at }}">{{ targeted.collected_at }}</time>{% endif %}
+    {% if targeted.origin_report_id %} · <a href="?report_id={{ targeted.origin_report_id }}">Исходный отчёт</a>{% endif %}</p>
+    {% if targeted.evidence %}<details>
+      <summary>Наблюдения точечного сбора</summary>
+      {% set fact_status = {"complete": "Считано", "absent": "Объект отсутствует", "unavailable": "Недоступно"} %}
+      <ul>{% for item in targeted.evidence %}
+        <li><code>{{ item.object }}</code> · {{ fact_status[item.status] }}{% if item.value %} · <code>{{ item.value }}</code>{% endif %}</li>
+      {% endfor %}</ul>
+    </details>{% endif %}
+    {% for entry in targeted.before %}
+    <details>
+      <summary>Данные, которых не хватало для {{ entry.id }}</summary>
+      {% if entry.tests %}
+      <ul>{% for test in entry.tests %}<li><code>{{ test.test }}</code> · {{ evaluation_reasons.get(test.reason, test.reason) }}
+        {% if test.target %} · {{ test.target }}{% elif test.method == "batch_limit" %} · вне объёма точечной проверки{% else %} · требуется другой источник факта{% endif %}
+      </li>{% endfor %}</ul>
+      {% else %}<p>Движок не выделил доступный тест сбора для этого определения.</p>{% endif %}
+    </details>
+    {% endfor %}
+  </section>
+  {% endif %}
+  <dl class="metadata">
+    <dt>Платформа</dt><dd>{{ platforms[selected.platform] }}{% if selected.report.os %} · {{ selected.report.os }}{% endif %}</dd>
+    <dt>Источник</dt><dd>{{ selected.source_name }}</dd>
+    {% if selected.report.host %}<dt>Имя в отчёте</dt><dd><code>{{ selected.report.host }}</code></dd>{% endif %}
+    {% if selected.report.engine %}<dt>Средство проверки</dt><dd>{{ selected.report.engine }}</dd>{% endif %}
+    {% if selected.report.completed_at %}<dt>Время по отчёту</dt><dd>{{ selected.report.completed_at }}</dd>{% endif %}
+    {% if selected.report.schema %}<dt>Версия OVAL</dt><dd>{{ selected.report.schema }}</dd>{% endif %}
+    <dt>SHA-256</dt><dd><code>{{ selected.input_sha256 }}</code></dd>
+    {% include "collector_evidence.html" %}
+    {% if selected.report.evaluation %}
+    {% if selected.report.evaluation.mode == "altex-recorded" %}
+    <dt>Режим оценки</dt><dd>ALTEX по сохранённым характеристикам</dd>
+    {% elif selected.report.evaluation.mode == "windows-recorded" %}
+    <dt>Режим оценки</dt><dd>Windows OVAL по сохранённым характеристикам</dd>
+    {% elif selected.report.evaluation.mode == "windows-targeted" %}
+    <dt>Режим оценки</dt><dd>Выбранное определение Windows OVAL</dd>
+    {% elif selected.report.evaluation.mode == "imported-with-definitions" %}
+    <dt>Режим обработки</dt><dd>Импорт готового результата с метаданными подписанных определений</dd>
+    {% endif %}
+    {% if selected.report.evaluation.facts_at %}<dt>Время сбора фактов</dt><dd>{{ selected.report.evaluation.facts_at }}</dd>{% endif %}
+    {% if selected.report.evaluation.coverage %}
+      {% set scope = selected.report.evaluation.coverage %}
+      <dt>Покрытие объектов OVAL</dt>
+      <dd>{{ scope.available }} доступны · {{ scope.incomplete }} неполны · {{ scope.missing }} отсутствуют
+      {% if scope.examples %}<details><summary>Примеры недостающих объектов</summary>
+        <ul>{% for item in scope.examples %}<li><code>{{ item.id }}</code> · {{ "нет в снимке" if item.status == "missing" else "неполный сбор" }}</li>{% endfor %}</ul>
+      </details>{% endif %}</dd>
+    {% endif %}
+    {% if selected.report.evaluation.facts_sha256 %}
+    <dt>SHA-256 характеристик</dt><dd><code>{{ selected.report.evaluation.facts_sha256 }}</code></dd>
+    {% endif %}
+    <dt>SHA-256 определений</dt><dd><code>{{ selected.report.evaluation.definitions_sha256 }}</code></dd>
+    {% if selected.report.evaluation.signature %}
+    {% set signature = selected.report.evaluation.signature %}
+    <dt>Подпись определений</dt><dd>Проверена · {{ signature.algorithm }}{% if signature.key_bits %} · {{ signature.key_bits }} бит{% endif %}</dd>
+    {% if signature.spki_sha256 %}<dt>SHA-256 открытого ключа (SPKI)</dt><dd><code>{{ signature.spki_sha256 }}</code></dd>{% endif %}
+    {% if signature.profile %}<dt>Профиль OVAL</dt><dd>{{ signature.profile }}</dd>
+    <dt>SHA-256 открытого ключа профиля</dt><dd><code>{{ signature.sha256 }}</code></dd>{% endif %}
+    {% endif %}
+    {% endif %}
+    <dt>Результатов в XML</dt><dd>{{ selected.report.total }}</dd>
+  </dl>
+  <div class="actions" aria-label="Количество результатов OVAL">
+    {% for key, (style, label) in result_labels.items() %}
+      {% if selected.report.counts.get(key, 0) %}
+      <span class="status {{ style }}">{{ label }} · {{ selected.report.counts[key] }}</span>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% if selected.report.counts.get("unclassified") %}<p>Результатов без указанного класса {{ selected.report.counts.unclassified }}.</p>{% endif %}
+  {% if selected.report.counts.get("non_vulnerability") %}<p>Результатов других классов {{ selected.report.counts.non_vulnerability }}.</p>{% endif %}
+  {% if rows %}
+  <div class="scroll"><table>
+    <thead><tr><th>Определение</th><th>Результат OVAL</th><th>Основание и ссылки</th></tr></thead>
+    <tbody>{% for row in rows %}
+    <tr>
+      <td>{% if row.title %}<strong>{{ row.title }}</strong><br>{% endif %}<code>{{ row.id }}</code><br>
+        Версия {{ row.version }}{% if row.instance != "1" %} · экземпляр {{ row.instance }}{% endif %}
+      </td>
+      <td><span class="status {{ result_labels[row.result][0] }}">{{ result_labels[row.result][1] }}</span></td>
+      <td>
+        {% for ref in row.references %}<code>{{ ref }}</code>{% if not loop.last %}, {% endif %}{% endfor %}
+        {% if row.tests %}
+        <details><summary>Критерии из отчёта</summary>
+          <ul class="clean">{% for test in row.tests %}<li><code>{{ test.id }}</code> · {{ test.result }}{% if test.reason %} · {{ evaluation_reasons[test.reason] }}{% endif %}</li>{% endfor %}</ul>
+        </details>
+        {% elif not row.references %}<span>Дополнительных сведений в отчёте нет.</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% if pages > 1 %}
+    <nav class="actions" aria-label="Страницы отчёта">
+      {% if page_number > 1 %}<a href="?report_id={{ selected.id }}&amp;page={{ page_number - 1 }}">Предыдущая</a>{% endif %}
+      <span>Страница {{ page_number }} из {{ pages }}</span>
+      {% if page_number < pages %}<a href="?report_id={{ selected.id }}&amp;page={{ page_number + 1 }}">Следующая</a>{% endif %}
+    </nav>
+  {% endif %}
+  {% else %}
+  <p>В отчёте нет результатов класса «уязвимость». Проверьте, включены ли определения с классом <code>vulnerability</code>.</p>
+  {% endif %}
+  {% if selected.report.policy_results %}
+  <details open><summary>Исправления и конфигурация · {{ selected.report.policy_results | length }}</summary>
+    <div class="scroll"><table>
+      <thead><tr><th>Определение</th><th>Класс</th><th>Результат</th></tr></thead>
+      <tbody>{% for row in selected.report.policy_results[:50] %}
+        <tr><td>{{ row.title or row.id }}{% if row.references %}<br><code>{{ row.references | join(", ") }}</code>{% endif %}</td>
+        <td>{{ row.class_label }}</td><td>{{ row.label }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% if selected.report.policy_results | length > 50 %}<p>Здесь показано 50 результатов. Полный список доступен при скачивании отчёта.</p>{% endif %}
+  </details>
+  {% endif %}
+</section>
+{% endif %}
+{% if can_write %}
+<section class="panel">
+  <h2>Источники инвентаризации</h2>
+  {% for warning in source_warnings %}<p class="alert" role="status">{{ warning }}</p>{% endfor %}
+  <form method="get" action="/projects/{{ project_id }}/network/node-reports" class="stack">
+    {% if asset %}<input type="hidden" name="asset" value="{{ asset }}">{% endif %}
+    <label>IP, CIDR или диапазон
+      <input name="scope" type="text" maxlength="128" value="{{ scope }}" placeholder="192.0.2.0/24 или 192.0.2.10–192.0.2.20" required>
+    </label>
+    <button class="secondary">Показать источники в диапазоне</button>
+  </form>
+  {% if sources %}
+  <div class="scroll"><table>
+    <thead><tr><th>Имя</th><th>Узел</th><th>Формат</th><th>Чтение</th></tr></thead>
+    <tbody>{% for source in sources %}
+    <tr>
+      <td>{{ source.name }}</td><td><code>{{ source.asset }}</code> · {{ platforms[source.platform] }}</td>
+      <td>{{ {"oval-results": "OVAL Results", "oval-syschar": "Характеристики OVAL", "inventory": "JSON-инвентаризация"}[source.format] }}</td>
+      <td><form action="/projects/{{ project_id }}/network/node-reports/pull" method="post">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input type="hidden" name="source_id" value="{{ source.id }}">
+        <button class="secondary" aria-label="Прочитать {{ source.name }}">Прочитать</button>
+        {% if source.format == "oval-syschar" and source.definitions %}
+        <button class="secondary" formaction="/projects/{{ project_id }}/network/node-reports/coverage">Проверить покрытие OVAL</button>
+        {% endif %}
+      </form></td>
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% if scope and not asset %}
+  <form action="/projects/{{ project_id }}/network/node-reports/pull" method="post" class="actions">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <input type="hidden" name="scope" value="{{ scope }}">
+    <button>Прочитать отчёты в диапазоне</button>
+  </form>
+  {% endif %}
+  {% else %}
+  <p>{{ "Подходящих источников в диапазоне нет." if scope else "В этой области пока нет настроенных источников." }}</p>
+  {% endif %}
+</section>
+<section class="panel">
+  <h2>Загрузить OVAL Results</h2>
+  <form action="/projects/{{ project_id }}/network/node-reports" method="post" enctype="multipart/form-data" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label>IP или имя узла<input name="asset" type="text" maxlength="160" value="{{ asset }}" required></label>
+    <label>Платформа<select name="platform"><option value="windows">Windows</option><option value="linux">Linux</option></select></label>
+    <label>Отчёт XML до 240 КиБ<input name="report" type="file" accept=".xml,application/xml,text/xml" required></label>
+    <button>Импортировать отчёт</button>
+  </form>
+</section>
+{% endif %}
+<section class="panel">
+  <h2>История OVAL</h2>
+  <ul class="clean">
+    {% for report in reports %}
+      <li><a href="?report_id={{ report.id }}">{{ report.asset }}</a> · {{ platforms[report.platform] }} · {{ report.source_name }} · {{ report.created_at.isoformat(timespec="seconds") }}</li>
+    {% else %}
+      <li>Сохранённых отчётов пока нет.</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endblock %}

@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', path='/workspace.css') }}">{% endblock %}
+{% block body_attributes %} class="workspace"{% endblock %}
+{% set role_names = {"administrator": "Администратор", "operator": "Оператор", "analyst": "Аналитик", "observer": "Наблюдатель"} %}
+{% macro project_navigation(groups, active) %}
+  <nav aria-label="Разделы проекта">
+    <a class="workspace-all-projects" href="/"><span class="nav-glyph icon-arrow-left" aria-hidden="true"></span>Все проекты</a>
+    {% for group, links in groups %}
+    {% if group %}<p class="workspace-nav-group">{{ group }}</p>{% endif %}
+    {% for href, label, icon in links %}
+      <a href="{{ href }}"{% if href == active %} aria-current="page"{% endif %}><span class="nav-glyph icon-{{ icon }}" aria-hidden="true"></span>{{ label }}</a>
+    {% endfor %}
+    {% endfor %}
+  </nav>
+{% endmacro %}
+{% block content %}
+{% block workspace_intro %}{% endblock %}
+<div class="workspace-layout{% if not project %} workspace-layout-home{% endif %}">
+  {% if project %}
+  {% set project_root = "/projects/" ~ project.id %}
+  {% set net = project_root ~ "/network" %}
+  {% set current = request.url.path %}
+  {% set groups = [("", [(project_root, "Обзор проекта", "layout-grid"), (project_root ~ "/tasks", "Задания", "list-checks")])] %}
+  {% if not project.training or current.startswith(net) %}
+    {% set groups = groups + [
+      ("Сеть", [(net ~ "/topology", "Топология", "network"), (net, "Наблюдения", "radar"),
+                (net ~ "/analysis", "Ручной анализ", "scan-line"), (net ~ "/segmentation", "Сегментация", "layers")]),
+      ("Узлы", [(net ~ "/managed-inventory", "Инвентаризация", "boxes"), (net ~ "/monitor", "Контроль узлов", "monitor"),
+                (net ~ "/coverage", "Покрытие", "scan-line")]),
+      ("Результаты", [(net ~ "/node-reports", "Отчёты узлов", "file-text"), (net ~ "/applicability", "Применимость", "shield-check"),
+                      (net ~ "/remediation", "Контроль устранения", "list-checks")])
+    ] %}
+  {% endif %}
+  {% if not project.training %}
+  {% set groups = groups + [("Обмен отчётами", [(net ~ "/consolidation", "Консолидация", "layers"),
+                                               (net ~ "/siem-templates", "Шаблоны SIEM", "file-text")])] %}
+  {% endif %}
+  {% set groups = groups + [("Проект", [
+    (project_root ~ "#project-assets", "Активы", "boxes"), (project_root ~ "#project-runs", "Обследования", "activity"),
+    (project_root ~ "#project-sources", "Источники каталогов", "database")
+  ])] %}
+  {% set section = namespace(path=current, label="Обследования") %}
+  {% for group, links in groups %}
+    {% for href, label, icon in links %}
+      {% if href == current or (href not in (project_root, net) and current.startswith(href ~ "/")) %}
+        {% set section.path = href %}{% set section.label = label %}
+      {% endif %}
+    {% endfor %}
+  {% endfor %}
+  {% if current.startswith(project_root ~ "/runs/") %}{% set section.path = project_root ~ "#project-runs" %}{% endif %}
+  <aside class="workspace-rail workspace-rail-desktop">
+    <p class="workspace-rail-label">{{ project.name }}</p>
+    {{ project_navigation(groups, section.path) }}
+  </aside>
+  <details class="workspace-rail workspace-rail-mobile">
+    <summary><span><strong>{{ project.name }}</strong><small>{{ section.label }}</small></span><span>Разделы проекта</span></summary>
+    {{ project_navigation(groups, section.path) }}
+  </details>
+  {% endif %}
+  <div class="workspace-content">{% block workspace %}{% endblock %}</div>
+</div>
+{% endblock %}

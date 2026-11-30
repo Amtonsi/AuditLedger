@@ -1,0 +1,46 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "scanoval-cache-benchmark.txt",
+      "sha256": "e7068236aa3a0d55c04938a25ea3f09a2b436207dbbb81eaa215e1f76b2f5f90"
+    }
+  ],
+  "data": {
+    "local_time": "2026-11-30T21:40:27+08:00",
+    "measurements": [
+      {
+        "cache_entries": 8192,
+        "definitions": 28794,
+        "seconds": 2.369,
+        "hits": 66326,
+        "misses": 35087,
+        "result_sha256": "7e1aae10d2cd6468c17cb2da305dedf585917b2dbfacf713f2e2c060aa491dea"
+      },
+      {
+        "cache_entries": 100000,
+        "definitions": 28794,
+        "seconds": 2.057,
+        "hits": 72440,
+        "misses": 28973,
+        "result_sha256": "7e1aae10d2cd6468c17cb2da305dedf585917b2dbfacf713f2e2c060aa491dea"
+      },
+      {
+        "cache_entries": 8192,
+        "definitions": 28794,
+        "seconds": 2.222,
+        "hits": 66326,
+        "misses": 35087,
+        "result_sha256": "7e1aae10d2cd6468c17cb2da305dedf585917b2dbfacf713f2e2c060aa491dea"
+      },
+      {
+        "cache_entries": 100000,
+        "definitions": 28794,
+        "seconds": 1.928,
+        "hits": 72440,
+        "misses": 28973,
+        "result_sha256": "7e1aae10d2cd6468c17cb2da305dedf585917b2dbfacf713f2e2c060aa491dea"
+      }
+    ]
+  }
+}

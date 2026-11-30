@@ -1,0 +1,106 @@
+{
+  "$defs": {
+    "Fact": {
+      "additionalProperties": false,
+      "properties": {
+        "state": {
+          "enum": [
+            "observed",
+            "unavailable",
+            "denied",
+            "error"
+          ],
+          "title": "State",
+          "type": "string"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "title": "Fact",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "platform": {
+      "enum": [
+        "windows",
+        "linux"
+      ],
+      "title": "Platform",
+      "type": "string"
+    },
+    "collector": {
+      "enum": [
+        "auditledger-local/1",
+        "synthetic-test/1"
+      ],
+      "title": "Collector",
+      "type": "string"
+    },
+    "captured_at": {
+      "format": "date-time",
+      "title": "Captured At",
+      "type": "string"
+    },
+    "os_release": {
+      "pattern": "^[a-zA-Z0-9._ +()-]{1,100}$",
+      "title": "Os Release",
+      "type": "string"
+    },
+    "architecture": {
+      "pattern": "^[a-zA-Z0-9._-]{1,32}$",
+      "title": "Architecture",
+      "type": "string"
+    },
+    "facts": {
+      "additionalProperties": {
+        "$ref": "#/$defs/Fact"
+      },
+      "maxProperties": 5,
+      "propertyNames": {
+        "enum": [
+          "windows.firewall.domain",
+          "windows.firewall.private",
+          "windows.firewall.public",
+          "linux.aslr",
+          "linux.ipv4_forwarding"
+        ]
+      },
+      "title": "Facts",
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema_version",
+    "platform",
+    "collector",
+    "captured_at",
+    "os_release",
+    "architecture",
+    "facts"
+  ],
+  "title": "Snapshot",
+  "type": "object"
+}

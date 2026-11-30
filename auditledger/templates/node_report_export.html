@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ title }} · AuditLedger</title>
+  <style>
+{% include "_report_theme.html" %}
+    body { margin: 0; font: 16px/1.5 "Segoe UI", system-ui, sans-serif;
+           color: var(--report-ink); background: var(--report-paper); }
+    main { max-width: 58rem; margin: auto; padding: 2rem 1rem 3rem; }
+    h1, h2, h3 { line-height: 1.25; }
+    h1 { margin: 0 0 1.25rem; padding: 1.15rem 1.25rem; font-size: clamp(1.6rem, 4vw, 2.5rem);
+         color: white; background: var(--report-graphite); border-bottom: 5px solid var(--report-gold); }
+    section { background: white; border: 1px solid var(--report-line); border-radius: .5rem; padding: 1.25rem; margin-bottom: 1rem; }
+    h2 { margin: 0 0 .75rem; font-size: 1.2rem; }
+    h3 { margin: 0 0 .3rem; font-size: 1.05rem; color: var(--report-link); }
+    p { margin: .3rem 0; }
+    dl { display: grid; grid-template-columns: minmax(0, 12rem) minmax(0, 1fr); gap: .3rem .75rem; }
+    dt { color: var(--report-muted); }
+    dd { margin: 0; }
+    ul { padding-left: 1.25rem; }
+    article { border-top: 1px solid var(--report-line); padding: .85rem 0; }
+    dd, code, h1, h3 { overflow-wrap: anywhere; }
+    footer { color: var(--report-muted); font-size: .875rem; }
+    @media (max-width: 35rem) {
+      dl { grid-template-columns: 1fr; }
+      dd { margin-bottom: .4rem; }
+    }
+    @media print {
+      body { background: white; }
+      h1 { color: var(--report-ink); background: var(--report-wash); }
+      main { max-width: none; padding: 0; }
+      section { border: 0; padding: 0; }
+      h2, h3 { break-after: avoid; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>{{ title }}</h1>
+  <section>
+    <h2>Сведения об отчёте</h2>
+    <dl>
+      {% for _, label, value in metadata %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}
+    </dl>
+  </section>
+  <section>
+    <h2>Результатов OVAL · {{ total }}</h2>
+    <ul>
+      {% for _, label, count in counts %}<li>{{ label }} · {{ count }}</li>{% endfor %}
+    </ul>
+  </section>
+  <section>
+    <h2>Проверки уязвимостей</h2>
+    {% for row in results %}
+    <article>
+      <h3>{{ row.title or row.id }}</h3>
+      {% if row.title %}<p><code>{{ row.id }}</code></p>{% endif %}
+      <p>{{ labels[row.result] }} · версия {{ row.version }} · экземпляр {{ row.instance }}</p>
+      {% if row.references %}<p>{% for ref in row.references %}
+        {% if ref.startswith("BDU:") %}<a href="https://bdu.fstec.ru/vul/{{ ref[4:] }}">{{ ref }}</a>
+        {% else %}<a href="https://www.cve.org/CVERecord?id={{ ref }}">{{ ref }}</a>{% endif %}{% if not loop.last %} · {% endif %}
+      {% endfor %}</p>{% endif %}
+      {% if row.severity %}<p>Уровень опасности · {{ row.severity }}</p>{% endif %}
+      {% if row.description or row.remediation or row.tests or row.cvss or row.products %}
+      <details><summary>Подробности проверки</summary>
+      {% if row.description %}<p>{{ row.description }}</p>{% endif %}
+      {% if row.remediation %}<p><strong>Устранение.</strong> {{ row.remediation }}</p>{% endif %}
+      {% if row.cvss %}<p>CVSS · <code>{{ row.cvss }}</code></p>{% endif %}
+      {% if row.products %}<p>Продукты · {{ row.products | join(", ") }}</p>{% endif %}
+      {% if row.tests %}
+      <ul>
+        {% for test in row.tests %}
+        <li><code>{{ test.id }}</code> · {{ test.result }}{% if test.reason %} · {{ reasons.get(test.reason, test.reason) }}{% endif %}</li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      </details>
+      {% endif %}
+    </article>
+    {% else %}
+    <p>В отчёте нет результатов класса «уязвимость».</p>
+    {% endfor %}
+  </section>
+  {% if policy_results %}<section>
+    <h2>Исправления и конфигурация</h2>
+    {% for row in policy_results %}<article>
+      <h3>{{ row.title or row.id }}</h3><p>{{ row.class_label }} · {{ row.label }}</p>
+      {% if row.references %}<p>{{ row.references | join(", ") }}</p>{% endif %}
+    </article>{% endfor %}
+  </section>{% endif %}
+  {% if packages %}
+  <details><summary>Инвентаризация пакетов · {{ packages | length }}</summary>
+    <table><thead><tr><th scope="col">Пакет</th><th scope="col">Версия</th><th scope="col">Архитектура</th></tr></thead>
+      <tbody>{% for row in packages %}<tr><td>{{ row.name }}</td><td>{{ row.version }}</td><td>{{ row.architecture }}</td></tr>{% endfor %}</tbody>
+    </table>
+  </details>
+  {% endif %}
+  <footer>AuditLedger · <code>{{ id }}</code></footer>
+</main>
+</body>
+</html>

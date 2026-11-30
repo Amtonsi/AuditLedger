@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Вход · AuditLedger{% endblock %}
+{% block styles %}
+  <script type="module" src="{{ url_for('static', path='/login.js') }}"></script>
+{% endblock %}
+{% block content %}
+<section class="login-screen" aria-labelledby="login-title">
+  <div class="login-art" aria-hidden="true">{% include "_supernova.html" %}</div>
+  <div class="login">
+  <h1 id="login-title">Вход в AuditLedger</h1>
+  <form class="stack" action="/login" method="post">
+    <p class="alert" id="login-message" role="alert"{% if not message %} hidden{% endif %}>{{ message or "" }}</p>
+    <label>Имя пользователя <input required name="username" maxlength="64" autocomplete="username" spellcheck="false" autocapitalize="none"></label>
+    <label>Пароль <input required name="password" type="password" maxlength="256" autocomplete="current-password"></label>
+    <label>Код MFA, если настроен <input name="otp" maxlength="32" autocomplete="one-time-code" spellcheck="false"></label>
+    <button>Войти</button>
+  </form>
+  </div>
+</section>
+{% endblock %}

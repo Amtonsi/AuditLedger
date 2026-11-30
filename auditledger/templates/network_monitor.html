@@ -1,0 +1,104 @@
+{% extends "workspace.html" %}
+{% block title %}Контроль узлов · AuditLedger{% endblock %}
+{% macro evidence(items, source_labels) %}
+  {% for source, item in items.items() %}
+  <div>
+    {{ source_labels[source] }} · импорт <time datetime="{{ item.at }}">{{ item.at }}</time>
+    <small><code>{{ item.id }}</code></small>
+  </div>
+  {% else %}—{% endfor %}
+{% endmacro %}
+{% block workspace %}
+{% set root = "/projects/" ~ project_id ~ "/network" %}
+<header class="workspace-heading"><h1>Контроль узлов</h1></header>
+<section class="panel">
+  <h2>Эталон проекта</h2>
+  {% if baseline %}
+  <dl class="metadata">
+    <dt>Утвердил</dt><dd>{{ baseline.username }}</dd>
+    <dt>Утверждён</dt><dd><time datetime="{{ baseline.created_at.isoformat() }}">{{ baseline.created_at.isoformat(timespec="seconds") }}</time></dd>
+    <dt>Узлы в эталоне</dt><dd>{{ baseline.inventory | length }}</dd>
+    <dt>SHA-256</dt><dd><code>{{ baseline.sha256 }}</code></dd>
+  </dl>
+  {% else %}
+  <p>Эталон пока не утверждён. Администратор проекта может зафиксировать текущий список узлов.</p>
+  {% endif %}
+  <p>В текущих наблюдениях <strong>{{ inventory_size }}</strong> адресов. Отсутствие адреса означает отсутствие сведений в текущих выгрузках.</p>
+  {% if can_approve and fingerprint and (not baseline or baseline.sha256 != fingerprint) %}
+  <form method="post" action="{{ root }}/monitor/baseline">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <input type="hidden" name="fingerprint" value="{{ fingerprint }}">
+    <button>{{ "Утвердить новый эталон из текущих наблюдений" if baseline else "Утвердить текущие наблюдения как эталон" }}</button>
+  </form>
+  {% endif %}
+</section>
+<section class="panel">
+  <h2>Узлы и расхождения</h2>
+  {% if counts %}
+  <div class="actions" aria-label="Фильтр узлов">
+    <a href="{{ root }}/monitor" {% if not status %}aria-current="page"{% endif %}>Все узлы</a>
+    {% for key, (style, label) in statuses.items() if counts[key] %}
+    <a class="status {{ style }}" href="{{ root }}/monitor?status={{ key }}"
+       {% if status == key %}aria-current="page"{% endif %}>{{ label }} · {{ counts[key] }}</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+  {% if rows %}
+  <div class="scroll"><table>
+    <thead><tr><th>Узел</th><th>Статус</th><th>Основание</th></tr></thead>
+    <tbody>
+    {% for row in rows %}
+    <tr>
+      <td><a href="{{ root }}/node-reports?asset={{ row.address | urlencode }}"><code>{{ row.address }}</code></a></td>
+      <td><span class="status {{ statuses[row.status][0] }}">{{ statuses[row.status][1] }}</span></td>
+      <td>
+        {% for change in row.changes %}
+        <p><strong>{{ identifiers[change.field] }}</strong> · {{ source_labels[change.source] }}<br>
+          {% for value in change.before %}{{ device_labels[value] if change.field == "role" else value }}{% if not loop.last %}, {% endif %}{% endfor %}
+          →
+          {% for value in change.after %}{{ device_labels[value] if change.field == "role" else value }}{% if not loop.last %}, {% endif %}{% endfor %}
+        </p>
+        {% endfor %}
+        <details><summary>Источники наблюдений</summary>
+          {% if row.before %}<h3>Эталон</h3>{{ evidence(row.before, source_labels) }}{% endif %}
+          {% if row.after %}<h3>Текущие данные</h3>{{ evidence(row.after, source_labels) }}{% endif %}
+        </details>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if pages > 1 %}
+  <nav class="actions" aria-label="Страницы контроля узлов">
+    {% if page_number > 1 %}<a href="?page={{ page_number - 1 }}{% if status %}&amp;status={{ status }}{% endif %}">Предыдущая</a>{% endif %}
+    <span>Страница {{ page_number }} из {{ pages }}</span>
+    {% if page_number < pages %}<a href="?page={{ page_number + 1 }}{% if status %}&amp;status={{ status }}{% endif %}">Следующая</a>{% endif %}
+  </nav>
+  {% endif %}
+  {% else %}
+  <p>{{ "Узлов с таким статусом нет." if status else "Загрузите наблюдения, чтобы увидеть узлы." }}</p>
+  {% endif %}
+  <div class="actions">
+    <a href="{{ root }}">Импорт наблюдений</a>
+    <a href="{{ root }}/node-reports">Отчёты Windows и Linux по диапазону</a>
+  </div>
+</section>
+<section class="panel">
+  <h2>Сегментация</h2>
+  {% if segmentation_report %}
+  <p><a href="{{ root }}/segmentation?report_id={{ segmentation_report.id }}">Последняя сохранённая оценка</a>
+     · <time datetime="{{ segmentation_report.created_at.isoformat() }}">{{ segmentation_report.created_at.isoformat(timespec="seconds") }}</time></p>
+  {% if violations %}
+  <ul class="clean">
+    {% for rule in violations %}
+    <li><strong>{{ rule.name }}</strong> · подтверждённых записей {{ rule.count }}
+      {% for sample in rule.samples %}<small>{{ sample.src }} → {{ sample.dst }}:{{ sample.port }} · строка {{ sample.line }}</small>{% endfor %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p>В этом отчёте нет подтверждённых нарушений.</p>{% endif %}
+  {% else %}
+  <p>Сохранённых оценок нет. <a href="{{ root }}/segmentation">Проверка сегментации</a></p>
+  {% endif %}
+</section>
+{% endblock %}

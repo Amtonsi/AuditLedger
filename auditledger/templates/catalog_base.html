@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block styles %}<link rel="stylesheet" href="{{ url_for('static', path='/catalog.css') }}">{% endblock %}
+{% block content %}
+<nav class="catalog-nav" aria-label="Каталоги уязвимостей">
+  <a href="/">Проекты</a>
+  {% for key in ("bdu", "bda", "cve") %}
+  <a href="{{ url('/catalog', source=key) }}"{% if key == source %} aria-current="true"{% endif %}>{{ names[key] }}</a>
+  {% endfor %}
+</nav>
+{% block catalog_content %}{% endblock %}
+{% endblock %}

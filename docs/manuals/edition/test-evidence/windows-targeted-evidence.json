@@ -1,0 +1,28 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "targeted-win10-ssh-proof.json",
+      "sha256": "7cc92703ed6fdec0a3a29ad89846fa64e0ed437cbd207a61f2c42a855a0e675d"
+    }
+  ],
+  "data": {
+    "local_time": "2026-11-30T22:25:56+08:00",
+    "transport": "SSH",
+    "windows": {
+      "ubr": 2006,
+      "arch": "x64",
+      "version": "10.0.19045"
+    },
+    "facts": [
+      {
+        "id": "ubr",
+        "status": "complete"
+      },
+      {
+        "id": "file",
+        "status": "complete"
+      }
+    ]
+  }
+}

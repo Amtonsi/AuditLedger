@@ -1,0 +1,17 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "project-reports-runtime-upgrade.json",
+      "sha256": "a6bd1136fc43b1f2f0d48c8cf56a49c4af587d358ccf0e6c60450b89420ac66c"
+    }
+  ],
+  "data": {
+    "local_time": "2026-11-30T22:30:58+08:00",
+    "previous_migration": "029_task_schedule_export.sql",
+    "latest": "030_project_report_templates.sql",
+    "snapshots": 1,
+    "template_access": true,
+    "schema_create": false
+  }
+}

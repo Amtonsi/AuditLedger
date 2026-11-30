@@ -1,0 +1,96 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "removal.json",
+      "sha256": "78cd381a3ab9381b64ba4bdbd049f0e6a81a2b767915e61eabd9e552dc6998a0"
+    },
+    {
+      "name": "installer-launch.json",
+      "sha256": "64acf7edfb1146aa9f96d9e2b0297341cf8dad149238ed2c034ad8c31fb0bcd8"
+    },
+    {
+      "name": "installed-verification.json",
+      "sha256": "9e4dde6129dc93bf10719e0a0dc067206623959ef854ecde33e6c079ac2e3520"
+    },
+    {
+      "name": "boot-tasks.json",
+      "sha256": "acd5069d24ba49220614d7baa72e48e97b15ed0177b99e9baab1916f431e6b92"
+    }
+  ],
+  "data": {
+    "removal": {
+      "started": "2026-12-01T00:00:23.1966704+08:00",
+      "finished": "2026-12-01T00:00:50.7342854+08:00",
+      "status": "removed",
+      "uninstall_exit": 0,
+      "active_installation_absent": true,
+      "postgresql_cluster_absent": true,
+      "remaining_product_tasks": 0,
+      "listeners_on_expected_ports": 0
+    },
+    "launch": {
+      "sha256": "d8038ebfe4b15fa49943e2f51c4447d8d2e18df0d1748cb05ce2bea408c26531",
+      "started": "2026-12-01T00:04:35.5937094+08:00",
+      "mode": "interactive"
+    },
+    "validation": {
+      "at": "2026-12-01T00:30:15.2384997+08:00",
+      "ready": "ready",
+      "ui": 200,
+      "session": 401,
+      "cookie_without_login": false,
+      "version": "0.1.0",
+      "listeners": [
+        {
+          "LocalAddress": "127.0.0.1",
+          "LocalPort": 55436
+        },
+        {
+          "LocalAddress": "127.0.0.1",
+          "LocalPort": 8080
+        }
+      ],
+      "installed_samples": [
+        {
+          "file": "runtime.py",
+          "matches": true
+        },
+        {
+          "file": "audit-worker.exe",
+          "matches": true
+        },
+        {
+          "file": "AuditLedger-Guide.html",
+          "matches": true
+        },
+        {
+          "file": "catalogs/manifest.json",
+          "matches": true
+        }
+      ]
+    },
+    "boot_tasks": [
+      {
+        "name": "AuditLedger PostgreSQL",
+        "state": "Running",
+        "boot_trigger": true
+      },
+      {
+        "name": "AuditLedger Scheduler",
+        "state": "Running",
+        "boot_trigger": true
+      },
+      {
+        "name": "AuditLedger Web",
+        "state": "Running",
+        "boot_trigger": true
+      },
+      {
+        "name": "AuditLedger Worker",
+        "state": "Running",
+        "boot_trigger": true
+      }
+    ]
+  }
+}

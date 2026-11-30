@@ -1,0 +1,128 @@
+{% extends "workspace.html" %}
+{% from "_topology_diagram.html" import diagram %}
+{% block title %}{{ project.name }} · AuditLedger{% endblock %}
+{% block workspace %}
+<header class="workspace-heading">
+  <h1>{{ project.name }}</h1>
+  <span class="workspace-role">{{ role_names[role] }}</span>
+  {% if role == "administrator" %}<a class="workspace-primary" href="/projects/{{ project.id }}/tasks#task-create">Создать задание</a>{% endif %}
+</header>
+{% if project.training %}<p class="alert">Учебный проект. Принимает синтетические снимки.</p>{% endif %}
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if graph is not none %}
+{% set root = "/projects/" ~ project.id ~ "/network" %}
+<nav class="workspace-signals" aria-label="Показатели проекта">
+  {% for label, value, href, icon in [
+      ("Активные запуски", counters.active, "/projects/" ~ project.id ~ "/tasks#task-history", "activity"),
+      ("Назначенные сроки", counters.deadlines, root ~ "/remediation", "list-checks"),
+      ("Отчёты сегментов", counters.imported, root ~ "/consolidation#import-history", "layers")
+  ] %}
+  <a href="{{ href }}">
+    <span class="workspace-signal-label"><span class="nav-glyph icon-{{ icon }}" aria-hidden="true"></span>{{ label }}</span>
+    <strong>{{ value }}</strong><span class="workspace-signal-arrow" aria-hidden="true">›</span>
+  </a>
+  {% endfor %}
+</nav>
+<div class="workspace-overview">
+  <section class="topology workspace-map" aria-labelledby="map-title">
+    <header>
+      <h2 id="map-title">Карта сети</h2>
+      <a href="{{ root }}/topology">Открыть топологию</a>
+    </header>
+    <dl class="workspace-map-counts">
+      <div><dt>Узлы</dt><dd>{{ graph.nodes | length }}</dd></div>
+      <div><dt>Связи</dt><dd>{{ graph.edges | length }}</dd></div>
+      <div><dt>Группы</dt><dd>{{ graph.groups | length }}</dd></div>
+    </dl>
+    {% if graph.groups and graph.groups[0].nodes | length <= 12 %}
+    {% set compact_map = graph.groups[0].nodes | length == 2 %}
+    <div class="topology-diagram{% if compact_map %} workspace-map-compact{% endif %}" role="region"
+         tabindex="0" aria-label="Наблюдавшиеся связи">
+      {{ diagram(graph.groups[0], "Крупнейшая группа наблюдавшихся связей", root ~ "/topology", source_labels, device_labels, compact_map) }}
+    </div>
+    {% if graph.groups | length > 1 %}<p class="workspace-map-note">Показана крупнейшая связанная группа.</p>{% endif %}
+    {% elif graph.groups %}
+    <p class="workspace-map-note">Полная схема доступна в топологии.</p>
+    {% elif graph.nodes %}
+    <p class="workspace-map-note">В наблюдениях есть узлы. Данные об их связях пока отсутствуют.</p>
+    {% else %}
+    <p class="workspace-map-note">Добавьте сетевые наблюдения, чтобы построить карту.</p>
+    {% if can_write %}<a class="workspace-map-action" href="{{ root }}">Добавить наблюдения</a>{% endif %}
+    {% endif %}
+  </section>
+  <section class="panel workspace-activity">
+    <div class="exchange-heading"><h2>Недавние обследования</h2>{% if runs %}<a href="#project-runs">История</a>{% endif %}</div>
+    {% if runs %}
+      <ul class="workspace-list">
+      {% for item in runs[:3] %}
+      <li><a class="workspace-activity-link" href="/projects/{{ project.id }}/runs/{{ item.id }}">
+        <span class="workspace-activity-title"><strong>{{ item.label }}</strong></span>
+        <span class="workspace-activity-meta"><span class="status {{ item.status }}">{{ labels[item.status] }}</span>
+          <time datetime="{{ item.created_at.isoformat() }}">{{ item.created_at.strftime("%d.%m.%Y") }}</time></span>
+        <span class="workspace-arrow" aria-hidden="true">›</span>
+      </a></li>
+      {% endfor %}
+      </ul>
+    {% else %}
+      <p class="workspace-empty">Обследования пока не запускались.</p>
+      {% if can_write %}<p><a href="{{ '#project-audit' if assets else '#project-assets' }}">{{ "Загрузить снимок" if assets else "Добавить первый актив" }}</a></p>{% endif %}
+    {% endif %}
+  </section>
+</div>
+{% endif %}
+<div class="grid">
+  <section class="panel" id="project-assets">
+    <h2>Активы</h2>
+    {% if assets %}<ul class="clean">{% for asset in assets %}<li>{{ asset.label }} <small>{{ asset.id }}</small></li>{% endfor %}</ul>
+    {% else %}<p>Активов пока нет.</p>{% endif %}
+    {% if can_write %}
+    <form action="/projects/{{ project.id }}/assets" method="post" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Название нового актива <input name="label" maxlength="120" required></label>
+      <button>Добавить актив</button>
+    </form>
+    {% endif %}
+  </section>
+  {% if can_write %}
+  <section class="panel" id="project-audit">
+    <h2>Аудит снимка</h2>
+    {% if assets %}
+    <form action="/projects/{{ project.id }}/runs" method="post" enctype="multipart/form-data" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Актив
+        <select name="asset_id" required>
+          {% for asset in assets %}<option value="{{ asset.id }}">{{ asset.label }}</option>{% endfor %}
+        </select>
+      </label>
+      <label>{{ "Синтетический" if project.training else "Локальный" }} снимок JSON
+        <input type="file" name="snapshot" accept=".json,application/json" required>
+      </label>
+      <button>Запустить аудит</button>
+    </form>
+    {% else %}<p class="workspace-empty">Снимок привязывается к активу проекта.</p><p><a href="#project-assets">Добавить актив</a></p>{% endif %}
+  </section>
+  {% endif %}
+</div>
+<section class="panel" id="project-runs">
+  <h2>Последние обследования</h2>
+  {% if runs %}
+  <div class="scroll"><table><thead><tr><th>Актив</th><th>Состояние</th><th>Создано</th></tr></thead><tbody>
+  {% for run in runs %}
+    <tr><td><a href="/projects/{{ project.id }}/runs/{{ run.id }}">{{ run.label }}</a></td><td><span class="status {{ run.status }}">{{ labels[run.status] }}</span></td><td>{{ run.created_at.isoformat(timespec="seconds") }}</td></tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% else %}<p>Обследования пока не запускались.</p>{% endif %}
+</section>
+<section class="panel" id="project-sources">
+  <h2>Источники каталогов</h2>
+  <div class="scroll" tabindex="0" role="region" aria-label="Состояние каталогов"><table><thead><tr><th scope="col">Источник</th><th scope="col">Записи</th><th scope="col">Покрытие</th><th scope="col">Последняя загрузка</th><th scope="col">Последняя ошибка</th></tr></thead><tbody>
+  {% for source in sources %}
+    <tr><td><a href="/catalog?source={{ source.name }}">{{ catalog_names.get(source.name, source.name) }}</a></td>
+    <td>{{ source.record_count if source.record_count is not none else "—" }}</td>
+    <td>{{ {"complete": "Полный снимок", "selection": "Выборка"}.get(source.coverage, "—") }}</td>
+    <td>{% if source.last_success %}<time datetime="{{ source.last_success.isoformat() }}">{{ source.last_success.strftime("%d.%m.%Y %H:%M %Z") }}</time>{% else %}Нет загрузок{% endif %}</td>
+    <td>{{ source.last_error or "—" }}</td></tr>
+  {% endfor %}
+  </tbody></table></div>
+</section>
+{% endblock %}

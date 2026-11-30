@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>AuditLedger — руководство и исходный код</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #17332e;
+      --text: #253b36;
+      --muted: #4c635b;
+      --accent: #0d604d;
+      --soft: #eef6f2;
+      --back: #f4f7f5;
+      --line: #ceddd5;
+      --paper: #fff;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-padding-top: 20px; }
+    body { margin: 0; background: var(--back); color: var(--text); font: 16px/1.62 system-ui, "Segoe UI", sans-serif; }
+    .layout { width: min(1440px, 100%); margin: auto; padding: 0 clamp(16px, 4vw, 60px); display: grid; grid-template-columns: 226px minmax(0, 1fr); gap: clamp(18px, 4vw, 60px); }
+    aside { position: sticky; top: 0; align-self: start; max-height: 100vh; overflow: auto; padding: 36px 10px 26px 0; }
+    nav { border-left: 2px solid var(--line); padding-left: 12px; }
+    nav a, nav summary { display: block; min-height: 32px; padding: 4px 3px; }
+    nav summary { display: list-item; padding-left: 1px; }
+    nav ul { list-style: none; margin: 0 0 8px; padding: 0 0 0 14px; }
+    nav ul a { font-size: .88rem; line-height: 1.4; }
+    main { min-width: 0; padding: 30px 0 66px; }
+    header, .sheet { margin-bottom: 16px; padding: clamp(18px, 3.5vw, 40px); background: var(--paper); border: 1px solid var(--line); border-radius: 12px; }
+    h1, h2, h3, h4 { color: var(--ink); line-height: 1.21; }
+    h1 { margin: 0 0 12px; font-size: clamp(2.1rem, 5vw, 3.55rem); letter-spacing: -.045em; }
+    h2 { margin: 0 0 14px; font-size: clamp(1.48rem, 3vw, 2rem); letter-spacing: -.025em; }
+    h3 { margin: 0; font-size: 1.12rem; }
+    h4 { margin: 24px 0 10px; }
+    p { margin: 0 0 12px; max-width: 83ch; }
+    ul, ol { padding-left: 25px; }
+    li + li { margin-top: 5px; }
+    a { color: var(--accent); text-underline-offset: 3px; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    .skip { position: absolute; transform: translateY(-150%); inset: 8px auto auto 8px; z-index: 1; background: var(--paper); padding: 8px 14px; }
+    .skip:focus { transform: none; }
+    .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+    .button { min-height: 44px; display: inline-flex; align-items: center; padding: 7px 13px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--accent); font-family: inherit; font-size: .94rem; font-weight: 600; text-decoration: none; cursor: pointer; }
+    .button:hover { border-color: var(--accent); }
+    .intro { color: var(--muted); max-width: 68ch; font-size: 1.06rem; }
+    details.chapter, details.source { border-top: 1px solid var(--line); padding: 0; }
+    details.chapter:last-child, details.source:last-child { border-bottom: 1px solid var(--line); }
+    summary { color: var(--ink); cursor: pointer; font-weight: 650; }
+    details.chapter > summary, details.source > summary { padding: 12px 3px; min-height: 44px; overflow-wrap: anywhere; }
+    summary h3 { display: inline; }
+    details[open] > summary { color: var(--accent); }
+    .chapter-body, .source-body { padding: 2px 4px 22px; }
+    .route { padding: 16px 18px; border: 1px solid var(--line); border-radius: 8px; margin: 18px 0; background: var(--soft); }
+    .route h3 { margin: 0 0 8px; }
+    .route ol { margin: 0; }
+    .diagram { margin: 20px 0; padding: clamp(12px, 3vw, 20px); background: var(--soft); border: 1px solid var(--line); border-radius: 9px; }
+    .diagram figcaption { color: var(--ink); font-weight: 700; margin-bottom: 12px; }
+    .diagram ol { display: flex; align-items: stretch; gap: 27px; padding: 0; margin: 0 0 12px; list-style: none; }
+    .diagram li { position: relative; flex: 1 1 0; min-width: 0; margin: 0; padding: 9px 11px; background: var(--paper); border: 1px solid var(--line); border-radius: 7px; overflow-wrap: anywhere; }
+    .diagram li + li::before { content: "→"; position: absolute; left: -23px; top: calc(50% - .8em); color: var(--accent); font-weight: 750; }
+    .diagram span { display: block; color: var(--muted); font-size: .91rem; }
+    .diagram p { margin: 0; color: var(--muted); font-size: .91rem; }
+    .illustration { margin: 18px 0; }
+    .illustration svg { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; }
+    .illustration figcaption { margin-top: 7px; color: var(--muted); font-size: .91rem; }
+    code, pre { font-family: Consolas, "Cascadia Mono", monospace; }
+    :not(pre) > code { color: #154337; background: var(--soft); overflow-wrap: anywhere; }
+    pre { background: #152824; color: #f1f9f5; padding: 14px; border-radius: 7px; overflow: auto; tab-size: 4; font-size: .84rem; }
+    pre:focus-visible { outline-offset: 2px; }
+    .symbols { columns: 2; column-gap: 32px; }
+    .symbols li { break-inside: avoid; overflow-wrap: anywhere; }
+    .line { display: block; min-width: max-content; min-height: 1.55em; }
+    .number { display: inline-block; width: 5ch; color: #b8d8ca; margin-right: 1.4ch; text-align: right; text-decoration: none; }
+    .line:target { background: #294e43; }
+    small, .muted { color: var(--muted); }
+    label { display: block; margin-top: 12px; font-weight: 650; }
+    input { width: min(620px, 100%); min-height: 44px; margin: 4px 0 6px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 7px; font: inherit; background: var(--paper); color: var(--ink); }
+    [hidden] { display: none !important; }
+    @media (max-width: 800px) {
+      .layout { grid-template-columns: minmax(0, 1fr); gap: 0; }
+      aside { position: static; max-height: none; padding: 14px 0 0; }
+      main { padding-top: 16px; }
+      .symbols { columns: 1; }
+    }
+    @media (max-width: 520px) {
+      .diagram ol { flex-direction: column; }
+      .diagram li + li::before { content: "↓"; left: 12px; top: -24px; }
+    }
+    @media print {
+      body, .sheet { color: black; background: white; }
+      .layout, main { display: block; width: 100%; padding: 0; }
+      aside, .skip, .actions, #listings { display: none !important; }
+      header, .sheet { padding: 0; border: 0; }
+      h2, h3, summary { break-after: avoid; }
+      figure { break-inside: avoid; }
+      pre { color: black; background: #f2f5f3; white-space: pre-wrap; overflow-wrap: anywhere; }
+    }
+  </style>
+</head>
+<body>
+  <a class="skip" href="#content">К тексту руководства</a>
+  <div class="layout">
+    <aside>
+      <nav aria-label="Оглавление">
+        <a href="#content"><strong>Руководство AuditLedger</strong></a>
+        <a href="#algorithm">Алгоритм работы</a>
+        @@NAV@@
+        <a href="#listings">Полный листинг</a>
+        <a href="#license">Лицензия MIT</a>
+      </nav>
+    </aside>
+    <main id="content" tabindex="-1">
+      <header>
+        <h1>AuditLedger</h1>
+        <p class="intro">Установка сервера, первый аудит Windows и Linux, проверка уязвимостей, защита данных и восстановление. Полный исходный код с пояснениями входит в руководство.</p>
+        <p class="muted">Версия 0.1.0 · Амаль А. (Amtonsi)</p>
+        <div class="actions">
+          <a class="button" href="#administrator-2">Первый запуск</a>
+          <a class="button" href="#hardening">Защита сервера</a>
+          <button class="button" id="print" type="button">Распечатать руководство</button>
+        </div>
+      </header>
+      <section class="sheet" id="algorithm">
+        <h2>Алгоритм работы</h2>
+        <p>AuditLedger сохраняет факты об узлах и оценивает их по выбранным правилам. Факты можно собрать на доступных Windows и Linux либо принять из подписанной выгрузки. Сохранённый снимок можно пересчитать после обновления каталога.</p>
+        @@ALGORITHM@@
+        <div class="route">
+          <h3>Первый контрольный аудит</h3>
+          <ol>
+            <li><a href="#administrator-2">Запустите сервер</a> и подтвердите готовность через <code>/readyz</code>.</li>
+            <li><a href="#hardening-2">Подключите MFA</a> для администратора, затем проверьте <a href="#hardening-6">шифрование и восстановление</a>.</li>
+            <li><a href="#administrator-5">Подготовьте группу узлов</a> и начните <a href="#administrator-6">с одного адреса</a> в согласованной зоне.</li>
+            <li><a href="#administrator-7">Проверьте доказательства и отчёт</a>. После устранения замечаний получите новый снимок.</li>
+          </ol>
+        </div>
+      </section>
+      @@CHAPTERS@@
+      <section class="sheet" id="listings">
+        <h2>Полный листинг</h2>
+        <p>Найдите файл по пути и раскройте его. После описания идут ссылки на объявления и исходный текст с номерами строк.</p>
+        @@LISTING@@
+      </section>
+      <section class="sheet" id="license">
+        <h2>Лицензия MIT</h2>
+        <p>Код и руководство AuditLedger распространяются по MIT. Сохраняйте уведомления об авторских правах и лицензию при распространении копий или существенных частей. У сторонних компонентов действуют <a href="@@NOTICES@@">собственные условия</a>.</p>
+        <div class="actions"><a class="button" href="@@LICENSE_DATA@@" download="LICENSE">Скачать LICENSE</a></div>
+        <pre tabindex="0"><code>@@LICENSE@@</code></pre>
+      </section>
+    </main>
+  </div>
+  <script>
+    const sources = Array.from(document.querySelectorAll("details.source"));
+    const filter = document.querySelector("#source-filter");
+    const count = document.querySelector("#source-count");
+    const chapters = Array.from(document.querySelectorAll("details.chapter"));
+    let printOpen = [];
+
+    function filterSources() {
+      const query = filter.value.trim().toLowerCase();
+      let visible = 0;
+      for (const source of sources) {
+        source.hidden = !source.dataset.path.toLowerCase().includes(query);
+        if (!source.hidden) visible++;
+      }
+      count.textContent = visible ? "Файлов показано: " + visible : "Файлы не найдены";
+    }
+
+    function loadSource(source) {
+      const template = source.querySelector("template");
+      if (template) template.replaceWith(template.content);
+    }
+
+    function followHash() {
+      const hash = location.hash.slice(1);
+      const sourceId = /^(source-\d+)(?:-\d+)?$/.exec(hash);
+      if (sourceId) {
+        const source = document.getElementById(sourceId[1]);
+        if (source && source.hidden) {
+          filter.value = "";
+          filterSources();
+        }
+        if (source) {
+          source.open = true;
+          loadSource(source);
+        }
+      }
+      const target = document.getElementById(hash);
+      if (!target) return;
+      const details = target.closest("details.chapter");
+      if (details) details.open = true;
+      target.scrollIntoView({block:"start"});
+    }
+
+    for (const source of sources) source.addEventListener("toggle", () => {
+      if (source.open) loadSource(source);
+    });
+    filter.addEventListener("input", filterSources);
+    document.querySelector("#print").addEventListener("click", () => window.print());
+    window.addEventListener("beforeprint", () => {
+      printOpen = chapters.filter(chapter => !chapter.open);
+      for (const chapter of printOpen) chapter.open = true;
+    });
+    window.addEventListener("afterprint", () => {
+      for (const chapter of printOpen) chapter.open = false;
+      printOpen = [];
+    });
+    window.addEventListener("hashchange", followHash);
+    document.addEventListener("click", (event) => {
+      const link = event.target.closest("a[href^='#']");
+      if (link && link.hash === location.hash) followHash();
+    });
+    filterSources();
+    if (location.hash) followHash();
+  </script>
+</body>
+</html>

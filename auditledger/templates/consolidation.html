@@ -1,0 +1,142 @@
+{% extends "workspace.html" %}
+{% block title %}Консолидация · {{ project.name }} · AuditLedger{% endblock %}
+{% block workspace %}
+{% set base = "/projects/" ~ project.id ~ "/network/consolidation" %}
+{% set templates = "/projects/" ~ project.id ~ "/network/siem-templates" %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Консолидация</h1><p>Подписанные результаты из изолированных сегментов.</p></div>
+  <a class="secondary operations-refresh" href="{{ templates }}">Шаблоны SIEM</a>
+</header>
+<div class="exchange-grid">
+  <section class="panel">
+    <h2>Приём пакета</h2>
+    {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+    {% if role in ("administrator", "operator") %}
+    <form method="post" action="{{ base }}/import" enctype="multipart/form-data" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Подписанный файл <input type="file" name="package" accept=".json,application/json" required aria-describedby="package-hint"></label>
+      <p id="package-hint" class="exchange-note">Пакет JSON до 8 МиБ скачивается из завершённого задания на сервере сегмента.</p>
+      <button>Импортировать</button>
+    </form>
+    {% else %}<p class="exchange-note">Пакеты принимают администраторы и операторы проекта.</p>{% endif %}
+  </section>
+  <section class="panel" id="sources">
+    <h2>Доверенные сегменты</h2>
+    {% if origins %}
+    <ul class="workspace-list exchange-source-list">
+      {% for origin in origins %}
+      <li><strong>{{ origin.label }}</strong><span>{{ origin.reports }} отч. · {{ "Приём включён" if origin.enabled else "Приём отключён" }}</span>
+      {% if role == "administrator" %}<a href="{{ base }}?origin={{ origin.origin_project }}#origin-form"
+          aria-label="Настроить сегмент {{ origin.label }}">Настроить</a>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% else %}<p class="workspace-empty">Доверенные сегменты ещё не настроены.</p>{% endif %}
+    {% if role == "administrator" %}
+    <details id="origin-form"{% if edit %} open{% endif %}>
+      <summary>{{ "Настройки сегмента" if edit else "Добавить сегмент" }}</summary>
+      <form method="post" action="{{ base }}/origins" class="stack">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <label>Название сегмента<input name="label" maxlength="120" value="{{ edit.label if edit else '' }}" required></label>
+        <label>UUID проекта-источника<input name="origin_project" maxlength="36" value="{{ edit.origin_project if edit else '' }}"
+                                              spellcheck="false" required{% if edit %} readonly{% endif %}></label>
+        <label>Открытый ключ Ed25519<input name="public_key" maxlength="64" pattern="[a-f0-9]{64}"
+                                         value="{{ edit.public_key if edit else '' }}" spellcheck="false" required></label>
+        <label class="exchange-option"><input type="checkbox" name="enabled" value="true"{% if not edit or edit.enabled %} checked{% endif %}> Принимать пакеты</label>
+        <div class="operations-actions"><button>Сохранить сегмент</button>{% if edit %}<a href="{{ base }}#sources">Отмена</a>{% endif %}</div>
+      </form>
+    </details>
+    {% endif %}
+  </section>
+</div>
+{% if selected %}
+{% set run = selected.report %}
+{% set counts = run.counts() %}
+<section class="panel" id="imported-run" aria-labelledby="imported-heading">
+  {% if imported %}<p role="status">{{ "Пакет принят." if imported == "added" else "Этот пакет уже был принят." }}</p>{% endif %}
+  <header class="exchange-heading">
+    <div><h2 id="imported-heading">{{ run.title }}</h2><p class="exchange-note">{{ selected.label }} · {{ run.finished.strftime('%d.%m.%Y %H:%M %Z') }}</p></div>
+    <a href="#import-history">К списку отчётов</a>
+  </header>
+  <dl class="operations-metrics">
+    {% for key, label in [("nodes", "Источников"), ("received", "Отчётов принято"), ("failed", "Сбои"), ("findings", "Результатов правил")] %}
+    <div><dt>{{ label }}</dt><dd>{{ counts[key] }}</dd></div>
+    {% endfor %}
+  </dl>
+  <details class="exchange-provenance">
+    <summary>Происхождение пакета</summary>
+    <dl class="metadata">
+      <dt>Проект-источник</dt><dd><code>{{ run.origin_project }}</code></dd>
+      <dt>Запуск</dt><dd><code>{{ run.run }}</code></dd>
+      <dt>SHA-256 содержимого</dt><dd><code>{{ selected.digest }}</code></dd>
+      <dt>SHA-256 ключа</dt><dd><code>{{ selected.signer }}</code></dd>
+      <dt>Импортирован</dt><dd>{{ selected.imported_at.strftime('%d.%m.%Y %H:%M %Z') }}</dd>
+    </dl>
+  </details>
+  {% if profiles %}
+  <form class="exchange-inline" method="get" action="{{ base }}/siem">
+    <input type="hidden" name="bundle" value="{{ selected.id }}">
+    <label>Шаблон SIEM <select name="template" required>{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}</select></label>
+    <button class="secondary">Скачать SIEM XML</button>
+  </form>
+  {% endif %}
+  <ul class="workspace-list exchange-nodes">
+  {% for node in run.nodes %}
+    <li><details>
+      <summary><strong>{{ node.asset }}</strong> · {{ node.source }} · {{ 'Отчёт принят' if node.report_id else 'Сбой' }}{% if node.platform %} · {{ node.platform | capitalize }}{% endif %}</summary>
+      {% if node.message %}<p>{{ node.message }}</p>{% endif %}
+      {% if node.findings %}
+      <div class="scroll"><table><thead><tr><th scope="col">Правило</th><th scope="col">Результат</th><th scope="col">Название или идентификаторы</th></tr></thead><tbody>
+        {% set labels = {"affected": "Применима", "unaffected": "Условия не выполнены", "true": "Условие выполнено",
+                         "false": "Условие не выполнено", "unknown": "Недостаточно данных", "error": "Ошибка",
+                         "not evaluated": "Проверка пропущена", "not applicable": "Неприменимо"} %}
+        {% for item in node.findings[:25] %}
+        <tr><td>{{ item.identifier }}</td><td>{{ labels[item.status] }}</td><td>{{ item.title or item.references | join(", ") or "—" }}</td></tr>
+        {% endfor %}
+      </tbody></table></div>
+      {% if node.findings | length > 25 %}<p class="exchange-note">Первые 25 из {{ node.findings | length }} результатов. Полная выгрузка доступна через шаблон SIEM «Все результаты».</p>{% endif %}
+      {% elif not node.message %}<p class="exchange-note">По этому источнику нет результатов правил.</p>{% endif %}
+    </details></li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}
+<section class="panel" id="import-history" aria-labelledby="history-title">
+  <h2 id="history-title">Принятые отчёты</h2>
+  {% if origins %}
+  <form class="exchange-inline" method="get" action="{{ base }}#import-history">
+    <label>Сегмент
+      <select name="segment">
+        <option value="">Все сегменты</option>
+        {% for origin in origins %}<option value="{{ origin.origin_project }}"{% if origin.origin_project == segment %} selected{% endif %}>{{ origin.label }}</option>{% endfor %}
+      </select>
+    </label>
+    <button class="secondary">Показать</button>
+  </form>
+  {% endif %}
+  {% if rows %}
+    {% if profiles %}
+    <form class="exchange-inline" id="siem-batch" method="get" action="{{ base }}/siem">
+      <label>Шаблон для выбранных отчётов
+        <select name="template" required>{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}</select>
+      </label>
+      <button class="secondary">Объединить в SIEM XML</button>
+    </form>
+    <p class="exchange-note">Выберите до {{ max_batch }} отчётов на этой странице.</p>
+    {% else %}<p class="exchange-note">Для выгрузки создайте <a href="{{ templates }}">шаблон SIEM</a> в проекте.</p>{% endif %}
+    <div class="scroll" tabindex="0" role="region" aria-label="История принятых отчётов"><table><thead><tr>
+      {% if profiles %}<th scope="col">В XML</th>{% endif %}<th scope="col">Отчёт</th><th scope="col">Сегмент</th>
+      <th scope="col">Завершён</th><th scope="col">Источники</th><th scope="col">Результаты правил</th>
+    </tr></thead><tbody>
+      {% for row in rows %}<tr>
+      {% if profiles %}<td><input type="checkbox" name="bundle" value="{{ row.id }}" form="siem-batch"
+                                  aria-label="Включить {{ row.title }} из сегмента {{ row.label }} в XML"></td>{% endif %}
+      <td><a href="{{ base }}?report={{ row.id }}{% if segment %}&amp;segment={{ segment }}{% endif %}#imported-run">{{ row.title }}</a></td><td>{{ row.label }}</td>
+      <td><time datetime="{{ row.finished_at.isoformat() }}">{{ row.finished_at.strftime('%d.%m.%Y %H:%M %Z') }}</time></td>
+      <td>{{ row.received }} из {{ row.nodes }}</td><td>{{ row.findings }}</td>
+      </tr>{% endfor %}
+    </tbody></table></div>
+    {% if more %}<p><a rel="next" href="{{ base }}?before={{ more }}{% if segment %}&amp;segment={{ segment }}{% endif %}#import-history">Следующая страница</a></p>{% endif %}
+  {% elif segment %}<p class="workspace-empty">В выбранном сегменте пока нет принятых пакетов.</p>
+  {% else %}<p class="workspace-empty">В этом проекте пока нет принятых пакетов.</p>{% endif %}
+</section>
+{% endblock %}

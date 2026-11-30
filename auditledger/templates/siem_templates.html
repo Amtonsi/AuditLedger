@@ -1,0 +1,44 @@
+{% extends "workspace.html" %}
+{% block title %}Шаблоны SIEM · {{ project.name }} · AuditLedger{% endblock %}
+{% block workspace %}
+{% set base = "/projects/" ~ project.id ~ "/network/siem-templates" %}
+<header class="workspace-heading operations-heading">
+  <div><h1>Шаблоны SIEM</h1><p>Правила выгрузки результатов проекта в XML.</p></div>
+  <a class="secondary operations-refresh" href="/projects/{{ project.id }}/network/consolidation#import-history">Принятые отчёты</a>
+</header>
+<div class="exchange-grid">
+  <section class="panel">
+    <h2>Сохранённые шаблоны</h2>
+    {% if profiles %}
+    <ul class="workspace-list exchange-source-list">
+      {% for profile in profiles %}<li><strong>{{ profile.name }}</strong><span>{{ selections[profile.selection] }}</span>
+        {% if role == "administrator" %}<a href="{{ base }}?edit={{ profile.id }}#template-form"
+                                          aria-label="Изменить шаблон {{ profile.name }}">Изменить</a>{% endif %}</li>{% endfor %}
+    </ul>
+    {% else %}<p class="workspace-empty">У проекта пока нет шаблонов.</p>{% endif %}
+    <p class="exchange-note">Шаблон можно выбрать в завершённом задании или в разделе «Консолидация».</p>
+  </section>
+  {% if role == "administrator" %}
+  <section class="panel" id="template-form">
+    <h2>{{ "Редактировать шаблон" if edit else "Новый шаблон" }}</h2>
+    {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" action="{{ base }}{% if edit %}/{{ edit }}{% endif %}" class="stack">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <label>Название<input name="name" value="{{ draft.name or '' }}" maxlength="120" required></label>
+      <label>Какие результаты выгружать
+        <select name="selection">{% for key, label in selections.items() %}
+        <option value="{{ key }}"{% if key == draft.selection %} selected{% endif %}>{{ label }}</option>
+        {% endfor %}</select>
+      </label>
+      <fieldset class="exchange-fields"><legend>Дополнительные поля</legend>
+        {% for key, label in [("titles", "Названия правил"), ("references_enabled", "Идентификаторы CVE, БДУ и БДА"),
+                              ("diagnostics", "Сообщения и причины результата"), ("policies", "Проверки исправлений и конфигурации")] %}
+        <label class="exchange-option"><input type="checkbox" name="{{ key }}" value="true"{% if draft.get(key) %} checked{% endif %}> {{ label }}</label>
+        {% endfor %}
+      </fieldset>
+      <div class="operations-actions"><button>Сохранить шаблон</button>{% if edit %}<a href="{{ base }}">Отмена</a>{% endif %}</div>
+    </form>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}

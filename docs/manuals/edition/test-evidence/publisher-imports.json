@@ -1,0 +1,75 @@
+{
+  "type": "public-evidence-extract",
+  "sources": [
+    {
+      "name": "bdu-manual.json",
+      "sha256": "95e8918e01305d90d2e6d13465ff872aa4834b184ef070bcb3d150953f52a27e"
+    },
+    {
+      "name": "bda-manual.json",
+      "sha256": "38f16847ad3187e519c1ddf1c5aff3c7d484584a00ba0adb653bcce4e287cef0"
+    },
+    {
+      "name": "oval-manual.json",
+      "sha256": "54a77907f30ab39527670c42fccca86917536a276d3b362c4a4879f1289a8b56"
+    },
+    {
+      "name": "manual-imports.json",
+      "sha256": "7b77d0f662ce66482d8503881542cd860cefd486e707f981230096cea20f0b68"
+    }
+  ],
+  "data": {
+    "local_time": "2026-12-01T00:54:29+08:00",
+    "exit_codes": {
+      "bdu": 0,
+      "bda": 0,
+      "oval": 0
+    },
+    "bdu": {
+      "records": 101190,
+      "coverage": "complete",
+      "duplicate": true,
+      "activated": true
+    },
+    "bda": {
+      "records": 2933,
+      "coverage": "selection",
+      "duplicate": true,
+      "activated": true
+    },
+    "oval": {
+      "origin": "https://bdu.fstec.ru/files/scanoval.zip",
+      "published_date": "2026-11-11",
+      "records": 44912,
+      "sha256": "c8ff9fa5de165d6cfab8da4bbd4a0efd6039d163c1290ac0fa77f633e75151cd",
+      "verification": "pinned-sha256",
+      "xml_signatures_verified": false,
+      "parts": [
+        {
+          "part": 1,
+          "profile": "fstec-windows-part1",
+          "records": 16118,
+          "classes": {
+            "inventory": 1118,
+            "vulnerability": 15000
+          },
+          "schema_version": "5.11",
+          "sha256": "519f9ae809afb7467c33c56aa1fba5fb9218aa922167070f565d0fe823997547",
+          "xml_signature_present": true
+        },
+        {
+          "part": 2,
+          "profile": "fstec-windows-part2",
+          "records": 28794,
+          "classes": {
+            "inventory": 1387,
+            "vulnerability": 27407
+          },
+          "schema_version": "5.11",
+          "sha256": "50d15f5f94ceffb42c79ee50797507c47531f205179e8b21731e086a1ed340a0",
+          "xml_signature_present": true
+        }
+      ]
+    }
+  }
+}
