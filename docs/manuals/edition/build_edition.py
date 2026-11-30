@@ -265,32 +265,62 @@ def feature_index():
     import ast
 
     routes = []
-    file = ROOT / "auditledger/app.py"
-    tree = ast.parse(file.read_bytes())
-    for node in tree.body:
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            continue
-        for decorator in node.decorator_list:
-            if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+    for name in ("auditledger/app.py", "auditledger/server_ui.py", "auditledger/exchange_ui.py"):
+        tree = ast.parse((ROOT / name).read_bytes())
+        constants = {target.id: stmt.value.value for stmt in tree.body if isinstance(stmt, ast.Assign)
+                     and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
+                     for target in stmt.targets if isinstance(target, ast.Name)}
+
+        def route_text(expr):
+            if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+                return expr.value
+            if isinstance(expr, ast.Name):
+                return constants[expr.id]
+            if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+                return route_text(expr.left) + route_text(expr.right)
+            raise ValueError(f"Unsupported route path in {name}: {ast.unparse(expr)}")
+
+        for node in tree.body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            if decorator.func.attr not in {"get", "post", "put", "patch", "delete"} or not decorator.args:
-                continue
-            if isinstance(decorator.args[0], ast.Constant) and isinstance(decorator.args[0].value, str):
-                method, route = decorator.func.attr.upper(), decorator.args[0].value
-                routes.append({"method": method, "route": route, "handler": node.name,
-                               "implementation": f"auditledger/app.py:{node.lineno}", "manual": "#chapter-4"})
+            for decorator in node.decorator_list:
+                if not isinstance(decorator, ast.Call) or not isinstance(decorator.func, ast.Attribute):
+                    continue
+                if decorator.func.attr not in {"get", "post", "put", "patch", "delete"} or not decorator.args:
+                    continue
+                method = decorator.func.attr.upper()
+                routes.append({"method": method, "route": route_text(decorator.args[0]), "handler": node.name,
+                               "implementation": f"{name}:{node.lineno}", "manual": "#chapter-4"})
     return routes
 
 
 def table_of_routes(routes, links):
-    link = links["auditledger/app.py"]
-    rows = "".join(f'<tr><td>{row["method"]}</td><td><code>{html.escape(row["route"])}</code></td>'
-                   f'<td><a href="{link}-{row["implementation"].rsplit(":",1)[1]}">{row["handler"]}</a></td></tr>'
-                   for row in routes)
+    rows = []
+    for row in routes:
+        file, line = row["implementation"].rsplit(":", 1)
+        rows.append(f'<tr><td>{row["method"]}</td><td><code>{html.escape(row["route"])}</code></td>'
+                    f'<td><a href="{links[file]}-{line}">{row["handler"]}</a></td></tr>')
     return ('<h3>Карта маршрутов и точек входа</h3><p>Таблица выведена из декораторов приложения. '
             'Откройте обработчик для проверки аргументов, зависимости авторизации и формата ответа.</p>'
             '<div class="table"><table><thead><tr><th>Метод</th><th>Адрес</th><th>Обработчик</th></tr></thead>'
-            f'<tbody>{rows}</tbody></table></div>')
+            '<tbody>' + "".join(rows) + '</tbody></table></div>')
+
+
+def cli_reference():
+    code = """
+import argparse, json
+from auditledger.__main__ import main
+def render(parser, *args, **kwargs):
+    subcommands = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    print(json.dumps({name: sub.format_help() for name, sub in subcommands.choices.items()}))
+    raise SystemExit(0)
+argparse.ArgumentParser.parse_args = render
+main()
+"""
+    commands = json.loads(subprocess.check_output([sys.executable, "-c", code], cwd=ROOT, timeout=30))
+    body = "".join(f'<h4>{html.escape(name)}</h4><pre class="command">{html.escape(usage)}</pre>'
+                   for name, usage in commands.items())
+    return len(commands), "<h3>Параметры CLI AuditLedger</h3>" + body
 
 
 def chapter(number, title, body):
@@ -313,6 +343,7 @@ def main():
     digest = sha(manifest)
     renderer = Renderer(links)
     routes = feature_index()
+    command_count, cli = cli_reference()
     json_file(output / "feature-index.json", routes)
     tests = json.loads((EDITION / "tests.json").read_bytes())
     test_evidence = output / "test-evidence"
@@ -325,7 +356,7 @@ def main():
         if number == 1:
             body += renderer.figure("network")
         if number == 4:
-            body += table_of_routes(routes, links)
+            body += table_of_routes(routes, links) + cli
         chapters.append(chapter(number, title, body))
     groups = sorted({Path(item["path"]).parts[0] for item in inventory if "/" in item["path"]})
     tree = "<ul>" + "".join(f"<li><code>{html.escape(group)}/</code></li>" for group in groups) + "</ul>"
@@ -359,7 +390,7 @@ def main():
     exact = [item for item in inventory if "lines" in item]
     json_file(output / "build-summary.json", {"version": version, "commit": commit,
               "files": len(inventory), "listings": len(exact), "lines": sum(x["lines"] for x in exact),
-              "routes": len(routes), "tested": len(tests), "figures": renderer.figure_count})
+              "routes": len(routes), "commands": command_count, "tested": len(tests), "figures": renderer.figure_count})
 
 
 if __name__ == "__main__":
