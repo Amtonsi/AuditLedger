@@ -23,6 +23,14 @@ SECTIONS = {
 }
 SEVERITY = {"critical": "Критический", "high": "Высокий", "medium": "Средний",
             "low": "Низкий", "info": "Информация"}
+SECTION_STATUS = {"collected": "Собрано", "partial": "Собрано частично", "unavailable": "Недоступно"}
+SECTION_REASON = {"access_denied": "Windows отказала в чтении через WMI",
+                  "provider_unavailable": "Провайдер WMI недоступен", "timeout": "Истекло время чтения",
+                  "read_error": "Ошибка при чтении данных"}
+FILE_COLLECTION_STATES = {
+    "collected": "Версия получена", "absent": "WMI не вернул файл", "no_version": "Файл без версии",
+    "unavailable": "Ошибка чтения", "skipped": "Истекло время сбора", "unreported": "Нет результата запроса",
+}
 CONFIGURATION_FIXES = {
     "Ожидается завершение обновлений Windows": "Завершите установку обновлений Windows в окно обслуживания. Перезагрузите узел и проверьте его рабочую сборку.",
     "Минимальная длина пароля равна нулю": "Установите в локальной политике или управляющей GPO минимальную длину пароля по политике организации. Проверьте результирующую политику после применения.",
@@ -269,6 +277,22 @@ def collect(profile, candidate, host):
     return collect_sections(reader, candidate["asset"], host)
 
 
+def normalize_sections(document):
+    sections = {}
+    for key in SECTIONS.keys() & document.keys():
+        entry = document[key]
+        if not isinstance(entry, dict):
+            continue
+        status, value, reason = entry.get("status"), entry.get("value"), entry.get("reason")
+        if status in ("collected", "partial") and isinstance(value, dict):
+            sections[key] = {"status": status, "value": normalize_accounts(value) if key == "local_accounts" else value}
+        elif status == "unavailable":
+            sections[key] = {"status": "unavailable"}
+        if key in sections and isinstance(reason, str) and reason in SECTION_REASON:
+            sections[key]["reason"] = reason
+    return sections
+
+
 def collect_sections(reader, asset, host, *, probe_ports=True):
     sections = {}
     for script in (managed_collectors.WINDOWS_AUDIT, managed_collectors.WINDOWS_SYSTEM, managed_collectors.WINDOWS_ACCOUNTS):
@@ -279,12 +303,7 @@ def collect_sections(reader, asset, host, *, probe_ports=True):
             document = json_document(raw)
             if not isinstance(document, dict) or str(document.get("host", "")).casefold() != host.casefold():
                 continue
-            for key in SECTIONS.keys() & document.keys():
-                entry = document[key]
-                if isinstance(entry, dict) and entry.get("status") in ("collected", "partial") and isinstance(entry.get("value"), dict):
-                    if key == "local_accounts":
-                        entry = {**entry, "value": normalize_accounts(entry["value"])}
-                    sections[key] = entry
+            sections.update(normalize_sections(document))
         except (CatalogError, subprocess.TimeoutExpired, OSError, UnicodeError, TypeError, ValueError):
             continue
     sections = {name: sections.get(name, {"status": "unavailable"}) for name in SECTIONS}

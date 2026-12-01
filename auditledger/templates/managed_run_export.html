@@ -36,6 +36,7 @@
   thead { background: var(--report-graphite); color: #fff; }
   tbody tr:nth-child(even) { background: var(--report-stripe); }
   .critical { color: #9b1d30; font-weight: 700; }
+  .node-report { display: block; width: 100%; height: 74vh; min-height: 22rem; border: 1px solid var(--report-line); }
   .note { color: var(--report-muted); }
 </style>
 <main>
@@ -47,6 +48,7 @@
   </header>
   <nav aria-label="Разделы отчёта"><ul>
     {% if "nodes" in sections %}<li><a href="#nodes-title">Результаты по узлам</a></li>{% endif %}
+    {% if nodes | selectattr("snapshot") | first %}<li><a href="#node-reports">Полные отчёты узлов</a></li>{% endif %}
     {% if "findings" in sections %}<li><a href="#findings-title">Подробные находки</a></li>{% endif %}
     {% if services %}<li><a href="#services">Метаданные сервисов</a></li>{% endif %}
     {% if catalogs %}<li><a href="#catalogs">Редакции каталогов</a></li>{% endif %}
@@ -76,7 +78,7 @@
       <tbody>
         {% for node in nodes %}
         <tr>
-          <th scope="row">{% if node.link %}<a href="{{ node.link }}">{{ node.hostname }}</a>{% else %}{{ node.hostname }}{% endif %}<br><code>{{ node.asset }}</code></th>
+          <th scope="row">{% if node.anchor %}<a href="#{{ node.anchor }}">{{ node.hostname }}</a>{% elif node.link %}<a href="{{ node.link }}">{{ node.hostname }}</a>{% else %}{{ node.hostname }}{% endif %}<br><code>{{ node.asset }}</code></th>
           <td>{{ node.os }}<br>{{ node.collection }}{% if node.detail %}<br><small>{{ node.detail }}</small>{% endif %}</td>
           <td>{{ node.software if node.software is not none else "—" }}<br>{{ node.evaluation }}</td>
           <td>{% if node.findings is not none %}{{ node.findings }}{% if node.critical is not none %}
@@ -110,6 +112,18 @@
   <dl class="fields">
     {% for source, revision in catalogs %}<dt>{{ source }}</dt><dd>{{ revision }}</dd>{% endfor %}
   </dl></details>
+  {% endif %}
+  {% if nodes | selectattr("snapshot") | first %}
+  <section aria-labelledby="node-reports">
+    <h2 id="node-reports">Полные отчёты узлов</h2>
+    {% for node in nodes if node.snapshot %}
+    <details id="{{ node.anchor }}" open>
+      <summary>{{ node.hostname }} · {{ node.asset }}</summary>
+      <iframe class="node-report" title="Аудит {{ node.hostname }}" loading="lazy" sandbox
+              srcdoc="{{ node_html(node.snapshot) }}"></iframe>
+    </details>
+    {% endfor %}
+  </section>
   {% endif %}
 </main>
 </html>

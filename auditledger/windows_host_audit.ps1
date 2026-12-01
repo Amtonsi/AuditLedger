@@ -92,6 +92,9 @@ public static class AuditLedgerAccountPolicy {
     $missing=@($fields | Where-Object {-not $values.ContainsKey($_)})
     @{domain_joined=$domainJoined; values=$values; source=$source; missing=$missing}
 }
+if ($result.password_policy.status -eq 'collected' -and $result.password_policy.value.missing.Count) {
+    $result.password_policy.status='partial'
+}
 Read-Section 'firewall' {
     @{profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object {
         @{name=$_.Name; enabled=([string]$_.Enabled -eq 'True'); inbound=[string]$_.DefaultInboundAction}

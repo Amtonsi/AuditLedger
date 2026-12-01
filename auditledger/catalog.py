@@ -185,8 +185,8 @@ def write_package(path, source, coverage, documents):
         staged.unlink(missing_ok=True)
 
 
-def download(source, path, *, pages=1, page_size=1):
-    if source not in nvd.FEEDS and (pages != 1 or page_size != 1):
+def download(source, path, *, pages=1, page_size=1, recent=False):
+    if source not in nvd.FEEDS and (pages != 1 or page_size != 1 or recent):
         raise CatalogError("Page options apply only to NVD")
     setting = "AUDIT_" + source.upper().replace("-", "_") + "_CA_BUNDLE"
     ca = os.getenv(setting) or os.getenv("AUDIT_SOURCE_CA_BUNDLE")
@@ -213,7 +213,7 @@ def download(source, path, *, pages=1, page_size=1):
             except ValueError as exc:
                 raise CatalogError("Invalid NVD request interval") from exc
             files = nvd.documents(source, lambda url: retrieve(client, url, headers),
-                                  pages=pages, size=page_size, pace=lambda: time.sleep(interval))
+                                  pages=pages, size=page_size, pace=lambda: time.sleep(interval), recent=recent)
         else:
             files = official_documents(source, lambda url: retrieve(client, url, bda.request_headers(url)))
         write_package(path, source, "complete" if source == "bdu" else "selection", files)
@@ -409,7 +409,7 @@ def activate(db, source, revision):
     """, (revision, source))
 
 
-def update(source, path, *, online=False, pages=1, page_size=1):
+def update(source, path, *, online=False, pages=1, page_size=1, recent=False):
     from psycopg import Error
 
     with connect(autocommit=True) as db:
@@ -419,7 +419,10 @@ def update(source, path, *, online=False, pages=1, page_size=1):
         db.execute("UPDATE catalog_sources SET last_attempt = clock_timestamp() WHERE name = %s", (source,))
         try:
             if online:
-                download(source, path, pages=pages, page_size=page_size)
+                if recent:
+                    download(source, path, pages=pages, page_size=page_size, recent=True)
+                else:
+                    download(source, path, pages=pages, page_size=page_size)
             with db.transaction():
                 db.execute("SET LOCAL statement_timeout = '15min'")
                 return publish(db, path, source)

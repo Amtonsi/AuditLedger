@@ -13,6 +13,11 @@ SECTION_STATES = {"collected", "partial", "unavailable"}
 def import_capture(path, *, assess_applications=False, oval_definitions=None, oval_facts=None):
     with path.open("rb") as source:
         raw = source.read(MAX_EVIDENCE + 1)
+    return parse_capture(raw, assess_applications=assess_applications, oval_definitions=oval_definitions,
+                         oval_facts=oval_facts)
+
+
+def parse_capture(raw, *, assess_applications=False, oval_definitions=None, oval_facts=None):
     if not 0 < len(raw) <= MAX_EVIDENCE:
         raise CatalogError("Снимок Windows пуст или превышает допустимый размер.")
     data = json_document(raw)

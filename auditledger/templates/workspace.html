@@ -27,7 +27,9 @@
                 (net ~ "/analysis", "Ручной анализ", "scan-line"), (net ~ "/segmentation", "Сегментация", "layers")]),
       ("Узлы", [(net ~ "/managed-inventory", "Инвентаризация", "boxes"), (net ~ "/monitor", "Контроль узлов", "monitor"),
                 (net ~ "/coverage", "Покрытие", "scan-line")]),
-      ("Результаты", [(net ~ "/node-reports", "Отчёты узлов", "file-text"), (net ~ "/applicability", "Применимость", "shield-check"),
+      ("Результаты", [(net ~ "/node-reports", "Отчёты узлов", "file-text"),
+                      (net ~ "/snapshot-folder", "Снимки из папки", "database"),
+                      (net ~ "/applicability", "Применимость", "shield-check"),
                       (net ~ "/remediation", "Контроль устранения", "list-checks")])
     ] %}
   {% endif %}

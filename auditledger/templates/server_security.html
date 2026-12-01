@@ -3,15 +3,28 @@
 {% block workspace %}
 <a class="back" href="/settings">← Настройки сервера</a>
 <header class="workspace-heading">
-  <div><h1>Безопасность сервера</h1><p>Политика входа для администраторов сервера и проектов.</p></div>
+  <div><h1>Безопасность сервера</h1><p>Настройки сеансов пользователей и двухэтапной аутентификации администраторов.</p></div>
 </header>
 {% if saved %}<p class="operations-note" role="status">Политика входа сохранена.</p>{% endif %}
 {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
 <section class="panel" aria-labelledby="mfa-heading">
   <h2 id="mfa-heading">Двухэтапная аутентификация</h2>
-  <p>Требование для администраторов <strong>{{ "включено" if required else "выключено" }}</strong>.</p>
-  <p>При включении сеансы администраторов, открытые только по паролю, завершатся. При выключении администраторы без подключённого фактора смогут войти по паролю. Подключёнными факторами управляют в настройках учётной записи.</p>
-  {% if user.mfa_state == "verified" %}
+  <form method="get" action="/settings/security">
+    <input type="hidden" name="change" value="1">
+    <button type="submit" class="secondary security-switch" role="switch"
+      aria-checked="{{ 'true' if required else 'false' }}" aria-describedby="mfa-policy-help">
+      <span class="security-switch-track" aria-hidden="true"></span>
+      <span>Требовать MFA для администраторов</span>
+    </button>
+  </form>
+  <p class="operations-note" id="mfa-policy-help">При включении сеансы администраторов, открытые только по паролю, завершатся. Личным фактором можно управлять в <a href="/account">учётной записи</a>.</p>
+  {% if recovery %}
+  <h3>Резервные коды входа</h3>
+  <p>Сохраните эти одноразовые коды в защищённом месте. Они пригодятся, если вы потеряете доступ к приложению-аутентификатору.</p>
+  <pre class="security-recovery">{{ recovery | join('\n') }}</pre>
+  <a class="secondary" href="/settings/security">Готово</a>
+  {% elif change and user.mfa_state == "verified" %}
+  <h3>{{ "Отключить требование MFA" if required else "Включить требование MFA" }}</h3>
   <form class="stack" method="post" action="/settings/security">
     <input type="hidden" name="csrf" value="{{ user.csrf }}">
     <input type="hidden" name="mode" value="{{ 'optional' if required else 'required' }}">
@@ -19,10 +32,42 @@
     <label for="security-otp">Свежий код из приложения</label>
     <input id="security-otp" name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" aria-describedby="security-otp-help" required>
     <p class="muted" id="security-otp-help">Дождитесь следующего кода, если текущий уже использован для входа.</p>
-    <button>{{ "Сделать MFA необязательной" if required else "Сделать MFA обязательной" }}</button>
+    <div class="operations-actions"><button>{{ "Отключить" if required else "Включить" }}</button><a href="/settings/security">Отмена</a></div>
   </form>
-  {% else %}
-  <p class="operations-note">Для изменения политики подготовьте подключение командой <code>mfa-prepare</code> на сервере, активируйте фактор и войдите с подтверждением кода.</p>
+  {% elif change and not required and not user.has_mfa %}
+  <h3>{{ "Подтвердите подключение" if ticket else "Подключите приложение-аутентификатор" }}</h3>
+  {% if setup_key %}
+  <p>Добавьте в приложении аккаунт <strong>AuditLedger · {{ user.username }}</strong> вручную. Выберите код по времени и скопируйте ключ подключения.</p>
+  <label for="mfa-setup-key">Ключ подключения</label>
+  <input id="mfa-setup-key" class="security-setup-key" value="{{ setup_key }}" readonly spellcheck="false" aria-describedby="mfa-setup-help">
+  <p class="operations-note" id="mfa-setup-help">SHA-1 · 6 цифр · 30 секунд. Ключ для настройки доступен 10 минут.</p>
+  {% elif not ticket %}
+  <p>Подтвердите текущий пароль, чтобы получить ключ подключения. Затем введите код из приложения, чтобы включить MFA.</p>
   {% endif %}
+  <form class="stack" method="post" action="/settings/security/mfa/connect">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    {% if ticket %}<input type="hidden" name="ticket" value="{{ ticket }}">{% endif %}
+    <label>Текущий пароль<input name="password" type="password" maxlength="256" autocomplete="current-password" required></label>
+    {% if ticket %}
+    <label for="mfa-activation-code">Шестизначный код из приложения</label>
+    <input id="mfa-activation-code" name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+    {% endif %}
+    <div class="operations-actions"><button>{{ "Подтвердить и включить" if ticket else "Получить ключ" }}</button><a href="/settings/security">Отмена</a></div>
+  </form>
+  {% elif change %}
+  <p class="operations-note">Чтобы изменить требование, войдите с кодом из приложения-аутентификатора.</p>
+  {% endif %}
+</section>
+<section class="panel" id="session-timeout" aria-labelledby="session-timeout-heading">
+  <h2 id="session-timeout-heading">Автоматический выход</h2>
+  {% if timeout_saved %}<p class="operations-note" role="status">Время автовыхода сохранено.</p>{% endif %}
+  <form class="stack" method="post" action="/settings/security/session-timeout">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label for="idle-minutes">Время бездействия, минуты</label>
+    <input id="idle-minutes" name="minutes" type="number" inputmode="numeric" min="{{ min_idle }}" max="{{ max_idle }}"
+      value="{{ idle_minutes }}" aria-describedby="idle-minutes-help" required>
+    <p class="operations-note" id="idle-minutes-help">Сервер завершает сеанс после этого времени бездействия. Настройка действует для всех пользователей. Максимальная длительность сеанса — 8 часов.</p>
+    <div><button type="submit">Сохранить время автовыхода</button></div>
+  </form>
 </section>
 {% endblock %}

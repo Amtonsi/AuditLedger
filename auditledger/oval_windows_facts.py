@@ -187,6 +187,7 @@ def groups_for_target(project, asset):
     if any((address.is_unspecified, address.is_loopback, address.is_multicast, address.is_link_local)):
         return []
     return [group for group in managed_inventory.groups_for(project).values() if group.windows and
+            group.windows.transport in ("ssh", "winrm") and
             any(address in ip_network(network) for network in group.networks)]
 
 

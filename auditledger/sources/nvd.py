@@ -1,4 +1,5 @@
 import re
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -47,14 +48,19 @@ def parse(source, data):
         yield Record(external, kind, content)
 
 
-def documents(source, get, *, pages, size, pace):
+def documents(source, get, *, pages, size, pace, recent=False):
     offset = 0
     total = None
     endpoint = FEEDS[source][0]
+    period = {}
+    if recent:
+        end = datetime.now(timezone.utc)
+        period = {"lastModStartDate": (end - timedelta(days=7)).isoformat(timespec="seconds"),
+                  "lastModEndDate": end.isoformat(timespec="seconds")}
     for number in range(pages):
         if number:
             pace()
-        params = {"resultsPerPage": size, "startIndex": offset}
+        params = {"resultsPerPage": size, "startIndex": offset, **period}
         url = f"{BASE}/{endpoint}/2.0?{urlencode(params)}"
         data = get(url)
         current = page(source, data)

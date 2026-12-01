@@ -32,7 +32,9 @@ def render(db, saved, format, *, template=None):
             findings = pipeline_findings(db, saved, template)
         return pipeline_report.render(saved, format, template=template, findings=findings)
     rows = db.execute("""
-        SELECT id, project_id, operation_id, host(asset) AS asset, report, sha256 FROM managed_inventory_snapshots
+        SELECT id, project_id, operation_id, host(asset) AS asset, hostname, platform, transport, identity,
+               captured_at, report, sha256
+        FROM managed_inventory_snapshots
         WHERE project_id = %s AND operation_id = %s ORDER BY asset, id
     """, (saved["project_id"], saved["id"])).fetchall()
     return managed_run_report.render(saved, [snapshot_storage.open_snapshot(row) for row in rows], format, template=template)

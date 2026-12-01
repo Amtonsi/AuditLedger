@@ -1,5 +1,14 @@
 const workbench = document.querySelector("[data-topology]");
 const map = document.getElementById("topology-map");
+const stateKey = "auditledger-topology:" + location.pathname;
+let restored;
+let viewState = () => null;
+try {
+  restored = JSON.parse(sessionStorage.getItem(stateKey) || "null");
+  sessionStorage.removeItem(stateKey);
+} catch {
+  restored = null;
+}
 
 if (map) {
   const viewport = map.querySelector(".topology-map-viewport");
@@ -20,8 +29,8 @@ if (map) {
   let selected;
   let previousLink;
   let zoom = 1;
-  let fitted = true;
-  let fitAll = false;
+  let fitted = restored?.fitted ?? true;
+  let fitAll = restored?.fitAll ?? false;
 
   function resizeMap(scale) {
     zoom = scale;
@@ -33,10 +42,10 @@ if (map) {
     fitted = true;
     fitAll = showAll;
     if (map.hidden) return;
-    const scale = Math.min(1.4, (viewport.clientWidth - 16) / dimensions.width,
-      (viewport.clientHeight - 16) / dimensions.height);
+    const scale = fitAll
+      ? Math.min(1.4, (viewport.clientWidth - 16) / dimensions.width, (viewport.clientHeight - 16) / dimensions.height)
+      : Math.min(1.4, (viewport.clientWidth - 16) / Math.min(540, dimensions.width));
     resizeMap(!fitAll && viewport.clientWidth < 520 ? Math.max(0.82, scale) : scale);
-    viewport.scrollTo(0, 0);
   }
 
   function setView(view) {
@@ -101,7 +110,10 @@ if (map) {
   for (const button of views) button.addEventListener("click", () => setView(button.dataset.view));
   for (const button of workbench.querySelectorAll("[data-zoom]")) {
     button.addEventListener("click", () => {
-      if (button.dataset.zoom === "fit") fitMap(true);
+      if (button.dataset.zoom === "fit") {
+        fitMap(true);
+        viewport.scrollTo(0, 0);
+      }
       else {
         fitted = false;
         resizeMap(Math.max(0.15, Math.min(2.6, zoom * (button.dataset.zoom === "in" ? 1.25 : 0.8))));
@@ -123,5 +135,37 @@ if (map) {
   workbench.querySelector("[data-map-controls]").hidden = false;
   workbench.classList.add("is-interactive");
   selectNode(location.hash.slice(1));
-  setView("map");
+  setView(restored?.view === "list" ? "list" : "map");
+  if (restored) {
+    if (!fitted && Number.isFinite(restored.zoom)) resizeMap(restored.zoom);
+    search.value = restored.search || "";
+    filterNodes();
+    requestAnimationFrame(() => viewport.scrollTo(restored.left || 0, restored.top || 0));
+  }
+  viewState = () => ({zoom, fitted, fitAll, view: map.hidden ? "list" : "map", search: search.value,
+    left: viewport.scrollLeft, top: viewport.scrollTop});
+}
+
+if (workbench?.dataset.statusUrl) {
+  let pending = false;
+  const refresh = async () => {
+    if (pending || document.hidden || workbench.querySelector("form:focus-within")) return;
+    pending = true;
+    try {
+      const response = await fetch(workbench.dataset.statusUrl, {cache: "no-store"});
+      if (response.status === 401 || response.status === 403) clearInterval(poll);
+      if (!response.ok) return;
+      const {revision} = await response.json();
+      if (revision === workbench.dataset.revision || workbench.querySelector("form:focus-within")) return;
+      try { sessionStorage.setItem(stateKey, JSON.stringify(viewState())); } catch { /* Optional browser storage. */ }
+      const target = new URL(location.href);
+      target.searchParams.set("refresh", "1");
+      location.replace(target);
+    } catch {
+      // The last observed map stays visible during a temporary server outage.
+    } finally {
+      pending = false;
+    }
+  };
+  const poll = setInterval(refresh, 20000);
 }

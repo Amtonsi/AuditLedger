@@ -30,6 +30,7 @@ INCLUDES = {
     "operations": ROOT / "docs/operations.md",
     "legal": ROOT / "docs/legal-use.md",
     "security": EDITION / "04-security.md",
+    "snapshots": EDITION / "04-snapshots.md",
 }
 SECRET = re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|"
                     rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{36,}|"
@@ -54,6 +55,32 @@ def json_file(path, value):
 def data_url(data, media):
     return f"data:{media};base64,{base64.b64encode(data).decode('ascii')}"
 
+
+CAPTURES = {
+    "home": "Стартовая с общими проектами",
+    "workspace": "Обзор проекта и навигация",
+    "tasks": "Задания, расписание и журнал запусков",
+    "topology": "Топология и типы узлов",
+    "observations": "Источники сетевых наблюдений",
+    "analysis": "Ручной анализ и выбор сетевого инструмента",
+    "segmentation": "Наблюдаемые связи и правила сегментации",
+    "inventory": "Инвентаризация, фильтры и открытый отчёт",
+    "monitor": "Контроль новых и изменившихся узлов",
+    "coverage": "Раздел покрытия",
+    "reports": "Таблица отчётов узлов",
+    "snapshot-folder": "Снимки из папки, подписи и результаты оценки",
+    "applicability": "Результаты применимости",
+    "remediation": "Контроль устранения",
+    "consolidation": "Консолидация подписанных результатов",
+    "siem-templates": "Шаблоны SIEM",
+    "catalog": "Поиск по карточкам каталогов",
+    "settings": "Настройки сервера и источники обновлений",
+    "security": "Безопасность сервера и тайм-аут сеанса",
+    "storage": "Сроки хранения данных",
+    "users": "Управление пользователями",
+    "account": "Пароль, второй фактор и сеансы",
+    "loading": "Сборка рабочего пространства после входа",
+}
 
 def selected(path):
     parts = path.parts
@@ -215,12 +242,19 @@ class Renderer:
                 if key == "interface" and (EDITION / "login.png").is_file():
                     image = data_url((EDITION / "login.png").read_bytes(), "image/png")
                     self.figure_count += 1
-                    marks = "".join(f'<span style="top:{y}%">{n}</span>' for n, y in enumerate((48, 61, 70, 75), 1))
+                    marks = "".join(f'<span style="top:{y}%">{n}</span>' for n, y in enumerate((46, 55, 64, 71), 1))
                     output.append(f'<figure class="capture"><div class="capture-view">'
                                   f'<img src="{image}" alt="Фактическая страница входа">{marks}</div>'
                                   f'<figcaption>Рисунок {self.figure_count}. Форма входа установленного AuditLedger. '
                                   '1 — имя пользователя. 2 — пароль. 3 — код MFA при настроенном факторе. '
                                   '4 — подтверждение входа.</figcaption></figure>')
+                elif key in CAPTURES:
+                    image = data_url((EDITION / "screenshots" / f"{key}.jpg").read_bytes(), "image/jpeg")
+                    title = html.escape(CAPTURES[key])
+                    self.figure_count += 1
+                    output.append(f'<figure class="capture"><img src="{image}" alt="{title}">'
+                                  f'<figcaption>Рисунок {self.figure_count}. {title}. '
+                                  'Демонстрационные данные.</figcaption></figure>')
                 elif key == "interface":
                     output.append(self.figure("first-run"))
                 else:

@@ -2,6 +2,9 @@
 
 import re
 from functools import lru_cache
+from itertools import product
+from math import prod
+from xml.etree.ElementTree import Element
 
 import regex
 
@@ -36,6 +39,9 @@ WINDOWS = {
     "lockoutpolicy": {"force_logoff", "lockout_duration", "lockout_observation_window", "lockout_threshold"},
     "passwordpolicy": {"max_passwd_age", "min_passwd_age", "min_passwd_len", "password_hist_len",
                        "password_complexity", "reversible_encryption"},
+    "service": {"service_name", "display_name", "description", "service_type", "start_type", "current_state",
+                "controls_accepted", "start_name", "path", "pid", "service_flag", "dependencies"},
+    "cmdlet": {"module_name", "module_id", "module_version", "verb", "noun", "parameters", "select", "value"},
     "volume": {
         "rootpath", "file_system", "name", "drive_type", "volume_max_component_length", "serial_number",
         "file_case_sensitive_search", "file_case_preserved_names", "file_unicode_on_disk", "file_persistent_acls",
@@ -65,9 +71,9 @@ FIELD_DATATYPE = {
             "force_logoff", "lockout_duration", "lockout_observation_window", "lockout_threshold", "max_passwd_age",
             "min_passwd_age", "min_passwd_len", "password_hist_len", "volume_max_component_length", "serial_number",
         },
-        "boolean": {"dep_enabled", "password_complexity", "reversible_encryption"}
+        "boolean": {"dep_enabled", "password_complexity", "reversible_encryption", "service_flag"}
                    | {field for field in WINDOWS["volume"] if field.startswith("file_") and field != "file_system"},
-        "version": {"version", "product_version"},
+        "version": {"version", "product_version", "module_version"},
     }.items()
     for field in fields
 }
@@ -153,7 +159,7 @@ def negate(result, flag):
     return {TRUE: FALSE, FALSE: TRUE}.get(result, result) if BOOL[flag] else result
 
 
-def compare_record(wanted, actual):
+def compare_record(wanted, actual, *, recorded_string=False, allow_pattern=False, resolve_variable=None):
     if not len(wanted) or wanted.get("operation", "equals") != "equals":
         return SKIP
     expected = {}
@@ -173,12 +179,26 @@ def compare_record(wanted, actual):
         if name not in values:
             results.append("error")
         else:
-            results.append(aggregate([compare(field, value, "string") for value in values[name]],
-                                     field.get("entity_check", "all")))
+            choices = [field]
+            if reference := field.get("var_ref"):
+                literals = resolve_variable(reference) if resolve_variable else ()
+                if not literals or field.get("datatype", "string") != "string" or len(field):
+                    results.append(SKIP)
+                    continue
+                attrs = {key: val for key, val in field.attrib.items() if key not in ("var_ref", "var_check")}
+                choices = [Element(field.tag, attrs) for _ in literals]
+                for choice, literal in zip(choices, literals):
+                    choice.text = literal
+            outcomes = [aggregate([compare(choice, value, "string", recorded_string=recorded_string,
+                                           allow_pattern=allow_pattern) for choice in choices],
+                                  field.get("var_check", "all") if reference else "all")
+                        for value in values[name]]
+            results.append(aggregate(outcomes, field.get("entity_check", "all")))
     return join_outcomes(results, "AND")
 
 
-def compare(wanted, actual, default_type, *, recorded_string=False, registry_integer=False, allow_pattern=False):
+def compare(wanted, actual, default_type, *, recorded_string=False, registry_integer=False, allow_pattern=False,
+            resolve_variable=None):
     if wanted.get("var_ref") or wanted.get(NIL) in ("true", "1"):
         return SKIP
     status = actual.get("status", "exists")
@@ -195,7 +215,8 @@ def compare(wanted, actual, default_type, *, recorded_string=False, registry_int
                                     (recorded_string and actual_type == "string" and dtype in ("version", "int"))):
         return "unknown"
     if dtype == default_type == "record":
-        return compare_record(wanted, actual)
+        return compare_record(wanted, actual, recorded_string=recorded_string, allow_pattern=allow_pattern,
+                              resolve_variable=resolve_variable)
     if len(wanted) or len(actual):
         return SKIP
     op = wanted.get("operation", "equals")
@@ -240,7 +261,30 @@ def compare(wanted, actual, default_type, *, recorded_string=False, registry_int
     return SKIP
 
 
-def compare_state(kind, state, item, definition_ns, facts_ns, fields):
+def defender_platform_version(wanted, item, record):
+    # Some rules call the selected Defender platform version "version".
+    if not any(field.tag == f"{DEF}field" and field.get("name") == "version" and
+               field.get("datatype") == "version" for field in wanted):
+        return record
+    if (item.findtext(f"{WIN_FACTS}verb", "").casefold() != "get" or
+            item.findtext(f"{WIN_FACTS}noun", "").casefold() != "mpcomputerstatus"):
+        return record
+    selected = item.findall(f"{WIN_FACTS}select/{SC}field")
+    if ([(field.get("name"), (field.text or "").casefold(), field.get("status", "exists")) for field in selected] !=
+            [("property", "amproductversion", "exists")] or len(record) != 1):
+        return record
+    observed = record[0]
+    if observed.tag != f"{SC}field" or observed.get("name") != "amproductversion" or len(observed):
+        return record
+    normalized = Element(record.tag, record.attrib)
+    normalized.append(observed)
+    alias = Element(observed.tag, {**observed.attrib, "name": "version"})
+    alias.text = observed.text
+    normalized.append(alias)
+    return normalized
+
+
+def compare_state(kind, state, item, definition_ns, facts_ns, fields, resolve_variable=None):
     dimensions = []
     for wanted in state:
         if not wanted.tag.startswith(definition_ns):
@@ -251,7 +295,11 @@ def compare_state(kind, state, item, definition_ns, facts_ns, fields):
         if field not in fields:
             return SKIP
         actual = item.findall(f"{facts_ns}{field}")
-        datatype = ("record" if kind == "wmi57" and field == "result" else FIELD_DATATYPE.get(field, "string"))
+        cmdlet = kind == "cmdlet"
+        is_record = (kind == "wmi57" and field == "result") or (cmdlet and field in {"parameters", "select", "value"})
+        datatype = "record" if is_record else FIELD_DATATYPE.get(field, "string")
+        if cmdlet and field == "value":
+            actual = [defender_platform_version(wanted, item, record) for record in actual]
         if not actual:
             dimensions.append("unknown")
         else:
@@ -260,9 +308,10 @@ def compare_state(kind, state, item, definition_ns, facts_ns, fields):
             text_capture = kind == "textfilecontent54" and field == "subexpression"
             variable_value = kind == "variable" and field == "value"
             dimensions.append(aggregate([compare(wanted, part, datatype,
-                                                 recorded_string=registry_value or text_capture or variable_value,
+                                                 recorded_string=registry_value or text_capture or variable_value or cmdlet,
                                                  registry_integer=registry_integer,
-                                                 allow_pattern=registry_value or variable_value or kind == "textfilecontent54")
+                                                 allow_pattern=cmdlet or variable_value or kind in ("registry", "textfilecontent54", "wmi57"),
+                                                 resolve_variable=resolve_variable if kind == "wmi57" else None)
                                          for part in actual],
                                         wanted.get("entity_check", "all")))
     return join_outcomes(dimensions, state.get("operator", "AND"))
@@ -289,11 +338,41 @@ class Evaluation:
         self.tests = indexed(definitions, f"{DEF}tests", "tests")
         self.objects = indexed(definitions, f"{DEF}objects", "objects")
         self.states = indexed(definitions, f"{DEF}states", "states")
+        self.variables = indexed(definitions, f"{DEF}variables", "variables")
         self.collected = indexed(facts, f"{SC}collected_objects", "collected_objects", instance=True)
         self.other_instances = {identifier for identifier, instance in self.collected if instance != "1"}
         self.items = indexed(facts, f"{SC}system_data", "system_data")
         self.test_cache = lru_cache(maxsize=max(1, min(len(self.tests), 100_000)))(self.test)
+        self.state_variable = lru_cache(maxsize=512)(self.string_variable)
         self.results = {}
+
+    def string_variable(self, identifier, path=(), budget=None):
+        if budget is None:
+            budget = [256]
+        if identifier in path or len(path) >= 16 or budget[0] <= 0:
+            return ()
+        budget[0] -= 1
+        variable = self.variables.get(identifier)
+        if variable is None or variable.get("datatype") != "string":
+            return ()
+        nodes = [node for node in variable if node.tag != f"{DEF}notes"]
+        if variable.tag == f"{DEF}constant_variable" and all(node.tag == f"{DEF}value" and not len(node) for node in nodes):
+            values = tuple(node.text or "" for node in nodes)
+            return values if len(values) <= 128 and all(len(value) <= 2048 for value in values) else ()
+        if variable.tag != f"{DEF}local_variable" or len(nodes) != 1 or nodes[0].tag != f"{DEF}concat" or len(nodes[0]) > 16:
+            return ()
+        parts = []
+        for node in nodes[0]:
+            if (node.tag == f"{DEF}literal_component" and set(node.attrib) <= {"datatype"} and not len(node)
+                    and node.get("datatype", "string") == "string"):
+                parts.append((node.text or "",))
+            elif node.tag == f"{DEF}variable_component" and set(node.attrib) == {"var_ref"} and not len(node):
+                parts.append(self.string_variable(node.get("var_ref"), (*path, identifier), budget))
+            else:
+                return ()
+        if not parts or prod(map(len, parts)) > 128 or sum(max(map(len, part), default=0) for part in parts) > 2048:
+            return ()
+        return tuple("".join(values) for values in product(*parts))
 
     def test(self, identifier):
         test = self.tests.get(identifier)
@@ -334,7 +413,8 @@ class Evaluation:
         if variables or bindings or has_set:
             # The matching object revision already contains the collector's resolved selection.
             # Reuse it only when instance 1 is the sole instance and direct bindings are recorded.
-            can_reuse_selection = ((definition_ns == WIN_DEF and kind in ("file", "registry"))
+            can_reuse_selection = ((definition_ns == WIN_DEF and (kind in ("file", "registry") or
+                                     kind == "service" and not variables and not bindings))
                                    or (definition_ns == IND_DEF and kind in ("textfilecontent54", "variable")))
             if (not can_reuse_selection or object_ref in self.other_instances
                     or not variables.issubset({value.get("variable_id") for value in bindings})):
@@ -346,16 +426,18 @@ class Evaluation:
             return "error", "collection"
         if flag == "not applicable":
             return "not applicable", "collection"
+        item_kind = {"process58": "process", "textfilecontent54": "textfilecontent"}.get(kind, kind)
+        item_namespaces = {f"{ns}{item_kind}_item": ns for ns in facts_namespaces}
+        identifiers = [row.get("item_ref") for row in record.findall(f"{SC}reference")]
+        rows = [self.items.get(identifier) for identifier in identifiers]
         if flag == "does not exist":
-            if record.find(f"{SC}reference") is not None:
+            # A collector can retain explicit negative items for each candidate.
+            if any(row is None or row.tag not in item_namespaces or row.get("status") != "does not exist"
+                   for row in rows):
                 return "unknown", "collection"
             return (TRUE if expected == "none_exist" else FALSE), "collection"
         if flag != "complete":
             return "unknown", "collection"
-        identifiers = [row.get("item_ref") for row in record.findall(f"{SC}reference")]
-        rows = [self.items.get(identifier) for identifier in identifiers]
-        item_kind = {"process58": "process", "textfilecontent54": "textfilecontent"}.get(kind, kind)
-        item_namespaces = {f"{ns}{item_kind}_item": ns for ns in facts_namespaces}
         if not rows or any(row is None or row.tag not in item_namespaces for row in rows):
             return "unknown", "item_missing"
         existence = [row.get("status", "exists") for row in rows]
@@ -381,7 +463,8 @@ class Evaluation:
         if any(state is None or state.tag != f"{definition_ns}{kind}_state" for state in states):
             return "unknown", "state_missing"
         matches = [join_outcomes(
-            [compare_state(kind, state, row, definition_ns, item_namespaces[row.tag], fields) for state in states],
+            [compare_state(kind, state, row, definition_ns, item_namespaces[row.tag], fields, self.state_variable)
+             for state in states],
                                  test.get("state_operator", "AND")) for row in present]
         result = aggregate(matches, check)
         return result, "unsupported" if result == SKIP else "comparison"

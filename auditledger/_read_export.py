@@ -40,7 +40,8 @@ def list_exports(path, limit):
             for index, entry in enumerate(directory):
                 if index >= limit:
                     return 4
-                if entry.name.endswith((".oval-results.xml", ".oval-syschar.xml", ".inventory.json")):
+                if entry.name.endswith((".oval-results.xml", ".oval-syschar.xml", ".inventory.json",
+                                        ".windows-snapshot.json")):
                     names.append(entry.name)
         sys.stdout.buffer.write(json.dumps(sorted(names), ensure_ascii=True).encode("ascii"))
         return 0

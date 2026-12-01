@@ -11,6 +11,53 @@
 </nav>
 {% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 {% if can_write %}
+<section class="panel operations-group" aria-labelledby="tool-workflow-heading">
+  {% if tool == 'nmap' %}
+  <h2 id="tool-workflow-heading">Консоль Nmap</h2>
+  <p id="nmap-command-help">Выберите команду из примеров для диагностики локального сервера. Для других узлов загрузите готовый XML ниже.</p>
+  <form method="post" action="{{ root }}/nmap" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label for="nmap-command">Команда Nmap</label>
+    <input id="nmap-command" name="command" list="nmap-command-examples" value="{{ nmap_command }}" maxlength="120"
+      placeholder="nmap --version" autocomplete="off" spellcheck="false" aria-describedby="nmap-command-help" required>
+    <datalist id="nmap-command-examples">
+      {% for command, description in nmap_examples %}<option value="{{ command }}">{{ description }}</option>{% endfor %}
+    </datalist>
+    <button>Выполнить</button>
+  </form>
+  <details class="operations-history">
+    <summary>Примеры и описание команд</summary>
+    <dl class="operations-data">
+      {% for command, description in nmap_examples %}<div><dt><code>{{ command }}</code></dt><dd>{{ description }}</dd></div>{% endfor %}
+    </dl>
+  </details>
+  <div class="operations-history">
+    <label for="nmap-output">Вывод Nmap</label>
+    <textarea id="nmap-output" class="nmap-output" rows="10" readonly spellcheck="false" placeholder="Здесь появится вывод выполненной команды.">{{ nmap_output or '' }}</textarea>
+  </div>
+  {% else %}
+  <h2 id="tool-workflow-heading">Захват с Wireshark</h2>
+  {% if capture %}
+  <p role="status">{{ "Захват завершился. Сохраните сводку." if capture.finished else "Захват идёт." }} Собрано пакетов: <strong>{{ capture.packets }}</strong>.</p>
+  <div class="operations-actions">
+    {% if can_stop_capture %}
+    <form method="post" action="{{ root }}/capture/{{ capture.id }}/stop">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <button>{{ "Сохранить сводку" if capture.finished else "Остановить и сохранить" }}</button>
+    </form>
+    {% endif %}
+    <a href="{{ root }}?tool=wireshark">Обновить счётчик</a>
+  </div>
+  {% elif capture_config %}
+  <p>{{ "Локальный трафик сервера" if capture_config[2] else "Настроенный интерфейс сервера" }}. Захват идёт до ручной остановки. В проекте сохранится сводка.</p>
+  <form method="post" action="{{ root }}/capture">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <button>Начать захват</button>
+  </form>
+  {% else %}<p class="operations-note">Для сбора на сервере установите Wireshark с утилитами захвата. В Windows нужен драйвер Npcap.</p>{% endif %}
+  <p class="operations-note">Для захвата на своей рабочей станции откройте Wireshark, выберите интерфейс и сохраните результат. Ниже можно загрузить CSV из capinfos или списка Conversations.</p>
+  {% endif %}
+</section>
 <section class="panel operations-group" aria-labelledby="analysis-import">
   <h2 id="analysis-import">Загрузить результат</h2>
   <p id="analysis-format">{% if tool == 'nmap' %}Выберите XML-отчёт Nmap. Из него извлекаются адреса, имена узлов и открытые порты.{% else %}Выберите CSV сводки capinfos или таблицы Conversations IPv4/IPv6 с отключённым разрешением имён.{% endif %} До {{ report_limit }} КиБ.</p>
@@ -38,6 +85,7 @@
     <div><dt>Пакеты в захвате</dt><dd>{{ summary.packets }}</dd></div>
     <div><dt>Размер захвата, байт</dt><dd>{{ summary.capture_bytes }}</dd></div>
   </dl>
+  {% if summary.capture_status == "partial" %}<p class="operations-note">Захват прервался. Сводка содержит полученные полные пакеты.</p>{% endif %}
   {% else %}
   <dl class="operations-metrics">
     {% if tool == 'nmap' %}

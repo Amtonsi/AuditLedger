@@ -65,6 +65,14 @@
   <p>AuditLedger</p>
   <h1>Аудит {{ snapshot.asset }}</h1>
   <p class="muted">{{ snapshot.hostname }} · {{ report.os }} · {{ report.facts_captured_at or snapshot.captured_at or "—" }}</p>
+  {% if report.input_signature %}
+  <p class="muted">Подписанный снимок · {{ report.input_signature.name }} · {{ report.input_signature.signed_at }}</p>
+  <p class="muted">SHA-256 входного файла <code>{{ report.input_signature.sha256 }}</code></p>
+  {% endif %}
+  {% if report.node_identity %}
+  <p class="muted">{% if report.node_identity.dns_name %}DNS {{ report.node_identity.dns_name }} {% endif %}
+    {% if report.node_identity.netbios_name %}NetBIOS {{ report.node_identity.netbios_name }}{% endif %}</p>
+  {% endif %}
   {% if report.reassessment %}
   <p class="muted">Пересчёт сохранён {{ snapshot.captured_at }}. Исходный снимок {{ report.reassessment.origin_snapshot_id }}.</p>
   {% endif %}
@@ -195,6 +203,9 @@
   <details id="topology">
     <summary>Топология сети и порты</summary>
     <div class="interior">
+      {% if snapshot.transport == "offline" %}
+      <p>Снимок загружен из папки. Сетевые связи и доступность портов с сервера в этом запуске не проверялись.</p>
+      {% else %}
       <svg class="topology" viewBox="0 0 600 106" role="img" aria-label="Подтверждённое соединение сервера с узлом {{ snapshot.asset }}">
         <rect x="1" y="12" width="217" height="74" rx="8" fill="var(--report-wash)" stroke="var(--report-graphite)"/>
         <rect x="382" y="12" width="217" height="74" rx="8" fill="var(--report-wash)" stroke="var(--report-graphite)"/>
@@ -203,6 +214,7 @@
         <text x="298" y="39" text-anchor="middle" fill="var(--report-muted)" font-size="13">{{ snapshot.transport | upper }}</text>
         <text x="399" y="54" fill="var(--report-ink)" font-size="15">{{ snapshot.asset }}</text>
       </svg>
+      {% endif %}
       {% if audit.topology %}<p>{{ audit.topology.scope }} · {{ audit.topology.method }} · обнаружено узлов {{ audit.topology.discovered }}</p>{% endif %}
       <div class="scroll"><table><thead><tr><th>Сокет</th><th>Процесс</th><th>Доступ с сервера</th><th>Обоснование</th></tr></thead><tbody>
       {% for row in ports %}<tr><td>{{ row.protocol }} {{ row.port }}<br>{{ row.ip }}</td><td>{{ row.process or "—" }}</td><td>{{ port_state[row.reachability] }}</td><td><span class="level {{ row.severity }}">{{ severity[row.severity] }}</span><br>{{ row.explanation }}</td></tr>{% endfor %}

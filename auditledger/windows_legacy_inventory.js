@@ -5,6 +5,7 @@ var inventory = {
     format: "auditledger-windows-legacy/1",
     platform: "windows",
     host: network.ComputerName,
+    netbios_name: network.ComputerName,
     manager: "registry+wmi",
     software: [],
     updates: [],
@@ -12,6 +13,15 @@ var inventory = {
     local_accounts: [],
     coverage: {}
 };
+
+// The TCP/IP DNS suffix is distinct from the domain or workgroup name in WMI.
+try {
+    var tcpip = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\";
+    var dnsHost = String(shell.RegRead(tcpip + "Hostname"));
+    var dnsSuffix = "";
+    try { dnsSuffix = String(shell.RegRead(tcpip + "Domain")); } catch (error) { /* Workgroup without a DNS suffix. */ }
+    if (dnsHost) { inventory.dns_name = dnsSuffix ? dnsHost + "." + dnsSuffix : dnsHost; }
+} catch (error) { /* NetBIOS and the other inventory sections remain available. */ }
 
 function json(value) {
     if (value === null) { return "null"; }

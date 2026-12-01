@@ -4,6 +4,7 @@ import hmac
 import io
 import os
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from threading import BoundedSemaphore
 from typing import Annotated, Literal
@@ -23,9 +24,9 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import applicability, applicability_demo, auth, export_signature, http_settings, network, network_monitor, node_sources
-from . import catalog_browser, consolidation, coverage, exchange_ui, managed_inventory, mfa, remediation
-from . import oval, oval_compare, oval_evaluator, oval_export, oval_windows_facts
-from . import protected_files, queue, segmentation, snapshot_storage, topology
+from . import catalog_browser, consolidation, coverage, device_roles, exchange_ui, managed_inventory, mfa, remediation
+from . import nmap_diagnostics, oval, oval_compare, oval_evaluator, oval_export, oval_windows_facts, packet_capture
+from . import folder_snapshots, node_identity, protected_files, queue, segmentation, snapshot_storage, topology
 from .db import ROOT, connect
 from .device_roles import LABELS as DEVICE_LABELS
 from . import server_ui
@@ -36,12 +37,23 @@ from .sources.base import CatalogError
 MAX_BODY = 256 * 1024
 User = Annotated[dict, Depends(auth.current_user)]
 CSRF = Annotated[str | None, Header(alias="X-CSRF-Token")]
-app = FastAPI(title="AuditLedger", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    try:
+        yield
+    finally:
+        await run_in_threadpool(packet_capture.shutdown)
+
+
+app = FastAPI(title="AuditLedger", version="0.1.1", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=http_settings.allowed_hosts(), www_redirect=False)
 app.mount("/static", StaticFiles(directory=ROOT / "auditledger/static"), name="static")
 app.include_router(server_ui.router)
 app.include_router(exchange_ui.router)
 templates = Jinja2Templates(directory=ROOT / "auditledger/templates")
+templates.env.globals["report_encryption_available"] = protected_files.report_encryption_available
 templates.env.globals["labels"] = {
     "queued": "В очереди", "running": "Выполняется", "cancel_requested": "Отменяется",
     "cancelled": "Отменено", "completed": "Завершено", "partial": "Неполное", "failed": "Сбой",
@@ -56,7 +68,11 @@ PACK = queue.load_pack()
 NETWORK_SOURCES = {"nmap": "Nmap", "wireshark": "Wireshark · сводка захвата",
                    "wireshark-ipv4": "Wireshark · IPv4", "wireshark-ipv6": "Wireshark · IPv6",
                    "zeek-conn": "Zeek conn.log", "osquery": "osquery · инвентарь",
-                   "managed-inventory": "Сетевая инвентаризация"}
+                   "managed-inventory": "Сетевая инвентаризация", "inventory-registry": "Реестры узлов",
+                   "audit-discovery": "Обнаружение в задании «Аудит»", "audit-connection": "Подключение сервера AuditLedger",
+                   "folder-snapshot": "Подписанный снимок Windows",
+                   "node-reports": "Отчёты узлов",
+                   "network-summary": "Настроенные источники из сводки сети"}
 NetworkSource = Literal['nmap', 'wireshark', 'wireshark-ipv4', 'wireshark-ipv6', 'zeek-conn', 'osquery']
 AnalysisTool = Literal['nmap', 'wireshark']
 AnalysisSource = Literal['nmap', 'wireshark', 'wireshark-ipv4', 'wireshark-ipv6']
@@ -86,6 +102,8 @@ class RequestGuard:
                 scripts = b""
                 if state.get("portal_scripts"):
                     scripts = b"; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
+                elif state.get("session_script"):
+                    scripts = b"; script-src 'self'; connect-src 'self'"
                 elif state.get("page_scripts"):
                     scripts = b"; script-src 'self'"
                 if not any(name == b"referrer-policy" for name, _ in headers):
@@ -188,6 +206,9 @@ worker_application = RequestGuard(app, worker_only=True)
 
 
 def context(request, page, **fields):
+    user = fields.get("user")
+    if user and "session_seconds_left" in user:
+        request.state.session_script = True
     project_id = request.path_params.get("project_id")
     if project_id and fields.get("user") and "project" not in fields:
         with connect() as db:
@@ -300,9 +321,13 @@ def readiness():
 
 
 @app.get("/")
-def home(request: Request):
+def home(request: Request, session: Literal["expired"] | None = None):
     user = home_user(request)
     if user is None:
+        if session == "expired":
+            response = login_form(request, message="Сеанс завершён. Войдите снова.")
+            clear_session_cookie(request, response)
+            return response
         return login_form(request)
     if user["must_change_password"]:
         return RedirectResponse("/account", 303)
@@ -311,22 +336,37 @@ def home(request: Request):
     return workspace_home(request, user)
 
 
-def workspace_home(request, user, *, assembly=False):
+def workspace_home(request, user, *, assembly=False, project_error=None):
     with connect() as db:
-        projects = db.execute("""
-            SELECT p.id, p.name, p.training, m.role FROM projects p JOIN memberships m ON m.project_id = p.id
-            WHERE m.user_id = %s ORDER BY p.name, p.id LIMIT 100
-        """, (user["id"],)).fetchall()
+        projects = visible_projects(db, user)
         runs = db.execute("""
             SELECT r.id, r.project_id, r.status, r.created_at, a.label, p.name AS project_name
             FROM runs r
-            JOIN memberships m ON m.project_id = r.project_id AND m.user_id = %s
+            LEFT JOIN memberships m ON m.project_id = r.project_id AND m.user_id = %s
             JOIN projects p ON p.id = r.project_id
             JOIN assets a ON a.id = r.asset_id
-            ORDER BY r.created_at DESC, r.id LIMIT 6
-        """, (user["id"],)).fetchall()
+            WHERE m.user_id IS NOT NULL OR %s ORDER BY r.created_at DESC, r.id LIMIT 6
+        """, (user["id"], auth.shared_projects())).fetchall()
     request.state.portal_scripts = True
-    return context(request, "home.html", user=user, projects=projects, runs=runs, assembly=assembly)
+    return context(request, "home.html", user=user, projects=projects, runs=runs, assembly=assembly,
+                   project_error=project_error)
+
+
+@app.post("/projects", include_in_schema=False)
+def create_workspace_project(request: Request, user: User, csrf: Annotated[str, Form()],
+                             name: Annotated[str, Form(max_length=120)],
+                             kind: Annotated[Literal["work", "training"], Form()] = "work"):
+    server_ui.require_server_admin(user)
+    auth.csrf_check(user, csrf)
+    name = name.strip()
+    if not name or any(ord(char) < 32 or ord(char) == 127 for char in name):
+        response = workspace_home(request, user, project_error="Введите название проекта.")
+        response.status_code = 422
+        return response
+    with connect() as db:
+        auth.lock_user_administration(db, user["id"])
+        project_id = auth.create_project(db, name, user["id"], training=kind == "training")
+    return RedirectResponse(f"/projects/{project_id}", 303)
 
 
 @app.get("/login", include_in_schema=False)
@@ -345,7 +385,8 @@ def login(request: Request, username: Annotated[str, Form()], password: Annotate
     wants_json = request.headers.get("accept") == "application/json"
     try:
         token, location = auth.login(username, password, request.client.host if request.client else "local",
-                                     allow_setup=auth.local_setup(request), otp=otp)
+                                     allow_setup=auth.local_setup(request), secure_transport=request.url.scheme == "https",
+                                     otp=otp)
     except HTTPException as exc:
         if wants_json:
             return JSONResponse({"detail": exc.detail}, status_code=exc.status_code, headers=exc.headers)
@@ -381,11 +422,27 @@ def logout(request: Request, user: User, csrf: Annotated[str, Form()]):
     return signed_out(request)
 
 
+@app.get("/session/activity", include_in_schema=False)
+def session_status(request: Request):
+    user = auth.session_user(request, touch=False, csrf=request.headers.get("x-csrf-token", ""))
+    return {"seconds_left": user["session_seconds_left"]}
+
+
+@app.post("/session/activity", include_in_schema=False)
+def session_activity(request: Request, csrf: Annotated[str, Form()]):
+    user = auth.session_user(request, csrf=csrf)
+    return {"seconds_left": user["session_seconds_left"]}
+
+
 def signed_out(request):
     response = RedirectResponse("/", 303)
+    clear_session_cookie(request, response)
+    return response
+
+
+def clear_session_cookie(request, response):
     cookie = auth.session_cookie(request)
     response.delete_cookie(cookie, httponly=True, samesite="strict", secure=cookie == auth.SECURE_COOKIE)
-    return response
 
 
 def account_page(request, user, message=None, status_code=200):
@@ -394,7 +451,7 @@ def account_page(request, user, message=None, status_code=200):
         sessions = db.execute("""
             SELECT count(*) AS total FROM sessions WHERE user_id = %s AND expires_at > now()
               AND last_seen_at > now() - make_interval(mins => %s)
-        """, (user["id"], auth.IDLE_MINUTES)).fetchone()["total"]
+        """, (user["id"], auth.idle_minutes(db))).fetchone()["total"]
         events = db.execute("""
             SELECT event, created_at FROM audit_events
             WHERE user_id = %s AND project_id IS NULL AND event = ANY(%s)
@@ -495,31 +552,35 @@ def network_view(request: Request, project_id: UUID, user: User):
     return network_page(request, project_id, user)
 
 
-def project_observations(db, project_id):
-    reports = db.execute("""
-        SELECT DISTINCT ON (source) id, source, summary, created_at
+def project_observations(db, project_id, *, history=False):
+    selection = "SELECT" if history else "SELECT DISTINCT ON (source)"
+    ordering = "created_at, id" if history else "source, created_at DESC, id DESC"
+    reports = db.execute(f"""
+        {selection} id, source, summary, created_at
         FROM network_observations
         WHERE project_id = %s AND source IN ('nmap', 'wireshark-ipv4', 'wireshark-ipv6', 'zeek-conn')
-        ORDER BY source, created_at DESC, id DESC
+        ORDER BY {ordering}
     """, (project_id,)).fetchall()
     inventory = db.execute("""
-        SELECT DISTINCT ON (host->>'address') id, host, created_at
+        SELECT DISTINCT ON (host->>'address') id, host, created_at,
+               min(created_at) OVER (PARTITION BY host->>'address') AS first_seen
         FROM network_observations CROSS JOIN LATERAL jsonb_array_elements(summary->'hosts') AS h(host)
         WHERE project_id = %s AND source = 'osquery'
         ORDER BY host->>'address', created_at DESC, id DESC
     """, (project_id,)).fetchall()
     if inventory:
         reports.append({"source": "osquery", "id": None, "created_at": max(row["created_at"] for row in inventory),
-                        "summary": {"hosts": [{**row["host"], "monitor_evidence": {
+                        "summary": {"hosts": [{**row["host"], "first_seen": row["first_seen"], "monitor_evidence": {
                             "id": str(row["id"]), "at": row["created_at"].isoformat(),
                         }} for row in inventory]}})
-    managed = managed_inventory.latest_hosts(db, project_id)
+    managed = managed_inventory.latest_hosts(db, project_id, include_offline=False)
     if managed:
         reports.append({
             "source": "managed-inventory", "id": None,
             "created_at": max(row["captured_at"] for row in managed),
             "summary": {"hosts": [{
-                "address": row["address"], "roles": [row["role"]] if row["role"] in ("server", "workstation") else [],
+                "address": row["address"], "first_seen": row["first_seen"],
+                "roles": [row["role"]] if row["role"] in ("server", "workstation") else [],
                 "identities": [("name", row["hostname"])],
                 "monitor_evidence": {"id": str(row["id"]), "at": row["captured_at"].isoformat()},
             } for row in managed]},
@@ -527,43 +588,131 @@ def project_observations(db, project_id):
     return reports
 
 
-def project_topology(db, project_id):
-    reports = project_observations(db, project_id)
+def topology_inventory(db, project_id, latest):
+    feeds = db.execute("""
+        SELECT hosts, imported_at FROM network_inventory_feeds WHERE project_id = %s
+    """, (project_id,)).fetchall()
+    registered = []
+    for feed in feeds:
+        for address, entries in feed["hosts"].items():
+            names = {entry["hostname"] for entry in entries if entry.get("hostname")}
+            roles = set().union(*(device_roles.windows_roles(entry.get("os", ""))
+                                  or device_roles.osquery_roles("", entry.get("os", "")) for entry in entries))
+            registered.append({"address": address, "first_seen": feed["imported_at"],
+                               "identities": [("name", name) for name in sorted(names)],
+                               "roles": sorted(roles)})
+    runs = db.execute("""
+        SELECT coalesce(finished_at, started_at, created_at) AS captured_at,
+               coalesce(started_at, created_at) AS began_at,
+               result #> '{managed_inventory,hosts}' AS hosts, result #> '{managed_inventory,services}' AS services,
+               result #> '{managed_inventory,outcomes}' AS outcomes
+        FROM server_operations WHERE project_id = %s AND kind = 'task' AND payload->>'mode' = 'managed_inventory'
+          AND status = 'completed'
+          AND (result->'managed_inventory' ?| ARRAY['hosts', 'services'])
+        ORDER BY created_at, id
+    """, (project_id,)).fetchall()
+    discovered, connections, latest_audit = {}, {}, None
+    for run in runs:
+        observed = [(host["asset"], [("name", host["hostname"])]) for host in run["hosts"] or []]
+        observed.extend((service["asset"], []) for service in run["services"] or [] if service["status"] == "complete")
+        for address, identities in observed:
+            if coverage.is_address(address):
+                latest_audit = max(latest_audit or run["began_at"], run["began_at"])
+                host = discovered.setdefault(address, {"address": address, "first_seen": run["captured_at"], "roles": []})
+                host["first_seen"] = min(host["first_seen"], run["captured_at"])
+                if identities:
+                    host["identities"] = identities
+        for outcome in run["outcomes"] or []:
+            collector, target = outcome.get("collector"), outcome.get("asset")
+            if (outcome.get("report") and collector and target and collector != target
+                    and coverage.is_address(collector) and coverage.is_address(target)):
+                transport = outcome["transport"]
+                connections.setdefault((collector, target, transport),
+                    {"collector": collector, "target": target, "transport": transport, "first_seen": run["captured_at"]})
+    summaries = db.execute("""
+        SELECT DISTINCT ON (task_id) coalesce(finished_at, created_at) AS captured_at, result->'node_states' AS states
+        FROM server_operations WHERE project_id = %s AND kind = 'task' AND payload->>'mode' = 'inventory'
+          AND status = 'completed' AND jsonb_typeof(result->'node_states') = 'object'
+        ORDER BY task_id, created_at DESC, id DESC
+    """, (project_id,)).fetchall()
+    configured = [{"address": address, "roles": []} for run in summaries for address, state in run["states"].items()
+                  if state in ("configured", "ready") and coverage.is_address(address)]
+    checked = [report for address, report in latest.items() if coverage.is_address(address)]
+    sources = [
+        ("inventory-registry", registered, [feed["imported_at"] for feed in feeds]),
+        ("audit-discovery", list(discovered.values()), [run["captured_at"] for run in runs]),
+        ("network-summary", configured, [run["captured_at"] for run in summaries]),
+        ("node-reports", [{"address": report["asset"], "roles": []} for report in checked],
+         [report["created_at"] for report in checked]),
+    ]
+    reports = [{"source": source, "created_at": max(dates), "summary": {"hosts": hosts},
+                "new_since": latest_audit if source == "audit-discovery" else max(dates)}
+               for source, hosts, dates in sources if hosts]
+    if connections:
+        reports.append({"source": "audit-connection", "created_at": max(run["captured_at"] for run in runs),
+                        "summary": {"edges": list(connections.values())}})
+    return reports
+
+
+def project_topology(db, project_id, latest=None):
+    reports = project_observations(db, project_id, history=True)
+    reports.extend(topology_inventory(db, project_id, coverage.latest_reports(db, project_id) if latest is None else latest))
     overrides = {row["address"]: row["role"] for row in db.execute("""
         SELECT host(address) AS address, role FROM network_device_roles WHERE project_id = %s
     """, (project_id,)).fetchall()}
-    return topology.build(reports, overrides), reports
+    new_since = max((report.get("new_since", report["created_at"]) for report in reports
+                     if report["source"] not in ("managed-inventory", "audit-connection")), default=None)
+    graph = topology.build(reports, overrides, new_since=new_since)
+    node_identity.enrich(db, project_id, graph["nodes"])
+    return graph, reports
+
+
+def topology_revision(db, project_id):
+    changes = db.execute("""
+        SELECT
+            (SELECT max(finished_at) FROM server_operations WHERE project_id = %s AND status = 'completed') AS audit,
+            (SELECT max(created_at) FROM network_observations WHERE project_id = %s) AS observation,
+            (SELECT max(imported_at) FROM network_inventory_feeds WHERE project_id = %s) AS registry,
+            (SELECT max(created_at) FROM oval_reports WHERE project_id = %s) AS oval,
+            (SELECT max(created_at) FROM applicability_reports WHERE project_id = %s) AS applicability
+    """, (project_id,) * 5).fetchone()
+    return sha256(canonical([value.isoformat() if value is not None else None for value in changes.values()]))
+
+
+@app.get("/projects/{project_id}/network/topology/revision", include_in_schema=False)
+def topology_status(request: Request, project_id: UUID):
+    user = auth.session_user(request, touch=False)
+    with connect() as db:
+        auth.access(db, user, project_id)
+        return {"revision": topology_revision(db, project_id)}
 
 
 @app.get("/projects/{project_id}/network/topology")
-def topology_view(request: Request, project_id: UUID, user: User):
+def topology_view(request: Request, project_id: UUID, refresh: bool = False):
+    user = auth.session_user(request, touch=not refresh)
     with connect() as db:
         access = auth.access(db, user, project_id)
-        project = db.execute("SELECT id, name, training FROM projects WHERE id = %s", (project_id,)).fetchone()
-        graph, reports = project_topology(db, project_id)
-        feeds = db.execute("SELECT hosts FROM network_inventory_feeds WHERE project_id = %s", (project_id,)).fetchall()
+        project = db.execute("SELECT id, name, training, subnet_presets FROM projects WHERE id = %s",
+                             (project_id,)).fetchone()
+        revision = topology_revision(db, project_id)
+        latest = coverage.latest_reports(db, project_id)
+        graph, reports = project_topology(db, project_id, latest)
         policy = db.execute("""
             SELECT policy FROM segmentation_reports WHERE project_id = %s
             ORDER BY created_at DESC, id DESC LIMIT 1
         """, (project_id,)).fetchone()
-        latest = coverage.latest_reports(db, project_id)
     by_address = {node["address"]: node for node in graph["nodes"]}
     connections = {address: [] for address in by_address}
-    aliases = {address: set(node["names"]) for address, node in by_address.items()}
-    for feed in feeds:
-        for address, entries in feed["hosts"].items():
-            if address in aliases:
-                aliases[address].update(entry["hostname"] for entry in entries if entry.get("hostname"))
-    for address, node in by_address.items():
-        node["names"] = sorted(aliases[address], key=lambda name: (name.casefold(), name))
     for edge in graph["edges"]:
         connections[edge["a"]].append(by_address[edge["b"]])
         connections[edge["b"]].append(by_address[edge["a"]])
-    declared = [rule[key] for rule in policy["policy"].get("rules", []) for key in ("src", "dst")] if policy else []
+    declared = list(project["subnet_presets"])
+    if policy:
+        declared.extend(rule[key] for rule in policy["policy"].get("rules", []) for key in ("src", "dst"))
     request.state.page_scripts = True
     return context(request, "topology.html", project_id=project_id, project=project, user=user,
                    can_write=not project["training"] and access in auth.WRITERS, graph=graph,
-                   map_layout=topology.layout_zones(graph, declared), reports=reports, latest=latest,
+                   map_layout=topology.layout_zones(graph, declared), reports=reports, latest=latest, revision=revision,
                    connections=connections, source_labels=NETWORK_SOURCES, device_labels=DEVICE_LABELS)
 
 
@@ -742,26 +891,7 @@ def network_coverage_inventory(request: Request, project_id: UUID, user: User, c
             if not label or any(ord(char) < 32 for char in label):
                 raise CatalogError("Укажите название источника.")
             data = inventory.file.read(coverage.INVENTORY_LIMIT + 1)
-            hosts, skipped = coverage.parse_inventory(data)
-            previous = db.execute("""
-                SELECT id FROM network_inventory_feeds WHERE project_id = %s AND kind = %s AND label = %s
-            """, (project_id, kind, label)).fetchone()
-            if not previous and db.execute("SELECT count(*) AS size FROM network_inventory_feeds WHERE project_id = %s",
-                                           (project_id,)).fetchone()["size"] >= coverage.FEED_LIMIT:
-                raise CatalogError(f"В проекте можно настроить до {coverage.FEED_LIMIT} инвентарных источников.")
-            revision = db.execute("""
-                INSERT INTO network_inventory_feeds(project_id, kind, label, sha256, hosts, skipped)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                ON CONFLICT (project_id, kind, label) DO UPDATE SET sha256 = EXCLUDED.sha256, hosts = EXCLUDED.hosts,
-                    skipped = EXCLUDED.skipped, imported_at = now()
-                WHERE network_inventory_feeds.sha256 <> EXCLUDED.sha256
-                RETURNING id
-            """, (project_id, kind, label, sha256(data), Jsonb(hosts), skipped)).fetchone()
-            if revision:
-                db.execute("""
-                    INSERT INTO audit_events(project_id, user_id, event, object_id)
-                    VALUES (%s, %s, 'network_inventory_imported', %s)
-                """, (project_id, user["id"], revision["id"]))
+            coverage.save_inventory(db, project_id, user["id"], kind, label, data)
     except CatalogError as exc:
         return coverage_page(request, project_id, user, message=str(exc), http_status=422,
                              open_panel="inventory")
@@ -815,14 +945,22 @@ def assign_device_role(project_id: UUID, user: User, csrf: Annotated[str, Form()
     return RedirectResponse(f"/projects/{project_id}/network/topology", 303)
 
 
-def save_network_observation(db, project_id, user, source, report):
-    auth.access(db, user, project_id, auth.WRITERS)
+def require_network_write(db, project_id, user):
+    role = auth.access(db, user, project_id, auth.WRITERS)
     training = db.execute("SELECT training FROM projects WHERE id = %s", (project_id,)).fetchone()["training"]
     if training:
         raise HTTPException(422, "Для импорта выберите рабочий проект.")
+    return role
+
+
+def save_network_observation(db, project_id, user, source, report):
+    require_network_write(db, project_id, user)
     data = report.file.read(network.MAX_REPORT + 1)
     summary = network.parse_report(source, data)
-    digest = sha256(data)
+    return store_network_observation(db, project_id, user, source, summary, sha256(data))
+
+
+def store_network_observation(db, project_id, user, source, summary, digest):
     row = db.execute("""
         INSERT INTO network_observations(project_id, submitter, source, sha256, summary)
         VALUES (%s, %s, %s, %s, %s)
@@ -855,7 +993,7 @@ def upload_network_report(request: Request, project_id: UUID, user: User, csrf: 
 
 
 def network_analysis_page(request, project_id, user, tool, report_id=None, q="", port=None,
-                          min_packets=None, message=None, source=None):
+                          min_packets=None, message=None, source=None, nmap_command="", nmap_output=None):
     sources = ANALYSIS_SOURCES[tool]
     with connect() as db:
         role = auth.access(db, user, project_id)
@@ -888,11 +1026,17 @@ def network_analysis_page(request, project_id, user, tool, report_id=None, q="",
         edges = sorted((edge for edge in summary.get("edges", [])
                         if edge["packets"] >= (min_packets or 0) and (needle in edge["a"] or needle in edge["b"])),
                        key=lambda edge: (-edge["packets"], edge["a"], edge["b"]))
+    can_write = not training and role in auth.WRITERS
+    show_capture = can_write and tool == "wireshark"
+    capture_config = packet_capture.configuration() if show_capture else None
+    capture = packet_capture.status(project_id) if show_capture else None
     return context(request, "network_analysis.html", project_id=project_id, user=user,
-                   can_write=not training and role in auth.WRITERS, tool=tool, sources=sources,
+                   can_write=can_write, tool=tool, sources=sources,
                    source_labels=NETWORK_SOURCES, history=history, selected=selected, summary=summary,
                    q=q, port=port, min_packets=min_packets, hosts=hosts, edges=edges, message=message,
-                   source=source, report_limit=network.MAX_REPORT // 1024)
+                   source=source, report_limit=network.MAX_REPORT // 1024, capture_config=capture_config,
+                   capture=capture, can_stop_capture=capture and (role == "administrator" or capture["owner"] == user["id"]),
+                   nmap_examples=nmap_diagnostics.EXAMPLES, nmap_command=nmap_command, nmap_output=nmap_output)
 
 
 @app.get("/projects/{project_id}/network/analysis", include_in_schema=False)
@@ -916,6 +1060,53 @@ def upload_analysis_report(request: Request, project_id: UUID, user: User, csrf:
         response.status_code = 422
         return response
     return RedirectResponse(f"/projects/{project_id}/network/analysis?tool={tool}&report_id={report_id}", 303)
+
+
+@app.post("/projects/{project_id}/network/analysis/capture", include_in_schema=False)
+def start_network_capture(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()]):
+    auth.csrf_check(user, csrf)
+    with connect() as db:
+        require_network_write(db, project_id, user)
+    try:
+        packet_capture.start(project_id, user["id"])
+    except network.ReportError as exc:
+        response = network_analysis_page(request, project_id, user, "wireshark", message=str(exc))
+        response.status_code = 422
+        return response
+    return RedirectResponse(f"/projects/{project_id}/network/analysis?tool=wireshark", 303)
+
+
+@app.post("/projects/{project_id}/network/analysis/capture/{capture_id}/stop", include_in_schema=False)
+def stop_network_capture(request: Request, project_id: UUID, capture_id: UUID, user: User, csrf: Annotated[str, Form()]):
+    auth.csrf_check(user, csrf)
+    with connect() as db:
+        role = require_network_write(db, project_id, user)
+    try:
+        with packet_capture.finish(project_id, capture_id, user["id"], administrator=role == "administrator") as result:
+            summary, digest = result
+            with connect() as db:
+                require_network_write(db, project_id, user)
+                report_id = store_network_observation(db, project_id, user, "wireshark", summary, digest)
+    except network.ReportError as exc:
+        response = network_analysis_page(request, project_id, user, "wireshark", message=str(exc))
+        response.status_code = 422
+        return response
+    return RedirectResponse(f"/projects/{project_id}/network/analysis?tool=wireshark&report_id={report_id}", 303)
+
+
+@app.post("/projects/{project_id}/network/analysis/nmap", include_in_schema=False)
+def run_nmap_diagnostic(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
+                        command: Annotated[str, Form(min_length=1, max_length=120)]):
+    auth.csrf_check(user, csrf)
+    with connect() as db:
+        require_network_write(db, project_id, user)
+    try:
+        output = nmap_diagnostics.run(command)
+    except network.ReportError as exc:
+        response = network_analysis_page(request, project_id, user, "nmap", message=str(exc), nmap_command=command)
+        response.status_code = 422
+        return response
+    return network_analysis_page(request, project_id, user, "nmap", nmap_command=command, nmap_output=output)
 
 
 def segmentation_page(request, project_id, user, report_id=None, demo=False, message=None):
@@ -1040,6 +1231,11 @@ def node_reports_page(request, project_id, user, asset="", scope="", report_id=N
             FROM oval_reports WHERE project_id = %s AND (%s = '' OR asset = %s)
             ORDER BY created_at DESC, id LIMIT 20
         """, (project_id, asset, asset)).fetchall()
+        managed_reports = db.execute("""
+            SELECT id, host(asset) AS address, hostname, platform, captured_at FROM managed_inventory_snapshots
+            WHERE project_id = %s AND (%s = '' OR host(asset) = %s OR lower(hostname) = lower(%s))
+            ORDER BY captured_at DESC, id LIMIT 20
+        """, (project_id, asset, asset, asset)).fetchall()
         selected = get_node_report(db, project_id, report_id) if report_id is not None else None
         baselines = db.execute("""
             SELECT id, source_name, created_at
@@ -1078,7 +1274,7 @@ def node_reports_page(request, project_id, user, asset="", scope="", report_id=N
                 targeted_groups = []
     response = context(request, "node_reports.html", project_id=project_id, user=user, asset=asset, scope=scope,
                        can_write=can_write, sources=sources, source_warnings=source_warnings,
-                       reports=reports, rows=rows, pages=pages,
+                       reports=reports, managed_reports=managed_reports, rows=rows, pages=pages,
                        page_number=page, selected=selected, baselines=baselines, message=message, batch=batch,
                        coverage_preview=coverage_preview, targeted_groups=targeted_groups,
                        result_labels=oval.RESULT_LABELS, evaluation_reasons=oval.EVALUATION_REASONS)
@@ -1125,8 +1321,9 @@ def compare_node_reports(request: Request, project_id: UUID, user: User, report_
 
 
 @app.get("/projects/{project_id}/network/node-reports/{report_id}/export")
-def export_node_report(project_id: UUID, report_id: UUID, user: User,
-                       output_format: Annotated[Literal["pdf", "xml", "html"], Query(alias="format")]):
+def export_node_report(request: Request, project_id: UUID, report_id: UUID, user: User,
+                       output_format: Annotated[Literal["pdf", "xml", "html"], Query(alias="format")] = "pdf",
+                       encrypted: bool = False):
     with connect() as db:
         auth.access(db, user, project_id)
         saved = get_node_report(db, project_id, report_id)
@@ -1141,8 +1338,8 @@ def export_node_report(project_id: UUID, report_id: UUID, user: User,
             data = oval_export.render_pdf(report)
         except FileNotFoundError as exc:
             raise HTTPException(503, "Для PDF на сервере требуется Arial или DejaVu Sans.") from exc
-    return protected_files.download(data, oval_export.MEDIA_TYPES[output_format],
-                                    f"auditledger-oval-{report_id}.{output_format}")
+    return protected_files.download_report(request, data, oval_export.MEDIA_TYPES[output_format],
+                                           f"auditledger-oval-{report_id}.{output_format}", encrypted=encrypted)
 
 
 def save_oval_report(db, project_id, submitter, asset, platform, source_key, source_name, data, report, evidence=None):
@@ -1205,6 +1402,75 @@ def read_verified_node_export(source, limit):
             raise node_sources.SourceError(f"Подпись сборщика. {exc}", exc.status) from exc
         evidence = export_signature.verify(data, envelope, source)
     return data, evidence
+
+
+@app.get("/projects/{project_id}/network/snapshot-folder")
+def snapshot_folder_page(request: Request, project_id: UUID, user: User,
+                         folder: Annotated[str, Query(pattern=node_sources.SOURCE_ID_PATTERN)] = "",
+                         page: Annotated[int, Query(ge=1, le=100)] = 1, run: UUID | None = None):
+    with connect() as db:
+        role = auth.access(db, user, project_id)
+        training = db.execute("SELECT training FROM projects WHERE id = %s", (project_id,)).fetchone()["training"]
+        history = db.execute("""
+            SELECT id, payload, result, error, status, created_at FROM server_operations
+            WHERE project_id = %s AND kind = 'snapshot-folder'
+            ORDER BY (id = %s) DESC NULLS LAST, created_at DESC, id DESC LIMIT 10
+        """, (project_id, run)).fetchall()
+    can_assess = role == "administrator" and not training
+    folders, files, warnings = [], [], []
+    if can_assess:
+        try:
+            # Browser routes accept only IDs bound to the current project. Only the
+            # host-managed manifest can select a directory on disk.
+            manifest = node_sources.read_manifest()
+            folders = [entry for entry in manifest.collections if entry.project_id == project_id and entry.collector_keys]
+            folder = folder or (folders[0].id if folders else "")
+            if folder and folder not in {entry.id for entry in folders}:
+                raise HTTPException(404, "Папка не найдена.")
+            if folder:
+                files, warnings = node_sources.discover_for(project_id, manifest=manifest, folder_id=folder,
+                                                           folders_only=True)
+        except node_sources.SourceError as exc:
+            warnings.append(str(exc))
+    start = (page - 1) * 50
+    return context(request, "snapshot_folder.html", project_id=project_id, user=user, folders=folders,
+                   selected_folder=folder, files=files[start:start + 50], total=len(files), warnings=warnings,
+                   page_number=page, history=history, can_assess=can_assess, training=training,
+                   batch_limit=folder_snapshots.MAX_BATCH)
+
+
+@app.post("/projects/{project_id}/network/snapshot-folder")
+def assess_snapshot_folder(request: Request, project_id: UUID, user: User,
+                           csrf: Annotated[str, Form()],
+                           folder: Annotated[str, Form(pattern=node_sources.SOURCE_ID_PATTERN)],
+                           source: Annotated[str, Form(pattern=node_sources.SOURCE_ID_PATTERN)] = ""):
+    from . import server_jobs
+
+    auth.csrf_check(user, csrf)
+    with connect() as db:
+        node_report_access(db, user, project_id)
+        auth.access(db, user, project_id, ("administrator",))
+    try:
+        manifest = node_sources.read_manifest()
+        if not any(group.project_id == project_id and group.id == folder and group.collector_keys
+                   for group in manifest.collections):
+            raise HTTPException(404, "Папка не найдена.")
+        files, warnings = node_sources.discover_for(project_id, manifest=manifest, folder_id=folder, folders_only=True)
+        if source and source not in {item.id for item in files}:
+            raise HTTPException(404, "Снимок не найден.")
+        if not files:
+            raise HTTPException(422, warnings[0] if warnings else "В папке нет подходящих снимков.")
+        if not source and len(files) > folder_snapshots.MAX_BATCH:
+            raise HTTPException(422, "Выберите отдельный снимок или распределите файлы по папкам.")
+    except node_sources.SourceError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+    with connect() as db:
+        auth.access(db, user, project_id, ("administrator",))
+        result = server_jobs.enqueue(db, "snapshot-folder", user["id"], project_id=project_id,
+                                     payload={"folder": folder, "source": source})
+        if result is None:
+            raise HTTPException(409, "В проекте уже поставлена в очередь оценка папки.")
+    return RedirectResponse(f"/projects/{project_id}/network/snapshot-folder?folder={folder}", 303)
 
 
 @app.post("/projects/{project_id}/network/node-reports/{report_id}/targeted", include_in_schema=False)
@@ -1297,10 +1563,18 @@ def fetch_node_report(source, *, track_stages=False):
         return (*result, imported) if track_stages else result
 
     try:
-        limit = applicability.MAX_REPORT if source.format == "inventory" else oval.MAX_RESULTS_FILE
+        if source.format == folder_snapshots.FORMAT and (not track_stages or not source.collector_keys):
+            raise CatalogError("Для снимка Windows используйте вкладку «Снимки из папки» или задачу оценки выгрузок.")
+        limit = {"inventory": applicability.MAX_REPORT, folder_snapshots.FORMAT: folder_snapshots.MAX_BYTES}.get(
+            source.format, oval.MAX_RESULTS_FILE)
         data, evidence = read_verified_node_export(source, limit)
         imported = True
-        if source.format == "inventory":
+        if source.format == folder_snapshots.FORMAT:
+            try:
+                report = folder_snapshots.parse(data, source.asset, source.expected_hostname)
+            except (TypeError, AttributeError, OverflowError) as exc:
+                raise CatalogError("Некорректные поля снимка Windows.") from exc
+        elif source.format == "inventory":
             report = applicability.parse(data)
             node_sources.validate_inventory(source, report)
         else:
@@ -1382,7 +1656,15 @@ def collect_node_reports(project_id, user, sources, *, administrator_only=False,
                 if administrator_only:
                     auth.access(db, user, project_id, ("administrator",))
                 if data is not None:
-                    if source.format == "inventory":
+                    if source.format == folder_snapshots.FORMAT:
+                        if db.execute("SELECT 1 FROM managed_inventory_snapshots WHERE operation_id = %s AND asset = %s",
+                                      (operation_id, source.asset)).fetchone():
+                            status = outcome["status"] = 409
+                            message = outcome["message"] = "В этом запуске уже сохранён снимок для данного адреса."
+                        else:
+                            saved = folder_snapshots.store(db, operation_id, project_id, source, report, evidence)
+                            outcome["link"] = f"{root}/managed-inventory?report={saved}"
+                    elif source.format == "inventory":
                         saved = save_applicability_report(db, project_id, user["id"], data, report, source, evidence,
                                                           catalog_revisions=catalog_revisions)
                         outcome["link"] = f"{root}/applicability?report_id={saved}"
@@ -1391,7 +1673,7 @@ def collect_node_reports(project_id, user, sources, *, administrator_only=False,
                                                 "source:" + source.id, source.name, data, report, evidence)
                         outcome["link"] = f"{root}/node-reports?report_id={saved}"
                     if track_stages:
-                        outcome["evaluated"] = source.format != "oval-results"
+                        outcome["evaluated"] = bool(outcome["link"]) and source.format != "oval-results"
                 db.execute("""
                     INSERT INTO node_read_outcomes(project_id, source_key, asset, source_name, status, message, attempted_at)
                     VALUES (%s, %s, %s, %s, %s, %s, %s)
@@ -1568,10 +1850,15 @@ def session(user: User):
 @app.get("/api/v1/projects")
 def projects_api(user: User):
     with connect() as db:
-        return db.execute("""
-            SELECT p.id, p.name, p.training, m.role FROM projects p JOIN memberships m ON m.project_id = p.id
-            WHERE m.user_id = %s ORDER BY p.name, p.id LIMIT 100
-        """, (user["id"],)).fetchall()
+        return visible_projects(db, user)
+
+
+def visible_projects(db, user):
+    return db.execute("""
+        SELECT p.id, p.name, p.training, coalesce(m.role, 'observer') AS role
+        FROM projects p LEFT JOIN memberships m ON m.project_id = p.id AND m.user_id = %s
+        WHERE m.user_id IS NOT NULL OR %s ORDER BY p.name, p.id LIMIT 100
+    """, (user["id"], auth.shared_projects())).fetchall()
 
 
 @app.post("/api/v1/projects/{project_id}/assets", status_code=201)

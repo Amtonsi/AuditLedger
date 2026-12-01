@@ -8,7 +8,10 @@ from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
 from typing import Literal
 
+from psycopg.types.json import Jsonb
+
 from . import managed_inventory, node_sources
+from .model import sha256
 from .sources.base import CatalogError
 from .topology import address_key
 
@@ -86,6 +89,30 @@ def parse_inventory(data):
         return hosts, skipped
     except (UnicodeError, csv.Error) as exc:
         raise CatalogError("Не удалось прочитать CSV. Проверьте кодировку UTF-8, разделитель и кавычки.") from exc
+
+
+def save_inventory(db, project_id, actor, kind, label, data):
+    hosts, skipped = parse_inventory(data)
+    previous = db.execute("""
+        SELECT id FROM network_inventory_feeds WHERE project_id = %s AND kind = %s AND label = %s
+    """, (project_id, kind, label)).fetchone()
+    if not previous and db.execute("SELECT count(*) AS size FROM network_inventory_feeds WHERE project_id = %s",
+                                   (project_id,)).fetchone()["size"] >= FEED_LIMIT:
+        raise CatalogError(f"В проекте можно настроить до {FEED_LIMIT} инвентарных источников.")
+    revision = db.execute("""
+        INSERT INTO network_inventory_feeds(project_id, kind, label, sha256, hosts, skipped)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        ON CONFLICT (project_id, kind, label) DO UPDATE SET sha256 = EXCLUDED.sha256, hosts = EXCLUDED.hosts,
+            skipped = EXCLUDED.skipped, imported_at = now()
+        WHERE network_inventory_feeds.sha256 <> EXCLUDED.sha256
+        RETURNING id
+    """, (project_id, kind, label, sha256(data), Jsonb(hosts), skipped)).fetchone()
+    if revision:
+        db.execute("""
+            INSERT INTO audit_events(project_id, user_id, event, object_id)
+            VALUES (%s, %s, 'network_inventory_imported', %s)
+        """, (project_id, actor, revision["id"]))
+    return revision["id"] if revision else previous["id"]
 
 
 def valid_time(value, now):

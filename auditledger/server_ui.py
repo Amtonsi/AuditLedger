@@ -1,14 +1,17 @@
 """Administration pages for saved project tasks and server maintenance."""
 
+from ipaddress import ip_address, ip_network
 from typing import Annotated, Literal
-from uuid import UUID
+from urllib.parse import urlencode
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse, Response
+from psycopg import sql
 from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
-from . import auth, coverage, managed_inventory, node_sources, protected_files, retention, server_jobs, snapshot_storage
+from . import audit_accounts, auth, coverage, managed_collectors, managed_inventory, node_sources, protected_files, retention, server_jobs, snapshot_storage
 from . import mfa, report_templates, task_windows
 from .db import connect
 from .sources.base import CatalogError
@@ -19,21 +22,38 @@ User = Annotated[dict, Depends(auth.current_user)]
 Mode = Literal["inventory", "signed_exports", "pipeline"]
 TaskMode = Literal["inventory", "signed_exports", "pipeline", "managed_inventory"]
 Platform = Literal["any", "windows", "linux"]
+SnapshotOrder = Literal["recent", "subnet_asc", "subnet_desc"]
+SNAPSHOT_ORDER = {
+    "recent": ("(s.captured_at, s.id)", "(anchor.captured_at, anchor.id)", "<", "s.captured_at DESC, s.id DESC"),
+    "subnet_asc": ("(s.asset, s.captured_at, s.id)", "(anchor.asset, anchor.captured_at, anchor.id)",
+                   ">", "s.asset ASC, s.captured_at ASC, s.id ASC"),
+    "subnet_desc": ("(s.asset, s.captured_at, s.id)", "(anchor.asset, anchor.captured_at, anchor.id)",
+                    "<", "s.asset DESC, s.captured_at DESC, s.id DESC"),
+}
 
 
 @router.get("/projects/{project_id}/tasks")
 def task_page(request: Request, project_id: UUID, user: User, operation: UUID | None = None,
-              edit: UUID | None = None):
-    return render_tasks(request, project_id, user, operation=operation, edit=edit)
+              edit: UUID | None = None, deleted: bool = False, account_deleted: bool = False,
+              group_saved: bool = False, group_deleted: bool = False, saved: bool = False,
+              groups: bool = False):
+    return render_tasks(request, project_id, user, operation=operation, edit=edit, deleted=deleted,
+                        account_deleted=account_deleted, group_saved=group_saved, group_deleted=group_deleted,
+                        saved=saved, open_groups=groups)
 
 
-def render_tasks(request, project_id, user, *, operation=None, error=None, draft=None, edit=None):
+def render_tasks(request, project_id, user, *, operation=None, error=None, draft=None, edit=None,
+                 deleted=False, action_error=None, account_deleted=False, group_error=None,
+                 group_draft=None, group_saved=False, group_deleted=False, saved=False, open_groups=False):
     from .app import context
     from .exchange_ui import templates_for
 
+    web_winrm = (user["server_admin"] and bool(managed_collectors.powershell()) and
+                 (request.url.scheme == "https" or auth.local_setup(request)))
     with connect() as db:
         role = auth.access(db, user, project_id)
-        project = db.execute("SELECT id, name, training FROM projects WHERE id = %s", (project_id,)).fetchone()
+        project = db.execute("SELECT id, name, training, subnet_presets, inventory_groups FROM projects WHERE id = %s",
+                             (project_id,)).fetchone()
         tasks = db.execute("""
             SELECT t.*, t.next_at AT TIME ZONE (t.window_policy->>'timezone') AS next_local,
                    last.status, last.id AS last_id, last.waiting_window, last.waiting_dependency,
@@ -48,13 +68,13 @@ def render_tasks(request, project_id, user, *, operation=None, error=None, draft
                 SELECT id, status,
                     NOT audit_task_dependency_ready(t.project_id, payload->>'after_task_id') AS waiting_dependency,
                     EXISTS (SELECT FROM server_operations active
-                        WHERE active.kind = 'task' AND active.status = 'running'
+                        WHERE active.kind IN ('task', 'snapshot-folder') AND active.status = 'running'
                           AND (q.payload->>'exclusive' = 'true' OR active.payload->>'exclusive' = 'true')
                     ) AS waiting_exclusive,
                     NOT audit_task_window_open(
                     coalesce(payload->'window_policy', t.window_policy), now()) AS waiting_window
                 FROM server_operations q WHERE task_id = t.id ORDER BY created_at DESC, id DESC LIMIT 1
-            ) last ON true WHERE t.project_id = %s ORDER BY t.created_at DESC, t.id
+            ) last ON true WHERE t.project_id = %s AND t.deleted_at IS NULL ORDER BY t.created_at DESC, t.id
         """, (project_id,)).fetchall()
         runs = db.execute("""
             SELECT o.id, o.status, o.created_at, o.finished_at, coalesce(o.payload->>'name', t.name) AS name
@@ -88,21 +108,40 @@ def render_tasks(request, project_id, user, *, operation=None, error=None, draft
         pdf_html_templates = report_templates.listing(db, project_id)
         siem_templates = (templates_for(db, project_id) if selected and selected["status"] == "completed"
                           and selected["result"] and "stages" in selected["result"] and not project["training"] else [])
-        groups, inventory_error = {}, None
+        groups, inventory_options, accounts, registries, inventory_error = {}, {}, {}, {}, None
         if not project["training"] and role == "administrator":
+            accounts = audit_accounts.listing(db, project_id)
+            if web_winrm or any(group.get("rpc_registry") for group in project["inventory_groups"]):
+                registries = managed_inventory.rpc_registries(db, project_id)
             try:
-                groups = managed_inventory.groups_for(project_id)
+                configured = managed_inventory.configured_groups_for(project_id)
+                groups = managed_inventory.project_groups(configured, project["inventory_groups"], accounts,
+                                                         project=project_id, registries=registries)
+                inventory_options = managed_inventory.group_options(configured)
             except CatalogError as exc:
                 inventory_error = str(exc)
+            for task in tasks:
+                if task["effective_mode"] == "managed_inventory":
+                    task["audit_setup_error"] = audit_setup_error(task, groups, task["effective_platform"])
     response = context(request, "tasks.html", user=user, project=project, can_manage=role == "administrator",
                        tasks=tasks, runs=runs, selected=selected, modes=server_jobs.MODES,
                        operation_labels=server_jobs.LABELS,
                        coverage_status={key: value[1] for key, value in coverage.STATUSES.items()},
                        form_error=error, draft=draft or {}, edit=edit, profiles=profiles,
+                       task_deleted=deleted, task_action_error=action_error, task_saved=saved,
                        can_export_package=role in auth.WRITERS, siem_templates=siem_templates,
-                       inventory_groups=groups, inventory_error=inventory_error,
+                       inventory_groups=groups, inventory_options=inventory_options, inventory_error=inventory_error,
+                       audit_accounts=accounts, account_deleted=account_deleted,
+                       group_error=group_error, group_draft=group_draft, group_saved=group_saved,
+                       group_deleted=group_deleted, open_groups=open_groups,
+                       web_winrm=web_winrm, rpc_registries=registries,
+                       rpc_member_groups={key: group.name for key, group in groups.items()
+                                          if group.windows and group.windows.transport == "rpc"
+                                          and group.windows._rpc_targets and group.windows._audit_account},
                        inventory_labels=managed_inventory.LABELS, pdf_html_templates=pdf_html_templates)
-    if error:
+    if action_error:
+        response.status_code = 409
+    elif error or group_error:
         response.status_code = 422
     return response
 
@@ -113,6 +152,7 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
                 name: Annotated[str, Form(min_length=1, max_length=120)],
                 mode: Annotated[TaskMode, Form()] = "inventory",
                 scope: Annotated[str, Form(max_length=128)] = "",
+                scope_preset: Annotated[str, Form(max_length=64)] = "",
                 platform: Annotated[Platform, Form()] = "any",
                 interval: Annotated[int, Form(ge=0, le=43200)] = 0,
                 timezone: Annotated[str, Form(max_length=64)] = "UTC",
@@ -131,9 +171,34 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
 
     auth.csrf_check(user, csrf)
     name, scope = name.strip(), scope.strip()
+    timezone = timezone.strip()
     error = None if name else "Введите название задания."
+    audit_draft = False
     with connect() as db:
         auth.access(db, user, project_id, ("administrator",))
+        project = db.execute("SELECT training, inventory_groups, subnet_presets FROM projects WHERE id = %s FOR NO KEY UPDATE",
+                             (project_id,)).fetchone()
+        current = None
+        if task_id:
+            current = db.execute("""
+                SELECT scheduled_start, scheduled_start AT TIME ZONE (window_policy->>'timezone') AS local_start,
+                       window_policy->>'timezone' AS timezone, interval_minutes,
+                       next_at = scheduled_start AND next_at > now() AS pending_first_start
+                FROM project_tasks WHERE project_id = %s AND id = %s AND deleted_at IS NULL FOR UPDATE
+            """, (project_id, task_id)).fetchone()
+            if not current:
+                raise HTTPException(404, "Задание не найдено.")
+        if scope_preset:
+            try:
+                allowed = set(project["subnet_presets"])
+                if scope_preset not in allowed:
+                    allowed.update(network for group in managed_inventory.groups_for(project_id).values()
+                                   for network in group.networks)
+                if scope_preset not in allowed:
+                    raise CatalogError("Выбранная подсеть больше не доступна для этого проекта.")
+                scope = scope_preset
+            except CatalogError as exc:
+                error = str(exc)
         selected_profile = None
         if mode == "managed_inventory" and assessment_profile_id:
             error = "Для сетевой инвентаризации выберите индивидуальные параметры задания."
@@ -153,22 +218,37 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
                 node_sources.range_bounds(scope)
             except node_sources.SourceError as exc:
                 error = str(exc)
-        if not error and mode != "inventory" and db.execute(
-                "SELECT training FROM projects WHERE id = %s", (project_id,)).fetchone()["training"]:
+        if not error and mode != "inventory" and project["training"]:
             error = "Для работы с узлами выберите рабочий проект."
         if not error and mode == "managed_inventory":
             try:
-                group = managed_inventory.groups_for(project_id).get(inventory_group)
-                if group is None:
-                    raise CatalogError("Выберите настроенную группу узлов для этого проекта.")
-                managed_inventory.validate_scope(group, scope, platform)
+                configured = managed_inventory.groups_for(project_id)
+                if not inventory_group and len(configured) == 1:
+                    inventory_group = next(iter(configured))
+                group = configured.get(inventory_group)
+                if group:
+                    rpc = group.windows and group.windows.transport == "rpc"
+                    if not scope and not rpc and len(group.networks) == 1:
+                        scope = group.networks[0]
+                    if not scope and rpc and not group.windows._rpc_targets and len(project["subnet_presets"]) == 1:
+                        scope = project["subnet_presets"][0]
+                    managed_inventory.validate_scope(group, scope, platform)
+                elif any(item["id"] == inventory_group for item in project["inventory_groups"]):
+                    audit_draft = True
+                else:
+                    raise CatalogError("Для режима «Аудит» выберите группу в этом проекте.")
             except (CatalogError, node_sources.SourceError) as exc:
                 error = str(exc)
         start = selected_template = None
+        keep_next = False
         if not error:
             try:
-                window = task_windows.policy(db, timezone.strip(), allow_text.strip(), deny_text.strip())
-                start = task_windows.scheduled_start(db, start_at, window["timezone"])
+                window = task_windows.policy(db, timezone, allow_text.strip(), deny_text.strip())
+                local_start = current["local_start"] if current else None
+                same_start = bool(current and start_at == (local_start.isoformat(timespec="minutes") if local_start else "")
+                                  and (not local_start or timezone == current["timezone"]))
+                keep_next = same_start and (interval == current["interval_minutes"] or current["pending_first_start"])
+                start = current["scheduled_start"] if same_start else task_windows.scheduled_start(db, start_at, timezone)
                 export_directory = export_directory.strip()
                 if export_directory:
                     task_reports.export_destination(export_directory)
@@ -185,11 +265,6 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
                 error = str(exc)
         dependency = None
         if not error:
-            db.execute("SELECT id FROM projects WHERE id = %s FOR NO KEY UPDATE", (project_id,))
-            if task_id and not db.execute("""
-                SELECT id FROM project_tasks WHERE project_id = %s AND id = %s FOR UPDATE
-            """, (project_id, task_id)).fetchone():
-                raise HTTPException(404, "Задание не найдено.")
             try:
                 dependency = UUID(after_task_id) if after_task_id else None
             except ValueError:
@@ -197,7 +272,8 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
             if dependency:
                 chain = db.execute("""
                     WITH RECURSIVE predecessors AS (
-                        SELECT id, after_task_id FROM project_tasks WHERE project_id = %s AND id = %s
+                        SELECT id, after_task_id FROM project_tasks
+                        WHERE project_id = %s AND id = %s AND deleted_at IS NULL
                         UNION
                         SELECT t.id, t.after_task_id FROM project_tasks t
                         JOIN predecessors p ON t.id = p.after_task_id WHERE t.project_id = %s
@@ -223,11 +299,13 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
                         interval_minutes = %s, window_policy = %s, parallelism = %s, assessment_profile_id = %s,
                         inventory_group = %s, after_task_id = %s, exclusive = %s,
                         scheduled_start = %s, export_directory = %s, export_format = %s, report_template_id = %s,
-                        next_at = CASE WHEN %s::timestamptz IS NOT NULL THEN %s
+                        next_at = CASE WHEN %s THEN NULL
+                                       WHEN %s THEN next_at
+                                       WHEN NOT %s AND %s::timestamptz IS NOT NULL THEN %s
                                        WHEN interval_minutes = 0 OR next_at IS NOT NULL
                                        THEN now() + make_interval(mins => NULLIF(%s, 0)) END
                     WHERE id = %s AND project_id = %s
-                """, (*profile, start, start, interval, task_id, project_id)).rowcount
+                """, (*profile, audit_draft, bool(keep_next), same_start, start, start, interval, task_id, project_id)).rowcount
                 if not changed:
                     raise HTTPException(404, "Задание не найдено.")
             else:
@@ -237,8 +315,8 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
                                               inventory_group, after_task_id, exclusive, scheduled_start,
                                               export_directory, export_format, report_template_id, next_at)
                     VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                            coalesce(%s, now() + make_interval(mins => NULLIF(%s, 0))))
-                """, (project_id, user["id"], user["id"], *profile, start, interval))
+                            CASE WHEN NOT %s THEN coalesce(%s, now() + make_interval(mins => NULLIF(%s, 0))) END)
+                """, (project_id, user["id"], user["id"], *profile, audit_draft, start, interval))
     if error:
         return render_tasks(request, project_id, user, error=error, edit=task_id, draft={
             "name": name, "mode": mode, "scope": scope, "platform": platform, "interval": interval,
@@ -248,12 +326,204 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
             "export_directory": export_directory, "export_format": export_format,
             "report_template_id": report_template_id,
         })
-    return RedirectResponse(f"/projects/{project_id}/tasks", 303)
+    return RedirectResponse(f"/projects/{project_id}/tasks?saved=1#saved-tasks", 303)
+
+
+@router.post("/projects/{project_id}/tasks/subnets")
+def save_task_subnets(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
+                      subnets: Annotated[str, Form(max_length=4096)] = ""):
+    auth.csrf_check(user, csrf)
+    with connect() as db:
+        auth.access(db, user, project_id, ("administrator",))
+        try:
+            networks = [str(ip_network(line.strip(), strict=True)) for line in subnets.splitlines() if line.strip()]
+            if len(networks) > 32:
+                raise ValueError
+        except ValueError:
+            return render_tasks(request, project_id, user, error="Укажите до 32 подсетей в формате CIDR, по одной в строке.")
+        db.execute("UPDATE projects SET subnet_presets = %s WHERE id = %s",
+                   (list(dict.fromkeys(networks)), project_id))
+    return RedirectResponse(f"/projects/{project_id}/tasks#task-subnets", 303)
+
+
+@router.post("/projects/{project_id}/tasks/inventory-groups")
+def save_inventory_group(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
+                         name: Annotated[str, Form(min_length=1, max_length=100)],
+                         option: Annotated[str, Form(max_length=128)] = "",
+                         group_id: Annotated[str, Form(max_length=48)] = "",
+                         account: Annotated[str, Form(max_length=36)] = "",
+                         winrm_network: Annotated[str, Form(max_length=64)] = "",
+                         winrm_suffix: Annotated[str, Form(max_length=253)] = "",
+                         winrm_allow_http: Annotated[bool, Form()] = False,
+                         rpc_registry: Annotated[str, Form(max_length=36)] = "",
+                         rpc_groups: Annotated[list[str] | None, Form(max_length=31)] = None):
+    auth.csrf_check(user, csrf)
+    name = name.strip()
+    group = {"id": group_id or "local-" + uuid4().hex, "name": name, "option": option, "account": account}
+    if option in managed_inventory.WEB_OPTIONS:
+        require_server_admin(user)
+        if request.url.scheme != "https" and not auth.local_setup(request):
+            raise HTTPException(403, "Откройте AuditLedger по HTTPS или напрямую на сервере.")
+        if option == managed_inventory.WEB_WINRM:
+            group["winrm"] = {"network": winrm_network.strip(), "suffix": winrm_suffix.strip(),
+                              "allow_http": winrm_allow_http}
+        elif option == managed_inventory.WEB_RPC_COMBINED:
+            group["rpc_groups"] = rpc_groups or []
+            group["account"] = ""
+    try:
+        with connect() as db:
+            auth.access(db, user, project_id, ("administrator",))
+            project = db.execute("SELECT training, inventory_groups FROM projects WHERE id = %s FOR UPDATE",
+                                 (project_id,)).fetchone()
+            if project["training"]:
+                raise CatalogError("Выберите рабочий проект.")
+            if not name or any(ord(char) < 32 or ord(char) == 127 for char in name):
+                raise CatalogError("Укажите название группы.")
+            profile = None
+            if option and option not in managed_inventory.WEB_OPTIONS:
+                configured = managed_inventory.configured_groups_for(project_id)
+                profile = managed_inventory.group_options(configured).get(option)
+                if profile is None:
+                    raise CatalogError("Выберите доступную область профиля или оставьте профиль на потом.")
+            if option == managed_inventory.WEB_RPC_COMBINED:
+                if not managed_collectors.powershell():
+                    raise CatalogError("Для RPC нужен сервер AuditLedger на Windows.")
+                if group["id"] in group["rpc_groups"]:
+                    raise CatalogError("Группа не может включать саму себя.")
+                members = managed_inventory.project_groups(
+                    {}, project["inventory_groups"], audit_accounts.listing(db, project_id), project=project_id,
+                    registries=managed_inventory.rpc_registries(db, project_id),
+                )
+                managed_inventory.rpc_combined_group(project_id, group, members)
+            elif option in (managed_inventory.WEB_WINRM, managed_inventory.WEB_RPC):
+                if not managed_collectors.powershell():
+                    raise CatalogError("Для подключения Windows этим способом нужен сервер AuditLedger на Windows.")
+                record = audit_accounts.listing(db, project_id).get(account) if account else None
+                username = record["username"] if record else ""
+                registries = {}
+                if option == managed_inventory.WEB_RPC:
+                    group["rpc_username"] = username
+                    if rpc_registry:
+                        registries = managed_inventory.rpc_registries(db, project_id)
+                        registry = registries.get(rpc_registry)
+                        if registry is None:
+                            raise CatalogError("Выберите реестр из этого проекта.")
+                        group["rpc_registry"] = {"id": rpc_registry, "sha256": registry["sha256"]}
+                else:
+                    group["winrm"]["username"] = username
+                managed_inventory.web_windows_group(project_id, group, record, registries=registries)
+            elif account:
+                record = audit_accounts.listing(db, project_id).get(account)
+                if not record:
+                    raise CatalogError("Эта учётная запись недоступна. Выберите другую.")
+                if profile and not audit_accounts.compatible(profile[0], record):
+                    windows = profile[0].windows
+                    if windows and windows.transport == "winrm":
+                        raise CatalogError(f"Для выбранного профиля нужна учётная запись с логином {windows.username}.")
+                    raise CatalogError("Сохранённый пароль доступен для профиля Windows WinRM HTTPS. Для выбранного профиля используйте его данные доступа.")
+            groups = project["inventory_groups"]
+            if group_id:
+                for index, current in enumerate(groups):
+                    if current["id"] == group_id:
+                        groups[index] = group
+                        break
+                else:
+                    raise HTTPException(404, "Группа не найдена.")
+            else:
+                if len(groups) >= 32:
+                    raise CatalogError("В проекте можно сохранить до 32 групп.")
+                groups.append(group)
+            db.execute("UPDATE projects SET inventory_groups = %s WHERE id = %s", (Jsonb(groups), project_id))
+            db.execute("INSERT INTO audit_events(project_id, user_id, event) VALUES (%s, %s, 'inventory_group_saved')",
+                       (project_id, user["id"]))
+    except CatalogError as exc:
+        return render_tasks(request, project_id, user, group_error=str(exc),
+                            group_draft={**group, "id": group_id})
+    return RedirectResponse(f"/projects/{project_id}/tasks?group_saved=1#task-inventory-groups", 303)
+
+
+@router.post("/projects/{project_id}/tasks/inventory-groups/{group_id}/delete")
+def delete_inventory_group(request: Request, project_id: UUID, group_id: str, user: User,
+                           csrf: Annotated[str, Form()]):
+    auth.csrf_check(user, csrf)
+    with connect() as db:
+        auth.access(db, user, project_id, ("administrator",))
+        groups = db.execute("SELECT inventory_groups FROM projects WHERE id = %s FOR UPDATE",
+                            (project_id,)).fetchone()["inventory_groups"]
+        remaining = [group for group in groups if group["id"] != group_id]
+        if len(remaining) == len(groups):
+            raise HTTPException(404, "Группа не найдена.")
+        task = db.execute("""
+            SELECT name FROM project_tasks
+            WHERE project_id = %s AND inventory_group = %s AND deleted_at IS NULL
+            ORDER BY name, id LIMIT 1
+        """, (project_id, group_id)).fetchone()
+        active = db.execute("""
+            SELECT 1 FROM server_operations WHERE project_id = %s AND kind = 'task'
+              AND status IN ('queued', 'running') AND payload->>'inventory_group' = %s LIMIT 1
+        """, (project_id, group_id)).fetchone()
+        if not task and not active:
+            db.execute("UPDATE projects SET inventory_groups = %s WHERE id = %s", (Jsonb(remaining), project_id))
+            db.execute("""
+                INSERT INTO audit_events(project_id, user_id, event, object_id)
+                VALUES (%s, %s, 'inventory_group_deleted', %s)
+            """, (project_id, user["id"], UUID(group_id.removeprefix("local-"))))
+    if task or active:
+        detail = (f"Группа используется в задании «{task['name']}». Сначала выберите в задании другую группу."
+                  if task else "Сначала дождитесь завершения запуска этой группы или снимите его с очереди.")
+        response = render_tasks(request, project_id, user, group_error=detail)
+        response.status_code = 409
+        return response
+    return RedirectResponse(f"/projects/{project_id}/tasks?group_deleted=1#task-inventory-groups", 303)
+
+
+@router.post("/projects/{project_id}/tasks/audit-accounts")
+def save_audit_account(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
+                       name: Annotated[str, Form(min_length=1, max_length=100)],
+                       username: Annotated[str, Form(min_length=1, max_length=80)],
+                       password: Annotated[str, Form(max_length=256)] = "",
+                       account: Annotated[UUID | None, Form()] = None):
+    auth.csrf_check(user, csrf)
+    if request.url.scheme != "https" and not auth.local_setup(request):
+        raise HTTPException(403, "Для настройки учётной записи откройте AuditLedger по HTTPS или напрямую на сервере.")
+    try:
+        with connect() as db:
+            auth.access(db, user, project_id, ("administrator",))
+            project = db.execute("SELECT training FROM projects WHERE id = %s FOR UPDATE", (project_id,)).fetchone()
+            if project["training"]:
+                raise CatalogError("Выберите рабочий проект.")
+            audit_accounts.save(db, project_id, account, name.strip(), username.strip(), password)
+            db.execute("INSERT INTO audit_events(project_id, user_id, event) VALUES (%s, %s, 'audit_account_saved')",
+                       (project_id, user["id"]))
+    except UniqueViolation:
+        return render_tasks(request, project_id, user, error="Учётная запись с таким названием уже существует.")
+    except CatalogError as exc:
+        return render_tasks(request, project_id, user, error=str(exc))
+    return RedirectResponse(f"/projects/{project_id}/tasks#audit-accounts", 303)
+
+
+@router.post("/projects/{project_id}/tasks/audit-accounts/{account}/delete")
+def delete_audit_account(project_id: UUID, account: UUID, user: User, csrf: Annotated[str, Form()]):
+    auth.csrf_check(user, csrf)
+    with connect() as db:
+        auth.access(db, user, project_id, ("administrator",))
+        db.execute("SELECT id FROM projects WHERE id = %s FOR UPDATE", (project_id,))
+        deleted = db.execute("""
+            DELETE FROM audit_accounts WHERE project_id = %s AND id = %s RETURNING id
+        """, (project_id, account)).fetchone()
+        if not deleted:
+            raise HTTPException(404, "Учётная запись аудита не найдена.")
+        db.execute("""
+            INSERT INTO audit_events(project_id, user_id, event, object_id)
+            VALUES (%s, %s, 'audit_account_deleted', %s)
+        """, (project_id, user["id"], account))
+    return RedirectResponse(f"/projects/{project_id}/tasks?account_deleted=1#audit-accounts", 303)
 
 
 def listing_profiles(db, project_id):
     return db.execute("""
-        SELECT p.*, (SELECT count(*) FROM project_tasks t WHERE t.assessment_profile_id = p.id) AS task_count
+        SELECT p.*, (SELECT count(*) FROM project_tasks t
+                     WHERE t.assessment_profile_id = p.id AND t.deleted_at IS NULL) AS task_count
         FROM assessment_profiles p WHERE p.project_id = %s ORDER BY lower(p.name), p.id
     """, (project_id,)).fetchall()
 
@@ -379,19 +649,60 @@ def save_report_template(request: Request, project_id: UUID, user: User, csrf: A
     return RedirectResponse(f"/projects/{project_id}/tasks/report-templates", 303)
 
 
+def audit_setup_error(task, groups, platform):
+    group = groups.get(task["inventory_group"])
+    if group is None:
+        return "Подключите профиль доступа в настройках группы, чтобы запустить аудит."
+    try:
+        managed_inventory.validate_scope(group, task["scope"], platform)
+    except (CatalogError, node_sources.SourceError) as exc:
+        return str(exc)
+    return None
+
+
 @router.post("/projects/{project_id}/tasks/{task_id}/{action}")
-def action_task(project_id: UUID, task_id: UUID, action: Literal["start", "pause", "resume", "cancel"],
-                user: User, csrf: Annotated[str, Form()]):
+def action_task(request: Request, project_id: UUID, task_id: UUID,
+                action: Literal["start", "pause", "resume", "cancel", "delete"],
+                user: User, csrf: Annotated[str, Form()], confirmed: Annotated[bool, Form()] = False):
     auth.csrf_check(user, csrf)
     url = f"/projects/{project_id}/tasks"
     with connect() as db:
         auth.access(db, user, project_id, ("administrator",))
+        if action == "delete":
+            db.execute("SELECT id FROM projects WHERE id = %s FOR NO KEY UPDATE", (project_id,))
         task = db.execute("""
-            SELECT * FROM project_tasks WHERE project_id = %s AND id = %s FOR UPDATE
+            SELECT * FROM project_tasks WHERE project_id = %s AND id = %s AND deleted_at IS NULL FOR UPDATE
         """, (project_id, task_id)).fetchone()
         if not task:
             raise HTTPException(404, "Задание не найдено.")
-        if action == "start":
+        if action in ("start", "resume") and task["mode"] == "managed_inventory":
+            try:
+                error = audit_setup_error(task, managed_inventory.groups_for(project_id), task["platform"])
+            except CatalogError as exc:
+                error = str(exc)
+            if error:
+                raise HTTPException(409, error)
+        if action == "delete":
+            if not confirmed:
+                raise HTTPException(422, "Подтвердите удаление задания.")
+            active = db.execute("""
+                SELECT 1 FROM server_operations WHERE project_id = %s AND task_id = %s
+                  AND status IN ('queued', 'running') FOR UPDATE
+            """, (project_id, task_id)).fetchone()
+            dependent = db.execute("""
+                SELECT 1 FROM project_tasks WHERE project_id = %s AND after_task_id = %s AND deleted_at IS NULL
+            """, (project_id, task_id)).fetchone()
+            if not (active or dependent):
+                db.execute("""
+                    UPDATE project_tasks SET deleted_at = now(), next_at = NULL, scheduled_start = NULL
+                    WHERE project_id = %s AND id = %s
+                """, (project_id, task_id))
+                db.execute("""
+                    INSERT INTO audit_events(project_id, user_id, event, object_id)
+                    VALUES (%s, %s, 'task_deleted', %s)
+                """, (project_id, user["id"], task_id))
+                url += "?deleted=1"
+        elif action == "start":
             result = server_jobs.enqueue(db, "task", user["id"], project_id=project_id, task_id=task_id)
             if result:
                 url += f"?operation={result['id']}"
@@ -410,13 +721,17 @@ def action_task(project_id: UUID, task_id: UUID, action: Literal["start", "pause
                     scheduled_by = coalesce(%s, scheduled_by) WHERE id = %s
             """, (action == "resume",
                   user["id"] if action == "resume" else None, task_id))
+    if action == "delete" and (active or dependent):
+        message = ("Снимите задание с очереди или дождитесь завершения запуска." if active else
+                   "Уберите зависимость от этого задания в настройках других заданий.")
+        return render_tasks(request, project_id, user, action_error=message)
     return RedirectResponse(url, 303)
 
 
 @router.get("/projects/{project_id}/tasks/reports/{operation}")
 def export_task_report(request: Request, project_id: UUID, operation: UUID, user: User,
                        format: Literal["html", "xml", "pdf"] = "html",
-                       template: Annotated[str, Query(max_length=36)] = ""):
+                       template: Annotated[str, Query(max_length=36)] = "", encrypted: bool = False):
     from . import pipeline_report, task_reports
 
     with connect() as db:
@@ -438,7 +753,7 @@ def export_task_report(request: Request, project_id: UUID, operation: UUID, user
                 options = report_templates.find(db, project_id, template_id)
                 if options is None:
                     raise HTTPException(404, "Шаблон отчёта не найден.")
-            else:
+            elif "managed_inventory" not in saved["result"]:
                 options = saved["payload"].get("report_template")
         elif format == "xml" and template not in ("", "standard"):
             raise HTTPException(422, "Шаблон доступен только для PDF или HTML.")
@@ -446,31 +761,61 @@ def export_task_report(request: Request, project_id: UUID, operation: UUID, user
             content = task_reports.render(db, saved, format, template=options)
         except CatalogError as exc:
             raise HTTPException(409, str(exc)) from exc
-    return protected_files.download(content, pipeline_report.MEDIA_TYPES[format], f"auditledger-task-{operation}.{format}")
+    return protected_files.download_report(request, content, pipeline_report.MEDIA_TYPES[format],
+                                           f"auditledger-task-{operation}.{format}", encrypted=encrypted)
 
 
 @router.get("/projects/{project_id}/network/managed-inventory")
 def inventory_page(request: Request, project_id: UUID, user: User, report: UUID | None = None,
-                   before: UUID | None = None):
+                   before: UUID | None = None, q: Annotated[str, Query(max_length=253, pattern=r"^[^\x00]*$")] = "",
+                   subnet: Annotated[str, Query(max_length=64)] = "", sort: SnapshotOrder = "recent"):
     from .app import context
     from . import managed_audit_report, windows_audit
 
+    q, subnet = q.strip(), subnet.strip()
+    network, filter_error = None, None
+    if subnet:
+        try:
+            if "%" in subnet:
+                raise ValueError("Scoped addresses are unsupported")
+            network = str(ip_network(subnet, strict=False))
+        except ValueError:
+            filter_error = "Укажите подсеть в формате CIDR, например 192.168.152.0/24 или 2001:db8::/64."
+    try:
+        search_address = str(ip_address(q)) if "%" not in q else None
+    except ValueError:
+        search_address = None
+    filters = urlencode({key: value for key, value in (("q", q), ("subnet", subnet), ("sort", sort))
+                         if value and (key != "sort" or value != "recent")})
+
     with connect() as db:
         role = auth.access(db, user, project_id)
-        rows = db.execute("""
-            SELECT id, host(asset) AS asset, hostname, platform, transport, captured_at, origin_snapshot_id
-            FROM managed_inventory_snapshots WHERE project_id = %s
-              AND (%s::uuid IS NULL OR (captured_at, id) < (
-                SELECT captured_at, id FROM managed_inventory_snapshots WHERE project_id = %s AND id = %s
-              ))
-            ORDER BY captured_at DESC, id DESC LIMIT 51
-        """, (project_id, before, project_id, before)).fetchall()
+        rows = []
+        if not filter_error:
+            row_key, cursor_key, direction, order = SNAPSHOT_ORDER[sort]
+            query = sql.SQL("""
+                SELECT s.id, host(s.asset) AS asset, s.hostname, s.platform, s.transport, s.captured_at, s.origin_snapshot_id
+                FROM managed_inventory_snapshots s
+                LEFT JOIN managed_inventory_snapshots anchor ON anchor.project_id = s.project_id AND anchor.id = %(before)s
+                WHERE s.project_id = %(project)s
+                  AND (%(subnet)s::cidr IS NULL OR s.asset <<= %(subnet)s::cidr)
+                  AND (strpos(lower(s.hostname COLLATE pg_catalog.pg_c_utf8), lower(%(search)s COLLATE pg_catalog.pg_c_utf8)) > 0 OR
+                       CASE WHEN %(address)s::inet IS NULL THEN strpos(host(s.asset), lower(%(search)s)) > 0
+                            ELSE s.asset = %(address)s::inet END)
+                  AND (%(before)s::uuid IS NULL OR {row_key} {direction} {cursor_key})
+                ORDER BY {order} LIMIT 51
+            """).format(row_key=sql.SQL(row_key), direction=sql.SQL(direction), cursor_key=sql.SQL(cursor_key),
+                        order=sql.SQL(order))
+            rows = db.execute(query, {"project": project_id, "before": before, "subnet": network,
+                                      "search": q, "address": search_address}).fetchall()
         selected = None
         reassessments = []
         can_reassess = False
         if report is not None:
             selected = db.execute("""
-                SELECT *, host(asset) AS address FROM managed_inventory_snapshots WHERE project_id = %s AND id = %s
+                SELECT s.*, host(s.asset) AS address, o.kind AS operation_kind
+                FROM managed_inventory_snapshots s JOIN server_operations o ON o.id = s.operation_id
+                WHERE s.project_id = %s AND s.id = %s
             """, (project_id, report)).fetchone()
             if selected is None:
                 raise HTTPException(404, "Снимок узла не найден.")
@@ -489,10 +834,15 @@ def inventory_page(request: Request, project_id: UUID, user: User, report: UUID 
                 can_reassess = not training and bool(selected["report"].get("audit", {}).get("sections"))
     return context(request, "managed_inventory.html", user=user, rows=rows[:50], selected=selected,
                    can_reassess=can_reassess, reassessments=reassessments,
+                   snapshot_query=q, snapshot_subnet=subnet, snapshot_sort=sort, snapshot_filters=filters,
+                   snapshot_filter_error=filter_error,
                    software_sources=managed_inventory.WINDOWS_SOURCES,
                    software_coverage_labels=managed_inventory.SOFTWARE_COVERAGE_LABELS,
                    software_groups=managed_inventory.WINDOWS_SOFTWARE_GROUPS,
                    audit_port_states=managed_audit_report.PORT_STATE, audit_levels=windows_audit.SEVERITY,
+                   file_collection_states=windows_audit.FILE_COLLECTION_STATES,
+                   audit_sections=windows_audit.SECTIONS, audit_section_states=windows_audit.SECTION_STATUS,
+                   audit_section_reasons=windows_audit.SECTION_REASON,
                    password_fields=windows_audit.PASSWORD_FIELDS,
                    next_page=rows[49]["id"] if len(rows) > 50 else None)
 
@@ -537,7 +887,8 @@ def inventory_reassess(project_id: UUID, report: UUID, user: User, csrf: Annotat
 
 
 @router.get("/projects/{project_id}/network/managed-inventory/{report}/download")
-def inventory_download(project_id: UUID, report: UUID, user: User, format: Literal["json", "pdf", "html"] = "json"):
+def inventory_download(request: Request, project_id: UUID, report: UUID, user: User,
+                       format: Literal["json", "pdf", "html"] = "json", encrypted: bool = False):
     from fastapi.responses import JSONResponse
 
     with connect() as db:
@@ -558,7 +909,8 @@ def inventory_download(project_id: UUID, report: UUID, user: User, format: Liter
     if format == "html":
         from .managed_audit_report import render_html
 
-        return protected_files.download(render_html(saved), "text/html", f"inventory-{report}.html")
+        return protected_files.download_report(request, render_html(saved), "text/html", f"inventory-{report}.html",
+                                               encrypted=encrypted)
     if format == "pdf":
         import subprocess
 
@@ -568,14 +920,16 @@ def inventory_download(project_id: UUID, report: UUID, user: User, format: Liter
             content = managed_audit_report.render_in_worker(saved)
         except (OSError, subprocess.SubprocessError) as exc:
             raise HTTPException(503, "Не удалось подготовить PDF. Снимок доступен в JSON.") from exc
-        return protected_files.download(content, "application/pdf", f"inventory-{report}.pdf")
-    return protected_files.download(JSONResponse(saved).body, "application/json", f"inventory-{report}.json")
+        return protected_files.download_report(request, content, "application/pdf", f"inventory-{report}.pdf",
+                                               encrypted=encrypted)
+    return protected_files.download_report(request, JSONResponse(saved).body, "application/json",
+                                           f"inventory-{report}.json", encrypted=encrypted)
 
 
 @router.get("/projects/{project_id}/tasks/compare")
 def compare_tasks(request: Request, project_id: UUID, user: User,
                   baseline: UUID | None = None, current: UUID | None = None,
-                  format: Literal["pdf", "html"] | None = None):
+                  format: Literal["pdf", "html"] | None = None, encrypted: bool = False):
     from . import oval_compare, task_compare
     from .app import context
 
@@ -608,6 +962,8 @@ def compare_tasks(request: Request, project_id: UUID, user: User,
             """, (project_id, target["task_id"], "managed_inventory" in target["result"], target["created_at"], current)).fetchone()
             if baseline:
                 query = f"baseline={baseline['id']}&current={current}" + (f"&format={format}" if format else "")
+                if encrypted:
+                    query += "&encrypted=1"
                 return RedirectResponse(f"/projects/{project_id}/tasks/compare?{query}", 303)
         delta, error = None, None
         if baseline and current:
@@ -621,8 +977,8 @@ def compare_tasks(request: Request, project_id: UUID, user: User,
         if delta is None:
             raise HTTPException(422, error or "Выберите два завершённых запуска для выгрузки сравнения.")
         content = task_comparison_export.render(delta, lookup[baseline], lookup[current], format)
-        return protected_files.download(content, pipeline_report.MEDIA_TYPES[format],
-                                        f"auditledger-comparison-{baseline}-{current}.{format}")
+        return protected_files.download_report(request, content, pipeline_report.MEDIA_TYPES[format],
+                                               f"auditledger-comparison-{baseline}-{current}.{format}", encrypted=encrypted)
     response = context(request, "task_compare.html", user=user, runs=runs, baseline=baseline, current=current,
                        delta=delta, error=error,
                        coverage_labels={**{key: value[1] for key, value in coverage.STATUSES.items()},
@@ -640,16 +996,21 @@ def require_server_admin(user):
 
 @router.get("/settings")
 def settings_view(request: Request, user: User):
+    require_server_admin(user)
+    return render_settings(request, user)
+
+
+def render_settings(request, user, *, mirror_error=None):
     from . import maintenance
     from .app import context
     from .sources import bda, bdu
 
-    require_server_admin(user)
     with connect() as db:
         catalogs = db.execute("""
             SELECT s.name, s.last_success, s.last_error, r.coverage, r.record_count
             FROM catalog_sources s LEFT JOIN catalog_revisions r ON r.id = s.active_revision
-            WHERE s.name IN ('bdu', 'bda', 'cve') ORDER BY array_position(ARRAY['bdu','bda','cve'], s.name)
+            WHERE s.name IN ('bdu', 'bda', 'cve', 'nvd-cve', 'nvd-cpe', 'nvd-match')
+            ORDER BY array_position(ARRAY['bdu','bda','cve','nvd-cve','nvd-cpe','nvd-match'], s.name)
         """).fetchall()
         operations = db.execute("""
             SELECT id, kind, status, created_at, finished_at, error, result FROM server_operations
@@ -665,23 +1026,54 @@ def settings_view(request: Request, user: User):
     return context(request, "settings.html", user=user, catalogs=catalogs, operations=operations,
                    operation_labels=server_jobs.LABELS, state=maintenance.state(),
                    official_pages={"bdu": bdu.PAGE, "bda": bda.PAGE}, bdu_download=bdu.URL,
-                   bda_sections=bda_sections)
+                   bda_sections=bda_sections, mirror_error=mirror_error)
 
 
-def render_security(request, user, *, saved=False, error=None, status=200):
+@router.post("/settings/mirror/prepare")
+def prepare_mirror(request: Request, user: User, csrf: Annotated[str, Form()]):
+    from . import update_mirror
+
+    require_server_admin(user)
+    auth.csrf_check(user, csrf)
+    try:
+        update_mirror.prepare_folders()
+    except CatalogError as exc:
+        response = render_settings(request, user, mirror_error=str(exc))
+        response.status_code = 422
+        return response
+    return RedirectResponse("/settings#mirror", 303)
+
+
+def render_security(request, user, *, saved=False, timeout_saved=False, error=None, status=200, change=False,
+                    setup_key=None, ticket=None, recovery=None):
     from .app import context
 
     with connect() as db:
         required = mfa.required(db)
-    response = context(request, "server_security.html", user=user, required=required, saved=saved, error=error)
+        idle_minutes = auth.idle_minutes(db)
+    response = context(request, "server_security.html", user=user, required=required, saved=saved, error=error,
+                       change=change, setup_key=setup_key, ticket=ticket, recovery=recovery,
+                       timeout_saved=timeout_saved, idle_minutes=idle_minutes,
+                       min_idle=auth.MIN_IDLE_MINUTES, max_idle=auth.MAX_IDLE_MINUTES)
     response.status_code = status
     return response
 
 
 @router.get("/settings/security")
-def security_view(request: Request, user: User, saved: bool = False):
+def security_view(request: Request, user: User, saved: bool = False, change: bool = False,
+                  timeout_saved: bool = False):
     require_server_admin(user)
-    return render_security(request, user, saved=saved)
+    return render_security(request, user, saved=saved, change=change, timeout_saved=timeout_saved)
+
+
+@router.post("/settings/security/session-timeout")
+def security_session_timeout(user: User, csrf: Annotated[str, Form()],
+                             minutes: Annotated[int, Form(ge=auth.MIN_IDLE_MINUTES, le=auth.MAX_IDLE_MINUTES)]):
+    require_server_admin(user)
+    auth.csrf_check(user, csrf)
+    with connect() as db:
+        auth.set_idle_minutes(db, user["id"], minutes)
+    return RedirectResponse("/settings/security?timeout_saved=1#session-timeout", 303)
 
 
 @router.post("/settings/security")
@@ -693,10 +1085,35 @@ def security_update(request: Request, user: User, csrf: Annotated[str, Form()],
     try:
         auth.set_mfa_policy(user, mode == "required", password, otp, request.client.host if request.client else "local")
     except HTTPException as exc:
-        response = render_security(request, user, error=exc.detail, status=exc.status_code)
+        response = render_security(request, user, error=exc.detail, status=exc.status_code, change=True)
         response.headers.update(exc.headers or {})
         return response
     return RedirectResponse("/settings/security?saved=1", 303)
+
+
+@router.post("/settings/security/mfa/connect")
+def connect_initial_mfa(request: Request, user: User, csrf: Annotated[str, Form()],
+                        password: Annotated[str, Form(max_length=256)],
+                        otp: Annotated[str, Form(max_length=6)] = "",
+                        ticket: Annotated[str, Form(max_length=76)] = ""):
+    require_server_admin(user)
+    auth.csrf_check(user, csrf)
+    if request.url.scheme != "https" and not auth.local_setup(request):
+        raise HTTPException(403, "Для подключения MFA откройте AuditLedger по HTTPS или напрямую на сервере.")
+    address = request.client.host if request.client else "local"
+    try:
+        if ticket:
+            recovery = auth.confirm_initial_mfa(user, password, otp, ticket, address)
+            return render_security(request, user, saved=True, recovery=recovery)
+        setup_key, ticket = auth.prepare_initial_mfa(user, password, address)
+    except HTTPException as exc:
+        response = render_security(request, user, change=True, error=exc.detail, status=exc.status_code,
+                                   ticket=ticket if exc.status_code in (401, 422, 429) else None)
+        response.headers.update(exc.headers or {})
+        return response
+    except CatalogError as exc:
+        return render_security(request, user, change=True, error=str(exc), status=503)
+    return render_security(request, user, change=True, setup_key=setup_key, ticket=ticket)
 
 
 def render_storage(request, db, user, *, draft=None, preview=None, saved=False):
@@ -734,8 +1151,61 @@ def storage_update(request: Request, user: User, csrf: Annotated[str, Form()],
     return RedirectResponse("/settings/storage?saved=1", 303)
 
 
+def render_users(request, user, *, search="", page=1, saved=False, error=None, status=200):
+    from .app import context
+
+    with connect() as db:
+        accounts = db.execute("""
+            SELECT id, username, server_admin, must_change_password, disabled_at
+            FROM users WHERE strpos(lower(username), lower(%s)) > 0 OR %s = ''
+            ORDER BY lower(username), id LIMIT 51 OFFSET %s
+        """, (search, search, (page - 1) * 50)).fetchall()
+    response = context(request, "server_users.html", user=user, accounts=accounts[:50], search=search,
+                       page_number=page, has_more=len(accounts) > 50, saved=saved, error=error)
+    response.status_code = status
+    return response
+
+
+@router.get("/settings/users")
+def users_view(request: Request, user: User, q: Annotated[str, Query(max_length=64)] = "",
+               page: Annotated[int, Query(ge=1)] = 1, saved: bool = False):
+    require_server_admin(user)
+    return render_users(request, user, search=q.strip(), page=page, saved=saved)
+
+
+@router.post("/settings/users")
+def create_user(request: Request, user: User, csrf: Annotated[str, Form()],
+                username: Annotated[str, Form(max_length=64)], password: Annotated[str, Form(max_length=256)],
+                confirmation: Annotated[str, Form(max_length=256)],
+                role: Annotated[Literal["user", "administrator"], Form()]):
+    require_server_admin(user)
+    auth.csrf_check(user, csrf)
+    if request.url.scheme != "https" and not auth.local_setup(request):
+        raise HTTPException(403, "Для выдачи временного пароля откройте AuditLedger по HTTPS или напрямую на сервере.")
+    try:
+        auth.create_account(user["id"], username.strip(), password, confirmation, role == "administrator")
+    except HTTPException as exc:
+        return render_users(request, user, error=exc.detail, status=exc.status_code)
+    return RedirectResponse("/settings/users?saved=1", 303)
+
+
+@router.post("/settings/users/{account_id}")
+def update_user(request: Request, user: User, account_id: UUID, csrf: Annotated[str, Form()],
+                username: Annotated[str, Form(max_length=64)],
+                role: Annotated[Literal["user", "administrator"], Form()],
+                enabled: Annotated[bool, Form()]):
+    require_server_admin(user)
+    auth.csrf_check(user, csrf)
+    try:
+        auth.edit_account(user["id"], account_id, username.strip(), role == "administrator", enabled)
+    except HTTPException as exc:
+        return render_users(request, user, error=exc.detail, status=exc.status_code)
+    return RedirectResponse("/settings/users?saved=1", 303)
+
+
 @router.post("/settings/update/{kind}")
-def queue_update(kind: Literal["bdu", "bda", "cve", "oval", "software"], user: User,
+def queue_update(kind: Literal["bdu", "bda", "cve", "nvd-cve", "nvd-cpe", "nvd-match", "oval", "software"],
+                 user: User,
                  csrf: Annotated[str, Form()], package: Annotated[str, Form(max_length=128)] = "",
                  via: Annotated[Literal["default", "mirror", "fstec"], Form()] = "default",
                  profile: Annotated[str, Form(max_length=63)] = ""):
@@ -745,9 +1215,14 @@ def queue_update(kind: Literal["bdu", "bda", "cve", "oval", "software"], user: U
     auth.csrf_check(user, csrf)
     if via == "fstec" and (kind != "oval" or package or profile or not maintenance.configured_path("AUDIT_UPDATE_ROOT")):
         raise HTTPException(422, "Источник ФСТЭК доступен только для обновления OVAL.")
-    mirrored = (kind == "oval" and profile in update_mirror.oval_indexes()) if profile else kind in update_mirror.available()
-    if via == "mirror" and (package or not mirrored):
-        raise HTTPException(422, "Для этого источника нет пакета в локальном зеркале.")
+    if via == "mirror":
+        if package:
+            raise HTTPException(422, "Выберите один источник обновления.")
+        try:
+            directory, trust = update_mirror.connection()
+            update_mirror.package(directory, kind, profile or None, trust_dir=trust)
+        except (ValueError, OSError) as exc:
+            raise HTTPException(422, "Пакет зеркала отсутствует или не прошёл проверку.") from exc
     if via == "default" and (package or kind in {"oval", "software"}) and package not in maintenance.available(kind):
         raise HTTPException(422, "Выберите пакет из каталога обновлений на сервере.")
     with connect() as db:
@@ -755,4 +1230,4 @@ def queue_update(kind: Literal["bdu", "bda", "cve", "oval", "software"], user: U
         if via == "mirror" and profile:
             payload["profile"] = profile
         server_jobs.enqueue(db, kind, user["id"], payload=payload)
-    return RedirectResponse("/settings", 303)
+    return RedirectResponse("/settings#update-history" if via == "mirror" else "/settings", 303)

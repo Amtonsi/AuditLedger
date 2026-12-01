@@ -13,10 +13,11 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from hashlib import sha256
+from ipaddress import ip_network
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 from xml.etree.ElementTree import fromstring
 from zipfile import ZipFile
 
@@ -28,7 +29,7 @@ from psycopg.types.json import Jsonb
 
 from auditledger import auth, catalog, collect, consolidation, cve_baseline, export_signature, fleet_publish, maintenance
 from auditledger import managed_collectors, managed_inventory, managed_services, oval_evaluator, server_jobs
-from auditledger import retention, snapshot_storage, training
+from auditledger import retention, snapshot_storage, training, windows_audit
 from auditledger.__main__ import add_project, grant_role
 from auditledger.db import ROOT, connect, migrate, provision_runtime
 from auditledger.model import canonical
@@ -53,6 +54,129 @@ def until(check, timeout=15):
 
 @unittest.skipUnless(os.getenv("AUDIT_TEST_DATABASE_URL"), "dedicated PostgreSQL test instance required")
 class IntegrationTests(unittest.TestCase):
+    def test_folder_snapshot_workflow(self):
+        from test_windows_legacy import LegacyWindowsTest
+
+        project = add_project("Снимки и имена узлов", "owner")
+        folder = Path(self.logs.name) / "script-snapshots"
+        folder.mkdir()
+        key_path = Path(self.logs.name) / "offline-test.pem"
+        key = export_signature.create_key(key_path, "Сборщик контрольных снимков")
+        legacy = LegacyWindowsTest.xp_capture()
+        legacy["dns_name"] = "TEST-XP.audit.example."
+        legacy["coverage"]["services"] = "collected"
+        legacy["services"] = [{"name": "DemoService", "state": "Running", "start_mode": "Auto"}]
+        current = {"format": "auditledger-windows-offline/1", "platform": "windows", "sections": {},
+                   "dns_name": "control-10.audit.example",
+                   "inventory": {"platform": "windows", "os": "Microsoft Windows 10 Pro", "host": "CONTROL-10",
+                                 "release": "10.0.19045", "build": "19045", "revision": 4000,
+                                 "architecture": "64-bit", "role": "workstation", "product_type": 1}}
+        for address, data in (("192.0.2.11", legacy), ("192.0.2.12", {
+                **legacy, "host": "ПК-7", "dns_name": "пк-7.audit.example", "release": "6.1.7601", "build": "7601",
+                "os": "Microsoft Windows 7 Professional", "service_pack": 1}), ("192.0.2.13", current),
+                ("192.0.2.14", legacy)):
+            prepared = Path(self.logs.name) / "script-input.json"
+            prepared.write_bytes(canonical(data))
+            published, = fleet_publish.publish(prepared, folder, "windows", "windows-snapshot", address=address,
+                                               signing_key=key_path, project=project, source_id="lab-scripts")
+        published.write_bytes(published.read_bytes() + b" ")
+        self.node_manifest.write_text(json.dumps({"collections": [
+            {"id": "lab-scripts", "project_id": str(project), "name": "Контрольные снимки",
+             "path": str(folder), "collector_keys": [key.model_dump()]}
+        ]}), encoding="utf-8")
+        self.addCleanup(self.node_manifest.write_text, '{"sources":[]}', encoding="utf-8")
+        url = f"/projects/{project}/network/snapshot-folder"
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200, response.text[:500])
+        self.assertIn("v4-192.0.2.11.windows.windows-snapshot.json", response.text)
+        self.assertNotIn(str(folder), response.text)
+        self.assertEqual(self.client.get(url, params={"folder": "elsewhere"}).status_code, 404)
+        self.assertEqual(self.client.post(url, data={"csrf": "invalid", "folder": "lab-scripts"}).status_code, 403)
+        network_url = f"/projects/{project}/network"
+        observations = b'''<nmaprun scanner="nmap">
+          <host><status state="up"/><address addr="192.0.2.11" addrtype="ipv4"/>
+            <hostnames><hostname name="test-xp"/></hostnames></host>
+          <host><status state="up"/><address addr="192.0.2.13" addrtype="ipv4"/>
+            <hostnames><hostname name="control-10.other.example"/></hostnames></host>
+        </nmaprun>'''
+        self.assertEqual(self.client.post(network_url, data={"csrf": self.csrf, "source": "nmap"},
+                                          files={"report": ("observation.xml", observations)}).status_code, 303)
+        fields = {"csrf": self.csrf, "folder": "lab-scripts"}
+        self.assertEqual(self.client.post(url, data=fields).status_code, 303)
+        self.assertEqual(self.client.post(url, data=fields).status_code, 409)
+        with patch.dict(os.environ, {"AUDIT_NODE_SOURCES_FILE": str(self.node_manifest)}):
+            self.assertTrue(server_jobs.process_next())
+        page = self.client.get(url)
+        self.assertIn("Отчётов 3/4", page.text)
+        self.assertIn("Подпись относится к другому файлу", page.text)
+        with connect() as db:
+            rows = db.execute("""
+                SELECT id, report, transport FROM managed_inventory_snapshots
+                WHERE project_id = %s AND transport = 'offline' ORDER BY asset
+            """, (project,)).fetchall()
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[1]["report"]["build"], "7601")
+        self.assertEqual(rows[1]["report"]["node_identity"]["netbios_name"], "ПК-7")
+        self.assertEqual(rows[1]["report"]["node_identity"]["dns_name"], "пк-7".encode("idna").decode() + ".audit.example")
+        self.assertIn("windows_audit_incomplete", rows[2]["report"]["warnings"])
+        self.assertEqual(rows[2]["report"]["input_signature"]["name"], "Сборщик контрольных снимков")
+        self.assertEqual(rows[0]["report"]["node_identity"]["dns_name"], "test-xp.audit.example")
+        topology = self.client.get(network_url + "/topology").text
+        self.assertIn("test-xp.audit.example", topology)
+        self.assertIn("TEST-XP", topology)
+        self.assertIn("Имя DNS", topology)
+        self.assertIn("Имена узла расходятся", topology)
+        self.assertNotIn("192.0.2.12", topology)
+        self.assertIn(f"/managed-inventory?report={rows[0]['id']}", topology)
+        self.assertNotIn(f"/managed-inventory?report={rows[2]['id']}", topology)
+        report_url = f"/projects/{project}/network/managed-inventory"
+        report = self.client.get(report_url, params={"report": rows[0]["id"]})
+        self.assertEqual(report.status_code, 200)
+        self.assertIn("/network/snapshot-folder?run=", report.text)
+        download = f"{report_url}/{rows[0]['id']}/download"
+        self.assertTrue(self.client.get(download, params={"format": "pdf"}, timeout=30).content.startswith(b"%PDF-"))
+        html_report = self.client.get(download, params={"format": "html"})
+        self.assertIn("Сборщик контрольных снимков", html_report.text)
+        self.assertIn("DemoService", html_report.text)
+        self.assertNotIn("Подтверждённое соединение сервера", html_report.text)
+
+    def test_delete_task_keeps_pdf_and_saved_run(self):
+        from fastapi.testclient import TestClient
+        from auditledger.app import application
+
+        project = add_project("Task history after deletion", "owner")
+        path = f"/projects/{project}/tasks"
+        csrf = {"csrf": self.csrf}
+        self.assertEqual(self.client.post(path, data={**csrf, "name": "Retired task"}).status_code, 303)
+        with connect() as db:
+            task = db.execute("SELECT id FROM project_tasks WHERE project_id = %s", (project,)).fetchone()["id"]
+        endpoint = f"{path}/{task}/delete"
+        self.assertEqual(self.client.post(endpoint, data=csrf).status_code, 422)
+        self.assertEqual(self.client.post(f"{path}/{task}/start", data=csrf).status_code, 303)
+        with connect() as db:
+            run = db.execute("SELECT id FROM server_operations WHERE task_id = %s", (task,)).fetchone()["id"]
+        self.assertEqual(self.client.post(endpoint, data={**csrf, "confirmed": "1"}).status_code, 409)
+        with connect() as db:
+            result = {"known": 0, "received": 0, "range_size": 1, "counts": {}, "samples": []}
+            db.execute("""
+                UPDATE server_operations
+                SET status = 'completed', started_at = now(), finished_at = now(), result = %s WHERE id = %s
+            """, (Jsonb(result), run))
+        response = self.client.post(endpoint, data={**csrf, "confirmed": "1"})
+        self.assertEqual(response.status_code, 303)
+        self.assertIn("История запусков", self.client.get(path).text)
+        self.assertNotIn("Retired task</h3>", self.client.get(path).text)
+        self.assertIn("Retired task", self.client.get(path).text)
+        self.assertEqual(self.client.post(f"{path}/{task}/start", data=csrf).status_code, 404)
+        with patch.dict(os.environ, {"AUDIT_EXPORT_ENCRYPTION_REQUIRED": "1"}), \
+                TestClient(application, base_url="https://localhost", follow_redirects=False, client=("192.0.2.88", 9000)) as browser:
+            self.assertEqual(browser.post("/login", data={"username": "owner", "password": self.password}).status_code, 303)
+            report = browser.get(f"{path}/reports/{run}", params={"format": "pdf"})
+            self.assertEqual(report.status_code, 200)
+            self.assertEqual(report.headers["content-type"], "application/pdf")
+            self.assertIn('.pdf"', report.headers["content-disposition"])
+            self.assertTrue(report.content.startswith(b"%PDF-"))
+
     def test_linux_cpe_fallback_respects_the_active_catalog_and_exact_leaf(self):
         from auditledger import linux_cpe
 
@@ -74,6 +198,27 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(evaluated["revision"], "fixture-cpe")
             self.assertEqual([(item["id"], item["status"]) for item in evaluated["findings"]],
                              [("CVE-2099-50001", "probable")])
+            product_id, match_id = str(uuid4()), str(uuid4())
+            criterion = {"criteria": cpe.replace(":24.04:", ":*:"), "versionEndIncluding": "24.04"}
+            entries = (("nvd-cpe", "cpe", product_id, {"cpeName": cpe, "deprecated": False}),
+                       ("nvd-match", "cpe_match", match_id,
+                        {**criterion, "status": "Active", "matches": [{"cpeName": cpe, "cpeNameId": product_id}]}))
+            for index, (source, kind, external_id, normalized) in enumerate(entries, 6):
+                revision_id = db.execute("""
+                    INSERT INTO catalog_revisions(source, content_sha256, revision_label, coverage)
+                    VALUES (%s, %s, 'fixture-dictionary', 'selection') RETURNING id
+                """, (source, str(index) * 64)).fetchone()["id"]
+                db.execute("INSERT INTO catalog_documents VALUES (%s, 'link.json', 'https://nvd.nist.gov/', %s, %s)",
+                           (revision_id, b"fixture", "4" * 64))
+                db.execute("UPDATE catalog_sources SET active_revision = %s WHERE name = %s", (revision_id, source))
+                db.execute("INSERT INTO catalog_records VALUES (%s, %s, %s, %s, 'link.json', %s)",
+                           (revision_id, external_id, kind, Jsonb(normalized), "5" * 64))
+            linked = {"operator": "OR", "cpeMatch": [{**criterion, "vulnerable": True,
+                                                      "matchCriteriaId": match_id.upper()}]}
+            db.execute("INSERT INTO catalog_records VALUES (%s, 'CVE-2099-50003', 'vulnerability', %s, 'cpe.json', %s)",
+                       (revision, Jsonb({"configurations": [{"nodes": [linked]}]}), "5" * 64))
+            self.assertEqual([item["id"] for item in linux_cpe.evaluate(db, cpe)["findings"]],
+                             ["CVE-2099-50001", "CVE-2099-50003"])
 
     def test_project_report_template_is_fixed_at_enqueue_and_scoped(self):
         from fastapi.testclient import TestClient
@@ -87,7 +232,8 @@ class IntegrationTests(unittest.TestCase):
         templates = path + "/report-templates"
         form = {"csrf": self.csrf, "name": "Выпуск для руководителя", "sections": ["catalogs"]}
         with patch.dict(os.environ, {"AUDIT_REPORT_EXPORT_ROOT": str(directory.resolve())}), \
-                TestClient(application, base_url=self.base, cookies=self.client.cookies, follow_redirects=False) as client:
+                TestClient(application, base_url=self.base, client=("127.0.0.1", 5500),
+                           cookies=self.client.cookies, follow_redirects=False) as client:
             saved = client.post(templates, data=form)
             self.assertEqual(saved.status_code, 303, saved.text)
             self.assertIn(form["name"], client.get(templates).text)
@@ -176,6 +322,50 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(self.client.get(path, params={**selection, "format": "pdf"}).content.startswith(b"%PDF-"))
         self.assertEqual(self.client.get(f"/projects/{self.project}/tasks/compare", params=selection).status_code, 404)
 
+    def test_managed_snapshot_search_subnet_and_page_order(self):
+        project = add_project("Поиск снимков", "owner")
+        path = f"/projects/{project}/network/managed-inventory"
+        with connect() as db:
+            actor = db.execute("SELECT id FROM users WHERE username = 'owner'").fetchone()["id"]
+            for target in (project, self.other):
+                task = db.execute("""
+                    INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform, interval_minutes)
+                    VALUES (%s, %s, %s, 'QA', 'inventory', 'windows', 0) RETURNING id
+                """, (target, actor, actor)).fetchone()["id"]
+                run = db.execute("""
+                    INSERT INTO server_operations(kind, project_id, task_id, requested_by, status, payload)
+                    VALUES ('task', %s, %s, %s, 'queued', '{}') RETURNING id
+                """, (target, task, actor)).fetchone()["id"]
+                if target == project:
+                    rows = [(f"192.0.2.{host}", f"узел-{host:03}") for host in range(1, 54)]
+                    rows.append(("2001:db8:23::1", "ipv6-test"))
+                else:
+                    rows = [("192.0.2.200", "isolated-test")]
+                for asset, hostname in rows:
+                    db.execute("""
+                        INSERT INTO managed_inventory_snapshots(project_id, operation_id, asset, hostname, platform,
+                                                                transport, identity, report, sha256)
+                        VALUES (%s, %s, %s, %s, 'windows', 'winrm', 'AuditLedger', '{}', %s)
+                    """, (target, run, asset, hostname, "1" * 64))
+
+        def hosts(page):
+            self.assertEqual(page.status_code, 200)
+            return re.findall(r'<td><code>([^<]+)</code></td>', page.text)
+
+        params = {"q": "УЗЕЛ", "subnet": "192.0.2.8/24", "sort": "subnet_asc"}
+        first = self.client.get(path, params=params)
+        self.assertEqual(hosts(first), [f"192.0.2.{host}" for host in range(1, 51)])
+        next_link = re.search(r'<a href="([^"]+)" rel="next">', first.text)[1].replace("&amp;", "&")
+        self.assertIn("subnet=192.0.2.8%2F24", next_link)
+        self.assertEqual(hosts(self.client.get(next_link)), ["192.0.2.51", "192.0.2.52", "192.0.2.53"])
+        latest = self.client.get(path, params={**params, "sort": "subnet_desc"})
+        self.assertEqual(hosts(latest), [f"192.0.2.{host}" for host in range(53, 3, -1)])
+        self.assertEqual(hosts(self.client.get(path, params={"q": "192.0.2.2"})), ["192.0.2.2"])
+        self.assertEqual(hosts(self.client.get(path, params={"subnet": "2001:DB8:23::/64"})), ["2001:db8:23::1"])
+        invalid = self.client.get(path, params={"subnet": "192.0.2.0/99"})
+        self.assertEqual(hosts(invalid), [])
+        self.assertIn("Укажите подсеть в формате CIDR", invalid.text)
+
     def test_task_at_local_time_exports_once_to_configured_directory(self):
         from fastapi.testclient import TestClient
         from auditledger.app import application
@@ -187,7 +377,8 @@ class IntegrationTests(unittest.TestCase):
         project = add_project("Проверка заданий по дате", "owner")
         path = f"/projects/{project}/tasks"
         with patch.dict(os.environ, {"AUDIT_REPORT_EXPORT_ROOT": str(directory.resolve())}), \
-                TestClient(application, base_url=self.base, cookies=self.client.cookies, follow_redirects=False) as client:
+                TestClient(application, base_url=self.base, client=("127.0.0.1", 5500),
+                           cookies=self.client.cookies, follow_redirects=False) as client:
             form = {"csrf": self.csrf, "name": "Выгрузка по времени", "start_at": "2099-01-01T09:30",
                     "timezone": "Asia/Irkutsk", "export_directory": "nightly", "export_format": "xml"}
             response = client.post(path, data={**form, "export_directory": "../escape"})
@@ -324,14 +515,16 @@ class IntegrationTests(unittest.TestCase):
             otp = mfa.totp(seed, clock.return_value // 30)
             self.assertEqual(browser.post("/login", data={**credentials, "otp": otp}).status_code, 303)
             csrf = browser.get("/api/v1/session").json()["csrf"]
-            self.assertIn("Сделать MFA обязательной", browser.get(route).text)
+            self.assertIn('aria-checked="false"', browser.get(route).text)
+            self.assertIn("Включить требование MFA", browser.get(route + "?change=1").text)
             form = {"mode": "required", "password": password, "csrf": csrf, "otp": otp}
             self.assertEqual(browser.post(route, data={**form, "csrf": "invalid"}).status_code, 403)
             self.assertEqual(browser.post(route, data=form).status_code, 422)
             clock.return_value += 30
             form["otp"] = mfa.totp(seed, clock.return_value // 30)
             self.assertEqual(browser.post(route, data=form).status_code, 303)
-            self.assertIn("Сделать MFA необязательной", browser.get(route).text)
+            self.assertIn('aria-checked="true"', browser.get(route).text)
+            self.assertIn("Отключить требование MFA", browser.get(route + "?change=1").text)
             self.assertEqual(project.get("/api/v1/session").status_code, 401)
             self.assertEqual(project.post("/login", data=delegated_credentials).headers["location"], "/account/mfa")
             clock.return_value += 30
@@ -361,6 +554,381 @@ class IntegrationTests(unittest.TestCase):
         cls.client.cookies.set(auth.COOKIE, token, domain="127.0.0.1", path="/")
         cls.csrf = cls.client.get("/api/v1/session").json()["csrf"]
         cls.auth_headers = {"X-CSRF-Token": cls.csrf}
+
+    def test_web_first_mfa_switch_and_user_management(self):
+        from fastapi.testclient import TestClient
+        from auditledger import audit_accounts, mfa
+        from auditledger.app import application
+
+        self.addCleanup(self.reset_mfa_policy)
+        url = "https://localhost"
+        name, target = "web-settings-admin", "web-settings-new-user"
+        password, initial, changed = (secrets.token_urlsafe(24) for _ in range(3))
+        with connect() as db:
+            db.execute("INSERT INTO users(username, password_hash, server_admin) VALUES (%s, %s, true)",
+                       (name, auth.make_password(password)))
+        key = Path(self.logs.name) / "web-settings-mfa.key"
+        snapshot_storage.create_key(key)
+        settings = {"AUDIT_MFA_KEY_FILE": str(key), "AUDIT_ADMIN_MFA_REQUIRED": "0"}
+        with patch.dict(os.environ, settings), \
+                TestClient(application, base_url=url, follow_redirects=False, client=("192.0.2.91", 9001)) as admin, \
+                TestClient(application, base_url=url, follow_redirects=False, client=("192.0.2.92", 9002)) as employee:
+            credentials = {"username": name, "password": password}
+            self.assertEqual(admin.post("/login", data=credentials).status_code, 303)
+            csrf = admin.get("/api/v1/session").json()["csrf"]
+            policy = "/settings/security"
+            enrollment = policy + "/mfa/connect"
+            self.assertIn('aria-checked="false"', admin.get(policy).text)
+            self.assertIn("Получить ключ", admin.get(policy + "?change=1").text)
+            self.assertEqual(admin.post(enrollment, data={"csrf": "wrong", "password": password}).status_code, 403)
+            start = admin.post(enrollment, data={"csrf": csrf, "password": password})
+            self.assertEqual(start.status_code, 200)
+            self.assertEqual(start.headers["cache-control"], "no-store")
+            self.assertIn('aria-checked="false"', start.text)
+            encoded = re.search(r'id="mfa-setup-key"[^>]+value="([A-Z2-7]+)"', start.text)[1]
+            ticket = re.search(r'name="ticket" value="([^"]+)"', start.text)[1]
+            secret = base64.b32decode(encoded)
+            now = int(time.time()) // 30
+            previous, code = (mfa.totp(secret, step) for step in (now - 1, now))
+            invalid = next(f"{i:06d}" for i in range(3) if f"{i:06d}" not in {previous, code})
+            details = {"csrf": csrf, "password": password, "ticket": ticket}
+            self.assertEqual(admin.post(enrollment, data={**details, "otp": invalid}).status_code, 422)
+            self.assertIn('aria-checked="false"', admin.get(policy).text)
+            confirmed = admin.post(enrollment, data={**details, "otp": code})
+            self.assertEqual(confirmed.status_code, 200)
+            self.assertIn('aria-checked="true"', confirmed.text)
+            self.assertIn("Резервные коды входа", confirmed.text)
+            self.assertNotIn(encoded, confirmed.text)
+            self.assertNotIn("Резервные коды входа", admin.get(policy).text)
+            self.assertEqual(admin.post(enrollment, data={**details, "otp": code}).status_code, 409)
+            with patch.object(mfa.time, "time", return_value=(now + 1) * 30):
+                disable = admin.post(policy, data={"csrf": csrf, "password": password, "mode": "optional",
+                                                   "otp": mfa.totp(secret, now + 1)})
+            self.assertEqual(disable.status_code, 303)
+            self.assertIn('aria-checked="false"', admin.get(policy).text)
+
+            users = "/settings/users"
+            creation = {"csrf": csrf, "username": target, "role": "user", "password": initial,
+                        "confirmation": initial}
+            self.assertEqual(employee.get(users).status_code, 401)
+            self.assertIn("Создать проект", admin.get("/").text)
+            created_project = admin.post("/projects", data={"csrf": csrf, "name": "Web Settings Project"})
+            self.assertEqual(created_project.status_code, 303)
+            self.assertIn("Web Settings Project", admin.get(created_project.headers["location"]).text)
+            tasks = created_project.headers["location"] + "/tasks"
+            self.assertEqual(admin.post(tasks + "/subnets", data={"csrf": csrf,
+                                                                 "subnets": "192.0.2.0/26\n2001:db8::/64"}).status_code, 303)
+            self.assertIn('value="192.0.2.0/26"', admin.get(tasks).text)
+            self.assertIn('value="2001:db8::/64"', admin.get(tasks).text)
+            draft = {"csrf": csrf, "name": "Test subnet", "scope": "203.0.113.3"}
+            self.assertEqual(admin.post(tasks, data={**draft, "scope_preset": "203.0.113.0/26"}).status_code, 422)
+            self.assertEqual(admin.post(tasks, data={**draft, "scope_preset": "192.0.2.0/26"}).status_code, 303)
+            self.assertIn("192.0.2.0/26", admin.get(tasks).text)
+            with patch.dict(os.environ, {snapshot_storage.KEY_SETTING: str(key)}):
+                profile = {"csrf": csrf, "name": "QA operator", "username": "AuditOnly", "password": initial}
+                self.assertEqual(admin.post(tasks + "/audit-accounts", data=profile).status_code, 303)
+                view = admin.get(tasks).text
+                self.assertIn("QA operator", view)
+                self.assertNotIn(initial, view)
+                self.assertIn('<option value="managed_inventory">Аудит</option>', admin.get(tasks).text)
+                with connect() as db:
+                    project_id = UUID(created_project.headers["location"].rsplit("/", 1)[-1])
+                    account = next(iter(audit_accounts.listing(db, project_id).values()))
+                    encrypted = db.execute("SELECT encrypted_password FROM audit_accounts WHERE id = %s",
+                                           (account["id"],)).fetchone()["encrypted_password"]
+                    self.assertNotIn(initial.encode(), bytes(encrypted))
+                draft = {"csrf": csrf, "name": "QA group", "account": str(account["id"])}
+                with patch.dict(os.environ, {"AUDIT_MANAGED_INVENTORY_FILE": ""}):
+                    saved = admin.post(tasks + "/inventory-groups", data=draft)
+                    self.assertEqual(saved.status_code, 303)
+                    view = admin.get(saved.headers["location"]).text
+                    self.assertIn('id="task-inventory-groups" class="task-window-editor" open', view)
+                    self.assertIn("Группа сохранена.", view)
+                    self.assertIn("QA group · Черновик", view)
+                    self.assertIn('id="task-inventory-groups" class="task-window-editor" open', admin.get(tasks + "?groups=1").text)
+                    self.assertIn('aria-label="Удалить группу QA group"', view)
+                    missing = admin.post(tasks + "/inventory-groups", data={**draft, "account": str(uuid4())})
+                    self.assertEqual(missing.status_code, 422)
+                    self.assertIn("Эта учётная запись недоступна.", missing.text)
+                with connect() as db:
+                    group = db.execute("SELECT inventory_groups FROM projects WHERE id = %s",
+                                       (project_id,)).fetchone()["inventory_groups"][0]
+                    self.assertEqual(group["account"], str(account["id"]))
+                    self.assertEqual(group["option"], "")
+                saved_task = {"csrf": csrf, "name": "QA group task", "mode": "managed_inventory",
+                              "scope": "192.0.2.0/26", "inventory_group": group["id"], "interval": "60"}
+                with patch.dict(os.environ, {"AUDIT_MANAGED_INVENTORY_FILE": ""}):
+                    created = admin.post(tasks, data=saved_task)
+                    self.assertEqual(created.status_code, 303)
+                    view = admin.get(created.headers["location"]).text
+                    self.assertIn(f'<option value="{group["id"]}">QA group · черновик</option>', view)
+                    self.assertIn("Подключите профиль доступа в настройках группы", view)
+                    with connect() as db:
+                        saved = db.execute("""
+                            SELECT id, next_at, inventory_group, interval_minutes FROM project_tasks
+                            WHERE project_id = %s AND name = %s
+                        """, (project_id, saved_task["name"])).fetchone()
+                    task_id = saved["id"]
+                    self.assertIn(f'disabled aria-describedby="audit-setup-{task_id}">Запустить</button>', view)
+                    self.assertIn(f'?edit={task_id}&amp;groups=1#task-inventory-groups', view)
+                    self.assertEqual(saved["inventory_group"], group["id"])
+                    self.assertEqual(saved["interval_minutes"], 60)
+                    self.assertIsNone(saved["next_at"])
+                    self.assertIn(f'<option value="{group["id"]}" selected>QA group · черновик</option>',
+                                  admin.get(tasks, params={"edit": task_id}).text)
+                    for action in ("start", "resume"):
+                        self.assertEqual(admin.post(tasks + f"/{task_id}/{action}", data={"csrf": csrf}).status_code, 409)
+                    with connect() as db:
+                        self.assertIsNone(db.execute("SELECT 1 FROM server_operations WHERE task_id = %s",
+                                                     (task_id,)).fetchone())
+                configuration = Path(self.logs.name) / "web-inventory-profile.json"
+                configuration.write_text(json.dumps({"groups": [{
+                    "id": "qa-approved", "project_id": str(project_id), "name": "Approved Windows",
+                    "networks": ["192.0.2.0/26", "192.0.2.64/26"],
+                    "windows": {"transport": "winrm", "username": "AuditOnly", "dns_suffixes": ["qa.example"],
+                                "password_file": str(configuration.with_suffix(".secret"))},
+                }]}), encoding="utf-8")
+                with patch.dict(os.environ, {"AUDIT_MANAGED_INVENTORY_FILE": str(configuration)}):
+                    selection = {"csrf": csrf, "name": "QA group", "group_id": group["id"],
+                                 "option": "qa-approved|192.0.2.0/26", "account": str(account["id"])}
+                    self.assertNotIn(group["id"], managed_inventory.groups_for(project_id))
+                    self.assertEqual(admin.post(tasks + "/audit-accounts", data={**profile,
+                                                                                  "name": "QA mismatch",
+                                                                                  "username": "OtherLogin"}).status_code, 303)
+                    with connect() as db:
+                        other = next(key for key, row in audit_accounts.listing(db, project_id).items()
+                                     if row["username"] == "OtherLogin")
+                    wrong = admin.post(tasks + "/inventory-groups", data={**selection, "account": other,
+                                                                            "name": "QA failed edit"})
+                    self.assertEqual(wrong.status_code, 422)
+                    self.assertIn("Для выбранного профиля нужна учётная запись с логином AuditOnly.", wrong.text)
+                    self.assertIn('value="QA failed edit"', wrong.text)
+                    self.assertNotIn(group["id"], managed_inventory.groups_for(project_id))
+                    self.assertEqual(admin.post(tasks + "/inventory-groups", data=selection).status_code, 303)
+                    attached = managed_inventory.groups_for(project_id)[group["id"]]
+                    self.assertEqual(attached.networks, ["192.0.2.0/26"])
+                    self.assertEqual(audit_accounts.password(*attached.windows._audit_account), initial)
+                    group_delete = tasks + f"/inventory-groups/{group['id']}/delete"
+                    self.assertEqual(admin.post(group_delete, data={"csrf": "wrong"}).status_code, 403)
+                    self.assertIn(f'{tasks}/{task_id}/start', admin.get(tasks).text)
+                    blocked = admin.post(group_delete, data={"csrf": csrf})
+                    self.assertEqual(blocked.status_code, 409)
+                    self.assertIn("Группа используется в задании «QA group task».", blocked.text)
+                    with connect() as db:
+                        past = db.execute("""
+                            UPDATE project_tasks SET scheduled_start = '2020-01-02 14:30:00+00', next_at = NULL WHERE id = %s
+                            RETURNING scheduled_start
+                        """, (task_id,)).fetchone()["scheduled_start"]
+                    edit_url = tasks + f"/{task_id}/edit"
+                    unavailable = admin.post(edit_url, data={**saved_task, "inventory_group": ""})
+                    self.assertEqual(unavailable.status_code, 422)
+                    self.assertIn("Для режима «Аудит» выберите группу в этом проекте.", unavailable.text)
+                    updated = admin.post(edit_url, data={**saved_task, "mode": "inventory", "start_at": "2020-01-02T14:30"})
+                    self.assertEqual(updated.status_code, 303)
+                    self.assertIn("Задание сохранено.", admin.get(updated.headers["location"]).text)
+                    with connect() as db:
+                        updated_task = db.execute("SELECT mode, scheduled_start, next_at FROM project_tasks WHERE id = %s",
+                                                  (task_id,)).fetchone()
+                    self.assertEqual(updated_task, {"mode": "inventory", "scheduled_start": past, "next_at": None})
+                    self.assertEqual(admin.post(tasks + f"/{task_id}/delete", data={"csrf": csrf, "confirmed": "1"}).status_code, 303)
+                    delete = tasks + f"/audit-accounts/{account['id']}/delete"
+                    self.assertIn('aria-label="Удалить учётную запись QA operator"', admin.get(tasks).text)
+                    self.assertEqual(admin.post(delete, data={"csrf": "wrong"}).status_code, 403)
+                    removed = admin.post(delete, data={"csrf": csrf})
+                    self.assertEqual(removed.status_code, 303)
+                    page = admin.get(removed.headers["location"]).text
+                    self.assertIn("Учётная запись удалена.", page)
+                    self.assertNotIn("QA operator", page)
+                    self.assertNotIn(group["id"], managed_inventory.groups_for(project_id))
+                    self.assertEqual(admin.post(delete, data={"csrf": csrf}).status_code, 404)
+                    erased = admin.post(group_delete, data={"csrf": csrf})
+                    self.assertEqual(erased.status_code, 303)
+                    page = admin.get(erased.headers["location"]).text
+                    self.assertIn("Группа удалена.", page)
+                    self.assertNotIn('aria-label="Удалить группу QA group"', page)
+                    self.assertEqual(admin.post(group_delete, data={"csrf": csrf}).status_code, 404)
+                with patch.dict(os.environ, {"AUDIT_MANAGED_INVENTORY_FILE": ""}), \
+                     patch.object(managed_collectors, "powershell", return_value="powershell.exe"):
+                    self.assertIn('value="web-winrm"', admin.get(tasks).text)
+                    self.assertEqual(admin.post(tasks + "/audit-accounts", data={**profile, "name": "QA domain",
+                                                                                  "username": r"CORP\AuditReader"}).status_code, 303)
+                    with connect() as db:
+                        domain_id = next(code for code, row in audit_accounts.listing(db, project_id).items()
+                                         if row["label"] == "QA domain")
+                    winrm = {"csrf": csrf, "name": "QA web Windows", "option": "web-winrm", "account": domain_id,
+                             "winrm_network": "10.42.0.0/24", "winrm_suffix": "corp.example"}
+                    response = admin.post(tasks + "/inventory-groups", data={**winrm, "winrm_network": "192.0.2.0/24"})
+                    self.assertEqual(response.status_code, 422)
+                    self.assertIn("частной IPv4-подсети", response.text)
+                    missing_account = admin.post(tasks + "/inventory-groups", data={**winrm, "account": ""})
+                    self.assertEqual(missing_account.status_code, 422)
+                    self.assertIn("доменную учётную запись", missing_account.text)
+                    self.assertEqual(admin.post(tasks + "/inventory-groups", data=winrm).status_code, 303)
+                    available, = managed_inventory.groups_for(project_id).values()
+                    self.assertEqual(available.networks, ["10.42.0.0/24"])
+                    self.assertIsNone(available.windows.password_file)
+                    self.assertEqual(audit_accounts.password(*available.windows._audit_account), initial)
+                    web_task = {**saved_task, "name": "QA web task", "inventory_group": available.id,
+                                "scope": "10.42.0.12", "interval": "0"}
+                    denied = admin.post(tasks, data={**web_task, "scope": "10.43.0.12"})
+                    self.assertEqual(denied.status_code, 422)
+                    self.assertEqual(admin.post(tasks, data=web_task).status_code, 303)
+                    with connect() as db:
+                        web_id = db.execute("SELECT id FROM project_tasks WHERE project_id = %s AND name = %s",
+                                            (project_id, web_task["name"])).fetchone()["id"]
+                    start = admin.post(tasks + f"/{web_id}/start", data={"csrf": csrf})
+                    self.assertEqual(start.status_code, 303)
+                    with connect() as db:
+                        queued = db.execute("SELECT status, payload FROM server_operations WHERE task_id = %s",
+                                            (web_id,)).fetchone()
+                    self.assertEqual(queued["status"], "queued")
+                    self.assertEqual(queued["payload"]["inventory_group_sha256"], managed_inventory.group_fingerprint(available))
+                    self.assertEqual(admin.post(tasks + f"/{web_id}/cancel", data={"csrf": csrf}).status_code, 303)
+                    self.assertEqual(admin.post(tasks + "/audit-accounts", data={**profile, "name": "QA local",
+                                                                                  "username": "LocalAudit"}).status_code, 303)
+                    with connect() as db:
+                        local_id = next(code for code, row in audit_accounts.listing(db, project_id).items()
+                                        if row["label"] == "QA local")
+                    self.assertIn('value="web-rpc"', admin.get(tasks).text)
+                    rpc = {"csrf": csrf, "name": "QA RPC", "option": "web-rpc", "account": local_id}
+                    self.assertEqual(admin.post(tasks + "/inventory-groups", data=rpc).status_code, 303)
+                    rpc_group = next(group for group in managed_inventory.groups_for(project_id).values()
+                                     if group.name == "QA RPC")
+                    self.assertEqual(rpc_group.windows.transport, "rpc")
+                    rpc_task = {**web_task, "name": "QA RPC task", "inventory_group": rpc_group.id}
+                    for scope in ("192.0.2.12", "127.0.0.1"):
+                        self.assertEqual(admin.post(tasks, data={**rpc_task, "scope": scope}).status_code, 422)
+                    self.assertEqual(admin.post(tasks, data=rpc_task).status_code, 303)
+                    with connect() as db:
+                        rpc_id = db.execute("SELECT id FROM project_tasks WHERE project_id = %s AND name = %s",
+                                            (project_id, rpc_task["name"])).fetchone()["id"]
+                    self.assertEqual(admin.post(tasks + f"/{rpc_id}/start", data={"csrf": csrf}).status_code, 303)
+                    fixture = json.dumps({"platform": "windows", "host": "WORKSTATION", "os": "Windows 10",
+                                          "role": "workstation", "release": "10.0.19045", "build": "19045",
+                                          "architecture": "64-bit", "warnings": ["software_unavailable"],
+                                          "software": [], "updates": ["KB1234"]}).encode("utf-8")
+                    with patch.object(managed_inventory, "rpc_computer", return_value=""), \
+                         patch.object(managed_collectors, "read_rpc", return_value=("collected", fixture)) as collect_rpc:
+                        self.assertTrue(server_jobs.process_next())
+                    collect_rpc.assert_called_once()
+                    profile, candidate = collect_rpc.call_args.args
+                    self.assertEqual((profile.username, candidate["asset"], candidate["computer"]),
+                                     ("LocalAudit", "10.42.0.12", ""))
+                    with connect() as db:
+                        row = db.execute("""
+                            SELECT s.*, o.result FROM managed_inventory_snapshots s
+                            JOIN server_operations o ON o.id = s.operation_id WHERE o.task_id = %s
+                        """, (rpc_id,)).fetchone()
+                    self.assertEqual((row["transport"], row["hostname"]), ("rpc", "WORKSTATION"))
+                    self.assertEqual(row["result"]["managed_inventory"]["outcomes"][0]["status"], "partial")
+
+                    range_task = {**rpc_task, "scope": "10.42.0.0/24", "parallelism": "1"}
+                    self.assertEqual(admin.post(tasks + f"/{rpc_id}/edit", data=range_task).status_code, 303)
+                    discovery = admin.post(tasks + f"/{rpc_id}/start", data={"csrf": csrf})
+                    self.assertEqual(discovery.status_code, 303)
+                    names = {"range_size": 256, "scheduled": 256, "checked": 256,
+                             "hosts": [{"asset": "10.42.0.12", "hostname": "lab-first"}]}
+                    with patch.object(managed_inventory, "discover", return_value=names) as resolve, \
+                         patch.object(managed_collectors, "read_rpc") as no_login, \
+                         patch.object(managed_collectors, "read_winrm") as no_winrm:
+                        self.assertTrue(server_jobs.process_next())
+                    self.assertTrue(resolve.call_args.kwargs["names_only"])
+                    no_login.assert_not_called()
+                    no_winrm.assert_not_called()
+                    discovery_page = admin.get(discovery.headers["location"])
+                    self.assertIn("Показаны имена из DNS.", discovery_page.text)
+                    self.assertIn("lab-first", discovery_page.text)
+
+                    inventory = tasks.removesuffix("/tasks") + "/network/coverage/inventory"
+                    upload = {"csrf": csrf, "kind": "cmdb", "name": "QA Windows registry"}
+                    hosts = b"IP,Hostname\n10.42.0.12,first\n10.42.0.13,second\n10.42.1.11,other\n10.42.0.14,\n"
+                    self.assertEqual(admin.post(inventory, data=upload, files={"inventory": ("nodes.csv", hosts)}).status_code, 303)
+                    with connect() as db:
+                        registry_id = next(iter(managed_inventory.rpc_registries(db, project_id)))
+                    group_endpoint = tasks + "/inventory-groups"
+                    binding = {**rpc, "group_id": rpc_group.id, "rpc_registry": registry_id}
+                    self.assertEqual(admin.post(group_endpoint, data=binding).status_code, 303)
+                    self.assertEqual(admin.post(tasks + f"/{rpc_id}/start", data={"csrf": csrf}).status_code, 303)
+
+                    def rpc_fixture(_profile, target):
+                        metadata = {**json.loads(fixture), "host": target["computer"].upper()}
+                        return "collected", json.dumps(metadata).encode()
+
+                    with patch.object(managed_collectors, "read_winrm", return_value=("unavailable", None)), \
+                         patch.object(managed_collectors, "read_rpc", side_effect=rpc_fixture) as collect_range:
+                        self.assertTrue(server_jobs.process_next())
+                    self.assertEqual({(call.args[1]["asset"], call.args[1]["computer"]) for call in collect_range.call_args_list},
+                                     {("10.42.0.12", "first"), ("10.42.0.13", "second")})
+                    with connect() as db:
+                        last = db.execute("SELECT result FROM server_operations WHERE task_id = %s ORDER BY created_at DESC LIMIT 1",
+                                          (rpc_id,)).fetchone()["result"]["managed_inventory"]
+                    self.assertEqual((last["range_size"], last["scheduled"], last["checked"], last["received"]), (256, 2, 2, 2))
+                    for scope in ("", "10.0.0.0/8"):
+                        self.assertEqual(admin.post(tasks + f"/{rpc_id}/edit", data={**rpc_task, "scope": scope}).status_code, 303)
+                        self.assertEqual(admin.post(tasks + f"/{rpc_id}/start", data={"csrf": csrf}).status_code, 303)
+                        with patch.object(managed_collectors, "read_winrm", return_value=("unavailable", None)), \
+                             patch.object(managed_collectors, "read_rpc", side_effect=rpc_fixture) as collect_all:
+                            self.assertTrue(server_jobs.process_next())
+                        self.assertEqual({call.args[1]["asset"] for call in collect_all.call_args_list},
+                                         {"10.42.0.12", "10.42.0.13", "10.42.1.11"})
+
+                    authorized = managed_inventory.groups_for(project_id)[rpc_group.id]
+                    windows_target = {"asset": "10.42.0.12", "hostname": "first", "computer": "first", "addresses": ["10.42.0.12"]}
+                    networks = tuple(map(ip_network, authorized.networks))
+                    with patch.object(managed_collectors, "read_winrm", return_value=("denied", None)), \
+                         patch.object(managed_collectors, "read_rpc", side_effect=rpc_fixture) as retry:
+                        outcome, report, _ = managed_inventory.collect_host(windows_target, authorized.profiles("windows"), networks)
+                    self.assertEqual((outcome["winrm_status"], outcome["transport"], report["host"]), ("denied", "rpc", "FIRST"))
+                    retry.assert_called_once()
+                    with patch.object(managed_collectors, "read_winrm", return_value=("untrusted", None)), \
+                         patch.object(managed_collectors, "read_rpc") as no_retry:
+                        outcome, report, _ = managed_inventory.collect_host(windows_target, authorized.profiles("windows"), networks)
+                    self.assertEqual((outcome["status"], outcome["transport"], report), ("untrusted", "winrm", None))
+                    no_retry.assert_not_called()
+
+                    _, response = rpc_fixture(authorized.windows, windows_target)
+                    full = {**json.loads(response), "software_coverage": {"registry": {"status": "complete"}}}
+                    with patch.object(managed_collectors, "read_winrm", return_value=("collected", json.dumps(full).encode())) as use_winrm, \
+                         patch.object(managed_collectors, "read_rpc") as skip_rpc, \
+                         patch.object(windows_audit, "collect_sections", return_value={"sections": {}}) as collect_facts:
+                        outcome, report, _ = managed_inventory.collect_host(windows_target, authorized.profiles("windows"), networks)
+                    self.assertEqual(outcome["transport"], "winrm")
+                    self.assertIn("audit", report)
+                    use_winrm.assert_called_once_with(authorized.windows, windows_target, workgroup=True)
+                    collect_facts.assert_called_once()
+                    skip_rpc.assert_not_called()
+                    changed = hosts + b"10.42.0.15,unapproved\n"
+                    self.assertEqual(admin.post(inventory, data=upload, files={"inventory": ("nodes.csv", changed)}).status_code, 303)
+                    self.assertNotIn(rpc_group.id, managed_inventory.groups_for(project_id))
+                    self.assertEqual(admin.post(tasks + f"/{rpc_id}/start", data={"csrf": csrf}).status_code, 409)
+            self.assertEqual(admin.post(users, data=creation).status_code, 303)
+            self.assertEqual(admin.post(users, data=creation).status_code, 409)
+            self.assertIn("Ожидает смены пароля", admin.get(users + "?q=" + target).text)
+            with connect() as db:
+                account_id = db.execute("SELECT id FROM users WHERE username = %s", (target,)).fetchone()["id"]
+            user_login = {"username": target, "password": initial}
+            self.assertEqual(employee.post("/login", data=user_login).headers["location"], "/account")
+            self.assertEqual(employee.get("/api/v1/projects").status_code, 403)
+            account = employee.get("/account")
+            setup_csrf = re.search(r'name="csrf" value="([^"]+)"', account.text)[1]
+            self.assertEqual(employee.post("/account/password", data={"csrf": setup_csrf, "current": initial,
+                                                                       "new": changed, "confirmation": changed}).status_code, 303)
+            self.assertEqual(employee.post("/login", data=user_login).status_code, 401)
+            self.assertEqual(employee.post("/login", data={**user_login, "password": changed}).status_code, 303)
+            self.assertEqual(employee.get(users).status_code, 403)
+            self.assertEqual(employee.post("/projects", data={"csrf": csrf, "name": "Denied"}).status_code, 403)
+            with patch.dict(os.environ, {"AUDIT_SHARED_PROJECTS": "1"}):
+                shared = next(p for p in employee.get("/api/v1/projects").json() if p["name"] == "Web Settings Project")
+                self.assertEqual(shared["role"], "observer")
+                self.assertEqual(employee.get(created_project.headers["location"]).status_code, 200)
+                employee_csrf = employee.get("/api/v1/session").json()["csrf"]
+                assets = f"/api/v1/projects/{shared['id']}/assets"
+                self.assertEqual(employee.post(assets, headers={"X-CSRF-Token": employee_csrf},
+                                               json={"label": "Read-only project"}).status_code, 403)
+            block = {"csrf": csrf, "username": target + "-renamed", "role": "user", "enabled": "false"}
+            self.assertEqual(admin.post(f"{users}/{account_id}", data=block).status_code, 303)
+            self.assertEqual(employee.get("/account").status_code, 401)
+            self.assertIn("Заблокирован", admin.get(users + "?q=" + block["username"]).text)
 
     def test_https_session_uses_host_cookie_and_protects_response(self):
         from fastapi.testclient import TestClient
@@ -458,7 +1026,7 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(first.post("/login", data={**data, "password": password}).status_code, 303)
             cookie = first.cookies[auth.COOKIE]
             with connect() as db:
-                db.execute("UPDATE sessions SET last_seen_at = now() - interval '31 minutes' WHERE token_hash = %s",
+                db.execute("UPDATE sessions SET last_seen_at = now() - interval '5 minutes 1 second' WHERE token_hash = %s",
                            (auth.sha256(cookie.encode()),))
             self.assertEqual(first.get("/account").status_code, 401)
             self.assertEqual(first.post("/login", data={**data, "password": password}).status_code, 303)
@@ -475,6 +1043,70 @@ class IntegrationTests(unittest.TestCase):
             account_events = {event["event"] for event in auth.security_events(200) if event["username"] == username}
             self.assertTrue({"password_changed", "login_failed", "sessions_revoked",
                              "account_disabled", "account_enabled"} <= account_events)
+
+    def test_configurable_session_timeout_and_browser_activity(self):
+        from fastapi.testclient import TestClient
+        from auditledger.app import application
+
+        def set_last_seen(client, seconds):
+            cookie = client.cookies[auth.COOKIE]
+            with connect() as db:
+                return db.execute("""
+                    UPDATE sessions SET last_seen_at = now() - make_interval(secs => %s)
+                    WHERE token_hash = %s RETURNING last_seen_at
+                """, (seconds, auth.sha256(cookie.encode()))).fetchone()["last_seen_at"]
+
+        username = "session-policy-admin"
+        with connect() as db:
+            admin_id = db.execute("INSERT INTO users(username, password_hash, server_admin) VALUES (%s, %s, true) RETURNING id",
+                                  (username, auth.make_password(self.password))).fetchone()["id"]
+
+        def reset_policy():
+            with connect() as db:
+                auth.set_idle_minutes(db, admin_id, 5)
+
+        self.addCleanup(reset_policy)
+        settings = {"base_url": "http://localhost", "follow_redirects": False, "client": ("127.0.0.19", 5555)}
+        with TestClient(application, **settings) as admin, TestClient(application, **settings) as reader:
+            for browser, name in ((admin, username), (reader, "reader")):
+                self.assertEqual(browser.post("/login", data={"username": name, "password": self.password}).status_code, 303)
+            csrf = admin.get("/api/v1/session").json()["csrf"]
+            reader_csrf = reader.get("/api/v1/session").json()["csrf"]
+            settings_page = admin.get("/settings/security")
+            self.assertIn('value="5" aria-describedby="idle-minutes-help"', settings_page.text)
+            self.assertIn("/static/session.js", settings_page.text)
+            self.assertIn("connect-src 'self'", settings_page.headers["content-security-policy"])
+            update = "/settings/security/session-timeout"
+            self.assertEqual(reader.post(update, data={"minutes": 6, "csrf": reader_csrf}).status_code, 403)
+            self.assertEqual(admin.post(update, data={"minutes": 6, "csrf": "invalid"}).status_code, 403)
+            self.assertEqual(admin.post(update, data={"minutes": 0, "csrf": csrf}).status_code, 422)
+            self.assertEqual(admin.post(update, data={"minutes": 481, "csrf": csrf}).status_code, 422)
+
+            activity = "/session/activity"
+            headers = {"X-CSRF-Token": reader_csrf}
+            seen = set_last_seen(reader, 285)
+            self.assertEqual(reader.get(activity).status_code, 403)
+            self.assertEqual(reader.post(activity, data={"csrf": "invalid"}).status_code, 403)
+            status = reader.get(activity, headers=headers)
+            self.assertEqual(status.status_code, 200)
+            self.assertLessEqual(status.json()["seconds_left"], 15)
+            with connect() as db:
+                current = db.execute("SELECT last_seen_at FROM sessions WHERE csrf = %s", (reader_csrf,)).fetchone()
+                self.assertEqual(current["last_seen_at"], seen)
+            self.assertGreater(reader.post(activity, data={"csrf": reader_csrf}).json()["seconds_left"], 299)
+
+            set_last_seen(reader, 301)
+            self.assertEqual(reader.get(activity, headers=headers).status_code, 401)
+            longer = admin.post(update, data={"minutes": 10, "csrf": csrf})
+            self.assertEqual(longer.status_code, 303)
+            self.assertIn('value="10" aria-describedby="idle-minutes-help"', admin.get(longer.headers["location"]).text)
+            self.assertEqual(reader.post(activity, data={"csrf": reader_csrf}).status_code, 401)
+            self.assertIn("Сеанс завершён. Войдите снова.", reader.get("/?session=expired").text)
+            self.assertEqual(reader.post("/login", data={"username": "reader", "password": self.password}).status_code, 303)
+            reader_csrf = reader.get("/api/v1/session").json()["csrf"]
+            set_last_seen(reader, 70)
+            self.assertEqual(admin.post(update, data={"minutes": 1, "csrf": csrf}).status_code, 303)
+            self.assertEqual(reader.get(activity, headers={"X-CSRF-Token": reader_csrf}).status_code, 401)
 
     def test_browser_login_preserves_same_origin(self):
         with httpx.Client(base_url=self.base, trust_env=False) as browser:
@@ -550,6 +1182,13 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("пропущено строк без IP 1", before.text)
         self.assertIn("192.0.2.170–192.0.2.173", before.text)
         self.assertIn("198.51.100.55", self.client.get(page, params={"scope": "198.51.100.55"}).text)
+        topology_page = self.client.get(root + "/topology")
+        self.assertEqual(topology_page.status_code, 200)
+        self.assertIn("ad-host", topology_page.text)
+        self.assertIn("lease-host", topology_page.text)
+        self.assertIn("other-zone", topology_page.text)
+        self.assertIn("Реестры узлов", topology_page.text)
+        self.assertIn("<dt>Связи</dt><dd>0</dd>", topology_page.text)
         with connect() as db:
             db.execute("""
                 UPDATE network_inventory_feeds SET imported_at = now() - interval '25 hours'
@@ -737,6 +1376,7 @@ class IntegrationTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"AUDIT_MANAGED_INVENTORY_FILE": str(self.managed_manifest)}), \
              patch.object(managed_inventory, "discover", side_effect=lambda *args: discovered()), \
+             patch.object(managed_inventory, "collector_address", return_value="192.0.2.5"), \
              patch.object(managed_collectors, "read_winrm", side_effect=winrm) as windows_calls, \
              patch.object(managed_collectors, "read_ssh", side_effect=ssh) as linux_calls:
             self.assertTrue(server_jobs.process_next())
@@ -755,7 +1395,14 @@ class IntegrationTests(unittest.TestCase):
         data = self.client.get(f"{endpoint}/{report_id}/download").json()
         self.assertEqual((data["identity"], data["report"]["updates"]), ("CORP\\AuditLedger", ["KB1234"]))
         self.assertIn("Example application", self.client.get(endpoint, params={"report": report_id}).text)
-        self.assertIn("linux.corp.example", self.client.get(f"/projects/{project}/network/topology").text)
+        topology_page = self.client.get(f"/projects/{project}/network/topology")
+        self.assertEqual(topology_page.status_code, 200)
+        self.assertIn("linux.corp.example", topology_page.text)
+        self.assertIn("denied.corp.example", topology_page.text)
+        self.assertIn("<dt>Узлы</dt><dd>4</dd>", topology_page.text)
+        self.assertIn("<dt>Связи</dt><dd>2</dd>", topology_page.text)
+        self.assertIn("192.0.2.5 → 192.0.2.1", topology_page.text)
+        self.assertIn("Открыть топологию сети", self.client.get(page.headers["location"]).text)
         self.assertIn("Доступ отклонён", self.client.get(page.headers["location"]).text)
         self.assertEqual(self.client.get(endpoint.replace(str(project), str(self.other)), params={"report": report_id}).status_code, 404)
         export = f"{tasks}/reports/{completed['id']}"
@@ -769,7 +1416,8 @@ class IntegrationTests(unittest.TestCase):
         snapshot_storage.create_key(storage_key)
         encryption = {snapshot_storage.KEY_SETTING: str(storage_key), snapshot_storage.REQUIRED_SETTING: "1"}
         with patch.dict(os.environ, encryption), TestClient(application, base_url=self.base,
-                                                           cookies=self.client.cookies) as configured:
+                                                           cookies=self.client.cookies,
+                                                           client=("127.0.0.1", 50000)) as configured:
             self.assertEqual(configured.get(f"{endpoint}/{report_id}/download").status_code, 409)
             self.assertGreaterEqual(snapshot_storage.protect_existing(), 2)
             self.assertEqual(snapshot_storage.protect_existing(), 0)
@@ -803,7 +1451,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertTrue(last["window_closed"])
         self.assertEqual(last["received"], 2)
         with patch.dict(os.environ, encryption), TestClient(application, base_url=self.base,
-                                                           cookies=self.client.cookies) as configured:
+                                                           cookies=self.client.cookies,
+                                                           client=("127.0.0.1", 50000)) as configured:
             closed = configured.get(f"{tasks}/reports/{closed_run['id']}")
         self.assertIn("Сбор не начат", closed.text)
         with patch.dict(os.environ, {"AUDIT_MANAGED_INVENTORY_FILE": str(self.managed_manifest)}), \
@@ -1077,7 +1726,7 @@ class IntegrationTests(unittest.TestCase):
         self.addCleanup(restore_catalog)
         base = f"/projects/{project}/network/managed-inventory"
         path = f"{base}/{origin}/reassess"
-        with patch.dict(os.environ, config), TestClient(application, base_url=self.base,
+        with patch.dict(os.environ, config), TestClient(application, base_url=self.base, client=("127.0.0.1", 5500),
                 cookies=self.client.cookies, follow_redirects=False) as admin, TestClient(
                 application, base_url=self.base, follow_redirects=False) as reader:
             self.login(reader, "reader")
@@ -1663,6 +2312,12 @@ class IntegrationTests(unittest.TestCase):
         grant_role(project, reader_name, "observer")
         url = f"/projects/{project}/network/analysis"
         self.assertIn("В этом проекте ещё нет отчётов", self.client.get(url).text)
+        self.assertIn("Вывод Nmap", self.client.get(url).text)
+        help_page = self.client.post(url + "/nmap", data={"csrf": self.csrf, "command": "nmap --help"})
+        self.assertEqual(help_page.status_code, 200)
+        self.assertIn("Проверяет TCP-порт", help_page.text)
+        denied = self.client.post(url + "/nmap", data={"csrf": self.csrf, "command": "nmap -sT -p 8080 192.0.2.10"})
+        self.assertEqual(denied.status_code, 422)
 
         def upload(source, name, contents, csrf=self.csrf):
             return self.client.post(url, data={"csrf": csrf, "source": source}, files={"report": (name, contents)})
@@ -1706,6 +2361,8 @@ class IntegrationTests(unittest.TestCase):
             csrf = reader.get("/api/v1/session").json()["csrf"]
             response = reader.post(url, data={"csrf": csrf, "source": "nmap"}, files={"report": ("scan.xml", scan)})
             self.assertEqual(response.status_code, 403)
+            self.assertEqual(reader.post(url + "/nmap", data={"csrf": csrf, "command": "nmap --help"}).status_code, 403)
+            self.assertEqual(reader.post(url + "/capture", data={"csrf": csrf}).status_code, 403)
 
     def test_storage_preview_and_scheduled_cleanup_preserve_referenced_data(self):
         url = "/settings/storage"
@@ -1919,6 +2576,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("oval:example:def:7", policies)
         report_id = result.url.params["report_id"]
         export = f"{path}/{report_id}/export"
+        self.assertIn("Сохранённые отчёты", self.client.get(path).text)
+        self.assertIn(f'{export}?format=pdf', self.client.get(path).text)
         for option in ("pdf", "xml", "html"):
             self.assertIn(f'<option value="{option}">', result.text)
         for extension, content_type in (("pdf", "application/pdf"), ("xml", "application/xml"), ("html", "text/html")):

@@ -7,7 +7,8 @@
 {% endblock %}
 {% block workspace %}
 {% set root = "/projects/" ~ project_id ~ "/network" %}
-<section class="topology topology-workbench" data-topology>
+<section class="topology topology-workbench" data-topology data-revision="{{ revision }}"
+         data-status-url="{{ root }}/topology/revision">
   <header class="workspace-heading">
     <h1>Топология сети</h1>
     {% if can_write %}<a class="workspace-primary" href="{{ root }}#observation-import" aria-label="Добавить наблюдения"><span class="topology-import-full">Добавить наблюдения</span><span class="topology-import-short">Импорт</span></a>{% endif %}
@@ -45,8 +46,10 @@
           {{ diagram(map_layout, "Узлы по зонам", "", source_labels, device_labels) }}
         </div>
         <p class="topology-caption">
+          {% if graph.nodes | selectattr("new") | first %}<strong>Новые узлы выделены на карте.</strong>{% endif %}
+          {% if graph.edges | selectattr("audit_only") | first %}Пунктиром показаны подключения сервера AuditLedger.{% endif %}
           {% if map_layout.zones | selectattr("declared") | list %}
-          Голубые рамки показывают сети из последней политики сегментации. Остальные адреса сгруппированы по IPv4 /24 и IPv6 /64.
+          Голубые рамки показывают подсети проекта и сети из последней политики сегментации. Остальные адреса сгруппированы по IPv4 /24 и IPv6 /64.
           {% else %}
           Адреса сгруппированы для просмотра по IPv4 /24 и IPv6 /64.
           {% endif %}
@@ -61,7 +64,7 @@
             {% for node in graph.nodes %}
             <tr data-node-row="{{ node.id }}" data-search="{{ node.address }} {{ node.names | join(' ') }}">
               <th scope="row"><a href="#{{ node.id }}" data-node="{{ node.id }}"><code>{{ node.address }}</code></a>
-              {% if node.names %}<small>{{ node.names[0] }}</small>{% endif %}</th>
+              {% if node.names %}<small>{{ node.names[0] }}</small>{% endif %}{% if node.new %}<small class="topology-new-badge">Новый</small>{% endif %}</th>
               <td><span class="device-role role-{{ node.role }}">{{ device_labels[node.role] }}</span></td>
               <td>{{ node.degree }}</td>
             </tr>
@@ -84,8 +87,19 @@
         <dl class="metadata">
           <dt>IP</dt><dd><code>{{ node.address }}</code></dd>
           <dt>Тип</dt><dd class="device-role role-{{ node.role }}">{{ device_labels[node.role] }}</dd>
+          {% if node.folder_inventory %}
+          {% if node.folder_inventory.dns_name %}<dt>Имя DNS</dt><dd>{{ node.folder_inventory.dns_name }}
+            <small>{{ 'Из подписанного снимка' if node.folder_inventory.dns_from_folder else 'Из сетевых наблюдений' }}</small></dd>{% endif %}
+          {% if node.folder_inventory.netbios_name %}<dt>NetBIOS</dt><dd>{{ node.folder_inventory.netbios_name }}
+            <small>Из подписанного снимка</small></dd>{% endif %}
+          {% endif %}
           {% if node.names | length > 1 %}<dt>Другие имена</dt><dd>{{ node.names[1:] | join(", ") }}</dd>{% endif %}
         </dl>
+        {% if node.snapshot_name_conflict %}
+        <p class="topology-caption" role="status">Имена узла расходятся. Данные снимка не добавлены в карточку.
+          {% if node.snapshot_name_conflict.dns_name %}DNS в снимке {{ node.snapshot_name_conflict.dns_name }}.{% endif %}
+          {% if node.snapshot_name_conflict.netbios_name %}NetBIOS в снимке {{ node.snapshot_name_conflict.netbios_name }}.{% endif %}</p>
+        {% endif %}
         {% if node.role_selection == "manual" %}<small>Задан в проекте</small>{% endif %}
         {% if node.role_selection == "missing" %}<small>Данных о типе нет</small>{% endif %}
         {% if node.role_selection == "conflict" %}<small>Источники расходятся</small>{% endif %}
@@ -109,8 +123,14 @@
         {% if recent %}
           <a href="{{ root }}/{{ 'node-reports' if recent.kind == 'oval' else 'applicability' }}?report_id={{ recent.id }}">Открыть отчёт</a>
           <small><time datetime="{{ recent.created_at.isoformat() }}">{{ recent.created_at.strftime("%d.%m.%Y %H:%M %z") }}</time></small>
-        {% else %}
+        {% elif not node.folder_inventory and not node.inventory_report %}
           <p class="topology-caption">Отчёта в проекте пока нет.</p>
+        {% endif %}
+        {% if node.inventory_report %}
+        <p><a href="{{ root }}/managed-inventory?report={{ node.inventory_report }}">Инвентаризация по сети</a></p>
+        {% endif %}
+        {% if node.folder_inventory %}
+        <p><a href="{{ root }}/managed-inventory?report={{ node.folder_inventory.id }}">Инвентаризация Windows из подписанного снимка</a></p>
         {% endif %}
         <a href="{{ root }}/applicability?asset={{ node.address | urlencode }}">Проверки узла</a>
         <h3>Наблюдавшиеся связи · {{ node.degree }}</h3>
@@ -120,7 +140,7 @@
           <li><a href="#{{ peer.id }}" data-node="{{ peer.id }}"><code>{{ peer.address }}</code>{% if peer.names %} · {{ peer.names[0] }}{% endif %}</a></li>
           {% endfor %}
         </ul>
-        {% else %}<p class="topology-caption">Связи отсутствуют в импортированных данных.</p>{% endif %}
+        {% else %}<p class="topology-caption">Для этого узла пока нет наблюдений о связях.</p>{% endif %}
         {% if node.ports %}
         <details class="topology-ports">
           <summary>Открытые порты по Nmap · {{ node.ports | length }}</summary>
@@ -132,7 +152,7 @@
     </aside>
   </div>
   {% else %}
-  <p class="topology-empty">Импортируйте сетевые наблюдения, чтобы увидеть узлы и связи.</p>
+  <p class="topology-empty">В проекте пока нет известных узлов. Карта обновится, когда аудит найдёт узлы или в проект поступят инвентаризация и сетевые наблюдения.</p>
   {% endif %}
   {% if reports %}
   <details class="topology-reference">
@@ -151,7 +171,7 @@
       <table class="topology-table">
         <thead><tr><th scope="col">IP A</th><th scope="col">IP B</th><th scope="col">Наблюдения</th></tr></thead>
         <tbody>{% for edge in graph.edges %}
-          <tr><td><code>{{ edge.a }}</code></td><td><code>{{ edge.b }}</code></td><td>{% for item in edge.observations %}<div>{{ source_labels[item.source] }}{% if item.packets is not none %} · пакеты {{ item.packets }}{% endif %}{% if item.connections is not none %} · записи {{ item.connections }}{% endif %}</div>{% endfor %}</td></tr>
+          <tr><td><code>{{ edge.a }}</code></td><td><code>{{ edge.b }}</code></td><td>{% for item in edge.observations %}<div>{{ source_labels[item.source] }}{% if item.transport %} · {{ item.collector }} → {{ item.target }} · {{ item.transport }}{% endif %}{% if item.packets is not none %} · пакеты {{ item.packets }}{% endif %}{% if item.connections is not none %} · записи {{ item.connections }}{% endif %}</div>{% endfor %}</td></tr>
         {% endfor %}</tbody>
       </table>
     </div>

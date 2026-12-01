@@ -12,11 +12,12 @@
   </g>
   {% endfor %}
   {% for edge in group.edges %}
-  <path class="topology-edge" data-from="{{ edge.a }}" data-to="{{ edge.b }}" d="{{ edge.path }}"><title>{{ edge.a }} ↔ {{ edge.b }}{% for item in edge.observations %} · {{ source_labels[item.source] }}{% if item.packets is not none %}, пакеты {{ item.packets }}{% endif %}{% if item.connections is not none %}, записи {{ item.connections }}{% endif %}{% endfor %}</title></path>
+  <path class="topology-edge{% if edge.audit_only %} topology-edge-audit{% endif %}" data-from="{{ edge.a }}" data-to="{{ edge.b }}" d="{{ edge.path }}"><title>{{ edge.a }} ↔ {{ edge.b }}{% for item in edge.observations %} · {{ source_labels[item.source] }}{% if item.transport %}: {{ item.collector }} → {{ item.target }} ({{ item.transport }}){% endif %}{% if item.packets is not none %}, пакеты {{ item.packets }}{% endif %}{% if item.connections is not none %}, записи {{ item.connections }}{% endif %}{% endfor %}</title></path>
   {% endfor %}
   {% for node in group.nodes %}
-  <a href="{{ node_url }}#{{ node.id }}" class="topology-node role-{{ node.role }}" data-node="{{ node.id }}" data-address="{{ node.address }}"
-     aria-label="{{ node.address }} · {{ device_labels[node.role] }} · связи {{ node.degree }}">
+  <a href="{{ node_url }}#{{ node.id }}" class="topology-node role-{{ node.role }}{% if node.new %} topology-node-new{% endif %}" data-node="{{ node.id }}" data-address="{{ node.address }}"
+     aria-label="{{ node.address }} · {{ device_labels[node.role] }} · связи {{ node.degree }}{% if node.new %} · Новый узел{% endif %}">
+    {% if node.new %}<text class="topology-new-label" x="{{ node.x }}" y="{{ node.y - 25 }}">Новый</text>{% endif %}
     <circle cx="{{ node.x }}" cy="{{ node.y }}" r="18"/>
     <g class="topology-device-icon" transform="translate({{ node.x - 10 }} {{ node.y - 10 }})" aria-hidden="true">
       {% if node.role == "workstation" %}
@@ -33,7 +34,7 @@
       {% endif %}
     </g>
     <text class="topology-address" x="{{ node.x }}" y="{{ node.y + 37 }}">{{ node.address | truncate(22, true, "…") }}</text>
-    <text class="topology-node-role" x="{{ node.x }}" y="{{ node.y + 56 }}">{{ "МЭ" if node.role == "firewall" else device_labels[node.role] }}</text>
+    <text class="topology-node-role" x="{{ node.x }}" y="{{ node.y + 56 }}">{{ "AuditLedger" if node.collector else "МЭ" if node.role == "firewall" else device_labels[node.role] }}</text>
   </a>
   {% endfor %}
 </svg>

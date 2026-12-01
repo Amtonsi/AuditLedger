@@ -1,5 +1,9 @@
+import io
+import struct
 import unittest
+from hashlib import sha256
 
+from auditledger import nmap_diagnostics, packet_capture
 from auditledger.network import MAX_REPORT, ReportError, parse_report
 from auditledger.topology import build, layout_zones
 
@@ -159,3 +163,23 @@ class NetworkReportTests(unittest.TestCase):
         for report in (b"a,5,1\nb,2,1", b"a,NaN,1", b"a,-5,1", b"a,1,3,extra"):
             with self.subTest(sample=report), self.assertRaises(ReportError):
                 parse_report("wireshark", report)
+
+    def test_streaming_capture_has_no_packet_limit(self):
+        for order, magic in (("<", 0xa1b23c4d), (">", 0xa1b2c3d4)):
+            header = struct.pack(order + "IHHIIII", magic, 2, 4, 0, 0, 96, 1)
+            record = struct.pack(order + "IIII", 100, 0, 12, 100) + b"x" * 12
+            data = header + record * 1_500
+            for packets, length, digest in packet_capture.summarize(io.BytesIO(data)):
+                pass
+            self.assertEqual((packets, length, digest.hexdigest()), (1_500, len(data), sha256(data).hexdigest()))
+            incomplete = packet_capture.summarize(io.BytesIO(data + record[:18]))
+            with self.assertRaises(ReportError):
+                for packets, length, digest in incomplete:
+                    pass
+            self.assertEqual((packets, length), (1_500, len(data)))
+
+    def test_nmap_console_help_and_local_command_allowlist(self):
+        self.assertIn("127.0.0.1", nmap_diagnostics.run("nmap --help"))
+        for command in ("nmap -sT -p 8080 192.0.2.10", "nmap --version --extra", "other --version"):
+            with self.subTest(command=command), self.assertRaises(ReportError):
+                nmap_diagnostics.run(command)

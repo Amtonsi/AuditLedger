@@ -53,9 +53,10 @@ def tool_environment():
     return {key: value for key, value in os.environ.items() if not key.upper().startswith(("PG", "AUDIT_"))}
 
 
-def prepare_export(data, mime, name):
+def prepare_export(data, mime, name, *, force=False):
     try:
-        if command := export_command():
+        command = encryption_command(EXPORT_SETTING) if force else export_command()
+        if command:
             if isinstance(data, str):
                 data = data.encode("utf-8")
             encrypted = subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -70,6 +71,22 @@ def prepare_export(data, mime, name):
 
 def download(data, mime, name):
     data, mime, name = prepare_export(data, mime, name)
+    return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+def report_encryption_available():
+    return bool(os.getenv(EXPORT_SETTING))
+
+
+def download_report(request, data, mime, name, *, encrypted=False):
+    from .auth import local_setup
+
+    if mime == "application/pdf" and (not isinstance(data, bytes) or not data.startswith(b"%PDF-")):
+        raise HTTPException(503, "Сервер не сформировал корректный PDF.")
+    if encrypted:
+        data, mime, name = prepare_export(data, mime, name, force=True)
+    elif request.url.scheme != "https" and not local_setup(request):
+        raise HTTPException(403, "Для скачивания отчёта откройте AuditLedger по HTTPS или напрямую на сервере.")
     return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 

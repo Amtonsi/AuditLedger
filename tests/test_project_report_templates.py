@@ -1,7 +1,9 @@
+import json
 import unittest
 from datetime import datetime, timezone
 from unittest.mock import Mock
 from uuid import UUID
+from xml.etree.ElementTree import fromstring
 
 from auditledger import managed_run_report, report_templates, task_compare
 from auditledger.sources.base import CatalogError
@@ -19,6 +21,35 @@ def snapshot(identifier, report, revision="sha256:one", status="complete"):
 
 
 class ReportTests(unittest.TestCase):
+    def test_standard_report_includes_every_saved_node_and_snapshot(self):
+        first = {**snapshot(1, {}), "transport": "rpc", "identity": "Auditor"}
+        first["report"]["audit"]["sections"] = {"services": {"status": "partial",
+            "value": {"entries": [{"name": "RegistryOnlyService", "startup": "Auto"}]}}}
+        second = {**snapshot(2, {}), "asset": "192.0.2.9", "hostname": "vm-9",
+                  "transport": "winrm", "identity": "Auditor"}
+        second["report"]["fixture_detail"] = {"example": ["cодержимое снимка", None, 23]}
+        operation = {"id": UUID(int=10), "project_id": UUID(int=11), "payload": {"name": "Аудит стенда"},
+                     "finished_at": datetime(2026, 11, 30, tzinfo=timezone.utc), "result": {"managed_inventory": {
+                         "group": "Тест", "discovered": 2, "checked": 2, "scheduled": 2,
+                         "outcomes": [{"asset": row["asset"], "hostname": row["hostname"], "status": "complete"}
+                                      for row in (first, second)],
+                     }}}
+        rows = [first, second]
+        html = managed_run_report.render(operation, rows, "html")
+        self.assertIn("Полные отчёты узлов", html)
+        self.assertEqual(html.count("srcdoc="), 2)
+        for row in rows:
+            self.assertIn(f'href="#snapshot-{row["id"]}"', html)
+        xml = fromstring(managed_run_report.render(operation, rows, "xml"))
+        for row in rows:
+            document = xml.find(f"./node[@asset='{row['asset']}']/snapshot")
+            self.assertEqual(document.get("id"), str(row["id"]))
+            self.assertEqual(document.get("transport"), row["transport"])
+            self.assertEqual(json.loads(document.text), row["report"])
+        pdf = managed_run_report.render(operation, rows, "pdf")
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        self.assertGreater(pdf.count(b"/Type /Page"), 4)
+
     def test_report_filter_selects_recorded_findings_and_sections(self):
         template = report_templates.configuration("Критичные узлы", ["critical"], ["findings"])
         operation = {"id": UUID(int=10), "project_id": UUID(int=11), "payload": {"name": "Аудит стенда"},

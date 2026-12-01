@@ -32,7 +32,7 @@ class ExportMetadata(StrictModel):
     source: SourceID
     asset: Annotated[str, StringConstraints(min_length=1, max_length=160)]
     platform: Literal["windows", "linux"]
-    format: Literal["oval-results", "oval-syschar", "inventory"]
+    format: Literal["oval-results", "oval-syschar", "inventory", "windows-snapshot"]
     digest: HexDigest
     signed_at: datetime
 

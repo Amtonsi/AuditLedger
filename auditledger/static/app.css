@@ -579,6 +579,10 @@ summary { cursor: pointer; }
 }
 .topology-diagram svg { display: block; margin: auto; }
 .topology-edge { fill: none; stroke: #8b79bc; stroke-width: 2; opacity: .78; }
+.topology-edge-audit { stroke: #8ee9f8; stroke-dasharray: 7 4; }
+.topology-node.topology-node-new circle { stroke: #f6ce57; stroke-width: 3; }
+.topology-new-label { fill: #f6ce57; text-anchor: middle; font-size: 11px; font-weight: 700; }
+.topology-new-badge { color: #f6ce57; font-weight: 700; }
 .topology-edge:hover { stroke: var(--highlight); stroke-width: 4; opacity: 1; }
 .topology-node circle { fill: var(--paper); stroke: var(--cyan); stroke-width: 2; }
 .topology .role-workstation { --device: var(--accent); }

@@ -1,0 +1,14 @@
+{
+  "date": "2026-12-01",
+  "version": "0.1.1",
+  "scenario": "test_folder_snapshot_workflow",
+  "database": "disposable PostgreSQL 17.12",
+  "control_inputs": ["Windows XP JSON", "Windows 7 JSON", "Windows 10 JSON", "signed JSON changed after publication"],
+  "reports_saved": 3,
+  "rejected_after_signature_check": 1,
+  "web_check": "Chrome, 22 desktop pages and the snapshot folder layout at 390 px",
+  "actual_capture_checks": [
+    "saved Windows XP Script Host capture was parsed",
+    "Windows PowerShell 5.1 produced a new local snapshot and the server parser read it"
+  ]
+}

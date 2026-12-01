@@ -204,7 +204,7 @@ def main():
     parser.add_argument("--fstec-oval-sha256")
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--compile-only", action="store_true")
-    parser.add_argument("--guide", type=Path, default=ROOT / "output" / "handbook" / "AuditLedger-Guide.html",
+    parser.add_argument("--guide", type=Path, default=ROOT / "docs" / "manual" / "manual.html",
                         help="Standalone HTML guide embedded in the Windows setup")
     parser.add_argument("--npcap-oem", type=Path, help="Licensed, redistributable Npcap OEM installer")
     parser.add_argument("--npcap-sha256", help="Approved SHA-256 for the supplied OEM installer")

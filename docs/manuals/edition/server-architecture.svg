@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 398" role="img" aria-labelledby="title">
+  <title id="title">Компоненты AuditLedger и границы доступа</title>
+  <defs>
+    <linearGradient id="edge"><stop stop-color="#a579dc"/><stop offset="1" stop-color="#8ee8f9"/></linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M1 1L9 5L1 9" fill="none" stroke="#9eeafa" stroke-width="2"/>
+    </marker>
+  </defs>
+  <rect width="1040" height="398" fill="#101021" rx="15"/>
+  <g font-family="Inter,Segoe UI,sans-serif">
+    <text x="38" y="52" fill="#f7f4ff" font-size="28" font-weight="700">Компоненты сервера</text>
+    <text x="38" y="78" fill="#c9bfdc" font-size="15">Веб-доступ, обработка заданий и хранение</text>
+    <rect x="298" y="106" width="704" height="235" rx="12" fill="#151326" stroke="#67608b" stroke-dasharray="6 5"/>
+    <text x="313" y="128" fill="#c9bfdc" font-size="13">Хост AuditLedger</text>
+    <path d="M259 177H332M457 250V215M797 214V251M588 179L674 258"
+          fill="none" stroke="url(#edge)" stroke-width="2.5" marker-end="url(#arrow)"/>
+    <g fill="#1b182d" stroke="#544767">
+      <rect x="37" y="141" width="222" height="73" rx="8"/>
+      <rect x="333" y="141" width="254" height="73" rx="8"/>
+      <rect x="674" y="141" width="294" height="73" rx="8"/>
+      <rect x="333" y="251" width="254" height="73" rx="8"/>
+      <rect x="674" y="251" width="294" height="73" rx="8"/>
+    </g>
+    <g fill="#f4f0ff" font-size="17" font-weight="700">
+      <text x="54" y="170">Браузер оператора</text><text x="350" y="170">Веб и API · Python</text>
+      <text x="691" y="170">Планировщик · Python</text><text x="350" y="280">Исполнитель · Rust</text>
+      <text x="691" y="280">PostgreSQL</text>
+    </g>
+    <g fill="#c9bfdc" font-size="14">
+      <text x="54" y="193">Сеанс и роль</text><text x="350" y="193">Проекты и отчёты</text>
+      <text x="691" y="193">Запуски и результаты</text><text x="350" y="303">Выполнение правил</text>
+      <text x="691" y="303">Снимки и редакции каталогов</text>
+    </g>
+    <text x="38" y="371" fill="#9eeafa" font-size="14">Установщик Windows создаёт отдельный локальный экземпляр PostgreSQL.</text>
+  </g>
+</svg>

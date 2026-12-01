@@ -1,0 +1,99 @@
+"""Normalize locally collected Windows facts for the server assessment engine."""
+
+from datetime import datetime
+from types import SimpleNamespace
+
+from . import bdu_assessment, managed_inventory, node_identity, windows_audit, windows_legacy, windows_platform
+from .model import canonical
+from .sources.base import CatalogError, json_document
+
+
+FORMAT = "windows-snapshot"
+COLLECTOR = "auditledger-windows-offline/1"
+MAX_BYTES = 32 * 1024 * 1024
+MAX_BATCH = 32
+
+
+def parse(raw, asset, expected_hostname=None):
+    # Legacy WSH and modern PowerShell inputs differ in shape. Preserve their actual
+    # coverage before handing both reports to the same Windows assessor.
+    doc = json_document(raw)
+    if not isinstance(doc, dict) or doc.get("platform") != "windows":
+        raise CatalogError("Ожидается JSON-снимок сборщика Windows.")
+    if doc.get("format") == windows_legacy.COLLECTOR:
+        legacy = windows_legacy.parse_capture(raw)
+        report = {**legacy, "warnings": [], "manager": "registry"}
+        coverage = legacy["coverage"]
+        sections = {"build": {"status": "partial", "value": {
+            "version": report["release"], "build": report["build"], "service_pack": report["service_pack"]}},
+            "system_files": {"status": "partial", "value": {"files": [
+                row for row in doc.get("system_files", []) if isinstance(row, dict) and isinstance(row.get("path"), str)
+            ]}}}
+        services = [{"name": row["name"], "display": row.get("display_name"),
+                     "state": row.get("state"), "startup": row.get("start_mode")}
+                    for row in legacy["services"] if isinstance(row.get("name"), str) and row["name"]]
+        accounts = [{**row, "enabled": not row["disabled"] if type(row.get("disabled")) is bool else None}
+                    for row in legacy["local_accounts"] if isinstance(row.get("name"), str) and row["name"]]
+        sections["services"] = {"status": coverage["services"], "value": {"entries": services}}
+        sections["local_accounts"] = {"status": coverage["local_accounts"], "value": {"accounts": accounts}}
+        for name in ("smb", "remote_desktop"):
+            entry = doc.get("configuration")
+            values = entry.get(name) if isinstance(entry, dict) else None
+            if isinstance(values, dict):
+                flags = {key: value for key, value in values.items() if type(value) is bool}
+                if flags:
+                    sections[name] = {"status": "partial", "value": flags}
+        for key in ("assessment", "oval", "oval_findings", "configuration_findings", "local_accounts", "services"):
+            report.pop(key, None)
+    elif doc.get("format") == COLLECTOR:
+        facts = doc.get("inventory")
+        sections = doc.get("sections")
+        if not isinstance(facts, dict) or not isinstance(sections, dict):
+            raise CatalogError("В снимке отсутствуют сведения об инвентаризации или разделах аудита.")
+        try:
+            report = managed_inventory.windows_report(canonical(facts))
+        except (TypeError, ValueError, AttributeError) as exc:
+            raise CatalogError("Некорректные сведения об инвентаризации Windows.") from exc
+        if not windows_platform.from_report(report):
+            raise CatalogError("Снимок не содержит согласованных сведений о версии Windows.")
+        report["collector"] = COLLECTOR
+        if timestamp := doc.get("captured_at"):
+            try:
+                captured = datetime.fromisoformat(timestamp)
+                if captured.tzinfo is None:
+                    raise ValueError("Timezone required")
+            except (TypeError, ValueError) as exc:
+                raise CatalogError("Дата сбора в снимке Windows указана неверно.") from exc
+            report["facts_captured_at"] = captured.isoformat()
+    else:
+        raise CatalogError("Версия формата снимка Windows не поддерживается.")
+    host = report["host"]
+    identity = node_identity.snapshot_names(doc, host)
+    observed = [value for value in (host, identity["dns_name"], identity["netbios_name"]) if value]
+    if not host or (expected_hostname and expected_hostname.rstrip(".").casefold() not in
+                    {value.rstrip(".").casefold() for value in observed}):
+        raise CatalogError("Имя Windows в снимке не соответствует источнику.")
+    report["node_identity"] = identity
+    sections = windows_audit.normalize_sections(sections)
+    # Missing evidence stays unavailable. Reading an offline export must never probe its address.
+    sections = {key: sections.get(key, {"status": "unavailable"}) for key in windows_audit.SECTIONS}
+    if any(entry["status"] != "collected" for entry in sections.values()):
+        report["warnings"].append("windows_audit_incomplete")
+    report["audit"] = {"sections": sections, "ports": windows_audit.describe_ports(sections, asset, probe=False),
+                       "findings": windows_audit.findings(sections)}
+    return report
+
+
+def store(db, operation_id, project_id, source, report, evidence):
+    # Persist signed provenance next to the assessed facts, including in an encrypted snapshot.
+    report["input_signature"] = evidence
+    revisions = windows_audit.catalog_revisions(db)
+    cards = bdu_assessment.cards(db, revisions, bdu_assessment.selected_names(report))
+    records = windows_audit.published_catalog(db, revisions, windows_audit.catalog_names(report))
+    outcome = {"asset": source.asset, "hostname": report["host"], "platform": "windows",
+               "transport": "offline", "status": "complete"}
+    stored = {"outcomes": [], "received": 0}
+    managed_inventory.store_batch(db, {"id": operation_id, "project_id": project_id}, stored,
+                                  [(outcome, report, SimpleNamespace(username=evidence["name"]))],
+                                  (revisions, records), bdu_cards=cards)
+    return outcome["report"]

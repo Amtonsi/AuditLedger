@@ -1,21 +1,22 @@
-"""Summary of a managed inventory run, with collection coverage per node."""
+"""Export a managed inventory run and its saved node reports."""
 
 from collections import Counter
 from datetime import datetime, timezone
-from html import escape
 from io import BytesIO
+import json
 from xml.etree.ElementTree import Element, SubElement, indent, tostring
+from xml.sax.saxutils import escape
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 from reportlab.graphics.shapes import Drawing, Rect
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+from reportlab.platypus import LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
 from .managed_inventory import LABELS
 from .oval_export import INVALID_XML, pdf_font
-from . import report_templates, report_theme
+from . import managed_audit_report, report_templates, report_theme
 
 
 COLLECTION_BANDS = (("Полный сбор", "#F4CB35"), ("Частичный сбор", "#5B5D60"), ("Без снимка", "#BBB8AC"))
@@ -64,11 +65,15 @@ def summarize(operation, snapshots, template=None):
             evaluation = f"Сопоставление CPE · вероятных {len(probable)}"
         report_path = (f"/projects/{operation['project_id']}/network/managed-inventory?report={snapshot['id']}"
                        if snapshot and operation.get("project_id") else None)
+        notes = [node.get("detail", "")]
+        for channel, key, transport in (("WinRM HTTPS", "winrm_status", "winrm"), ("OpenSSH", "ssh_status", "ssh")):
+            if node.get(key) in ("unavailable", "denied") and node.get("transport") != transport:
+                notes.append(f"{channel} · {LABELS[node[key]]}")
         nodes.append({
             "asset": asset, "hostname": node["hostname"], "os": report.get("os") or node.get("platform") or "—",
             "status": node["status"],
             "collection": LABELS.get(node["status"], "Сбор не начат"),
-            "detail": node.get("detail", ""),
+            "detail": " · ".join(filter(None, notes)),
             "software": len(report.get("software", [])) if snapshot else None,
             "evaluation": evaluation if snapshot else "—",
             "evaluated": bool(linux_oval) or evaluation == "Сопоставление версий",
@@ -77,6 +82,8 @@ def summarize(operation, snapshots, template=None):
                                 len(selected) if evaluation != "Без оценки" else None),
             "critical": None if linux_oval or linux_cpe else counts["critical"],
             "high": None if linux_oval or linux_cpe else counts["high"], "link": report_path,
+            "snapshot": snapshot if template is None else None,
+            "anchor": f"snapshot-{snapshot['id']}" if template is None and snapshot else None,
         })
     nodes.sort(key=lambda node: (-(node["critical"] or 0), -(node["high"] or 0),
                                  -(node["findings"] or 0), node["findings"] is not None, node["asset"]))
@@ -119,7 +126,7 @@ def render(operation, snapshots, format, *, template=None):
     summary = summarize(operation, snapshots, template if format != "xml" else None)
     if format == "html":
         env = Environment(loader=PackageLoader("auditledger"), autoescape=select_autoescape(("html",)))
-        return env.get_template("managed_run_export.html").render(**summary)
+        return env.get_template("managed_run_export.html").render(**summary, node_html=managed_audit_report.render_html)
     if format == "xml":
         return render_xml(operation["id"], summary)
     return render_pdf(summary)
@@ -144,6 +151,12 @@ def render_xml(identifier, summary):
                 SubElement(node, field).text = clean(row[field])
         if row["findings"] is not None and row["critical"] is not None:
             SubElement(node, "severity", critical=str(row["critical"]), high=str(row["high"]))
+        if snapshot := row["snapshot"]:
+            document = SubElement(node, "snapshot", id=str(snapshot["id"]), encoding="json")
+            for name in ("sha256", "platform", "transport", "identity", "captured_at"):
+                if snapshot.get(name) is not None:
+                    document.set(name, clean(snapshot[name]))
+            document.text = json.dumps(snapshot["report"], ensure_ascii=True, separators=(",", ":"))
     for row in summary["services"]:
         service = SubElement(root, "service", asset=clean(row["asset"]), kind=row["kind"], status=row["status"])
         for field in ("port", "product", "version", "banner"):
@@ -151,6 +164,18 @@ def render_xml(identifier, summary):
                 SubElement(service, field).text = clean(row[field])
     indent(root)
     return tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+class RunDocument(SimpleDocTemplate):
+    def afterFlowable(self, flowable):
+        if marker := getattr(flowable, "run_node", None):
+            key, label = marker
+            self.canv.bookmarkPage(key)
+            self.canv.addOutlineEntry(label, key, closed=True)
+        elif marker := getattr(flowable, "audit_section", None):
+            key, label = marker
+            self.canv.bookmarkPage(key)
+            self.canv.addOutlineEntry(label, key, level=1)
 
 
 def render_pdf(summary):
@@ -212,7 +237,11 @@ def render_pdf(summary):
                 risk += f" · крит. {node['critical']} · выс. {node['high']}"
             software = node["software"] if node["software"] is not None else "—"
             status = " · ".join(filter(None, (node["os"], node["collection"], node["detail"])))
-            rows.append((f"{node['hostname']} · {node['asset']}", status, f"{software} · {node['evaluation']}",
+            label = f"{node['hostname']} · {node['asset']}"
+            if node["anchor"]:
+                label = Paragraph(f'<a href="#{node["anchor"]}" color="{report_theme.LINK_HEX}">'
+                                  f'{escape(label)}</a>', body)
+            rows.append((label, status, f"{software} · {node['evaluation']}",
                          p(risk, critical if node["critical"] else body)))
         story.append(table(labels, rows, [124, 160, 126, 106]) if rows else p("Узлы в результатах запуска отсутствуют."))
     if "findings" in summary["sections"]:
@@ -233,6 +262,13 @@ def render_pdf(summary):
     if summary["catalogs"]:
         story.append(p("Редакции каталогов", section))
         story.extend(p(f"{source} · {revision}") for source, revision in summary["catalogs"])
+    for node in summary["nodes"]:
+        if snapshot := node["snapshot"]:
+            label = f"{node['hostname']} · {node['asset']}"
+            heading = p(label, section)
+            heading.run_node = (node["anchor"], label)
+            story.extend((PageBreak(), heading))
+            story.extend(managed_audit_report.pdf_story(snapshot, anchor_prefix=node["anchor"] + "-", include_toc=False))
 
     def footer(canvas, document):
         canvas.saveState()
@@ -242,6 +278,6 @@ def render_pdf(summary):
         canvas.drawRightString(A4[0] - 40, 29, str(document.page))
         canvas.restoreState()
 
-    SimpleDocTemplate(stream, pagesize=A4, leftMargin=32, rightMargin=32, topMargin=44, bottomMargin=46,
-                      title=summary["title"], author="AuditLedger").build(story, onFirstPage=footer, onLaterPages=footer)
+    RunDocument(stream, pagesize=A4, leftMargin=32, rightMargin=32, topMargin=44, bottomMargin=46,
+                title=summary["title"], author="AuditLedger").build(story, onFirstPage=footer, onLaterPages=footer)
     return stream.getvalue()

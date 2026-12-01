@@ -4,11 +4,13 @@ import ipaddress
 import tempfile
 from pathlib import Path
 
-from . import applicability, export_signature, oval, oval_evaluator
+from . import applicability, export_signature, folder_snapshots, oval, oval_evaluator
 from .sources.base import CatalogError
 
 
 def published_addresses(data, platform, kind):
+    if kind == folder_snapshots.FORMAT:
+        return []
     if kind == "inventory":
         facts = applicability.parse(data)
         if facts.method == "synthetic":
@@ -39,7 +41,8 @@ def publish(file, directory, platform, kind, scope=None, address=None, *, signin
     if (signing_key is not None and (project is None or source_id is None)
             or signing_key is None and (project is not None or source_id is not None)):
         raise CatalogError("Для подписи укажите вместе --signing-key, --project и --source-id.")
-    limit = applicability.MAX_REPORT if kind == "inventory" else oval.MAX_RESULTS_FILE
+    limit = {folder_snapshots.FORMAT: folder_snapshots.MAX_BYTES,
+             "inventory": applicability.MAX_REPORT}.get(kind, oval.MAX_RESULTS_FILE)
     with file.open("rb") as handle:
         data = handle.read(limit + 1)
     if not 0 < len(data) <= limit:
@@ -59,7 +62,11 @@ def publish(file, directory, platform, kind, scope=None, address=None, *, signin
             targets.add(ip)
     if not targets:
         raise CatalogError("В выгрузке нет подходящего IP. Уточните область или укажите адрес узла.")
-    suffix = f"{kind}.{'json' if kind == 'inventory' else 'xml'}"
+    if kind == folder_snapshots.FORMAT:
+        if signing_key is None or platform != "windows":
+            raise CatalogError("Для снимков сборщика Windows нужны платформа windows и подпись.")
+        folder_snapshots.parse(data, str(next(iter(targets))))
+    suffix = f"{kind}.{'json' if kind in ('inventory', folder_snapshots.FORMAT) else 'xml'}"
     key = export_signature.load_private_key(signing_key) if signing_key is not None else None
     written = []
     for ip in sorted(targets, key=lambda value: (value.version, int(value))):

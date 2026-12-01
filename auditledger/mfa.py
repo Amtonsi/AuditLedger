@@ -20,8 +20,9 @@ from .sources.base import CatalogError
 ADMINISTRATOR = """(u.server_admin OR EXISTS (
     SELECT 1 FROM memberships m WHERE m.user_id = u.id AND m.role = 'administrator'
 ))"""
-MFA_PATHS = {"/", "/welcome", "/account/mfa", "/logout"}
+MFA_PATHS = {"/", "/welcome", "/account/mfa", "/logout", "/session/activity"}
 ENROLLMENT_MINUTES = 30
+WEB_ENROLLMENT_SECONDS = 600
 PENDING_SECONDS = 300
 
 
@@ -74,6 +75,50 @@ def recovery_hash(token):
     return hashlib.sha256(b"auditledger-recovery-v1\0" + token.encode("ascii")).hexdigest()
 
 
+def matching_step(secret, code, last_step=-1):
+    now = int(time.time()) // 30
+    return next((step for step in (now, now - 1)
+                 if step > last_step and hmac.compare_digest(totp(secret, step), code)), None)
+
+
+def web_ticket(user):
+    secret = secrets.token_bytes(20)
+    nonce = secrets.token_bytes(12)
+    expires = int(time.time()) + WEB_ENROLLMENT_SECONDS
+    scope = b"auditledger-web-enrollment-v1:" + associated_data(user["id"]) + user["csrf"].encode("ascii")
+    sealed = AESGCM(load_key(needed=True)).encrypt(nonce, expires.to_bytes(8, "big") + secret, scope)
+    return base64.b32encode(secret).decode("ascii"), base64.urlsafe_b64encode(nonce + sealed).decode("ascii")
+
+
+def web_secret(user, ticket):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{75}=", ticket):
+        return None
+    scope = b"auditledger-web-enrollment-v1:" + associated_data(user["id"]) + user["csrf"].encode("ascii")
+    raw = base64.urlsafe_b64decode(ticket)
+    try:
+        value = AESGCM(load_key(needed=True)).decrypt(raw[:12], raw[12:], scope)
+    except InvalidTag:
+        return None
+    return value[8:] if int.from_bytes(value[:8], "big") > int(time.time()) else None
+
+
+def recovery_codes():
+    return [secrets.token_hex(16) for _ in range(8)]
+
+
+def store_factor(db, user_id, secret, key, codes, *, step=None):
+    nonce = secrets.token_bytes(12)
+    ciphertext = nonce + AESGCM(key).encrypt(nonce, secret, associated_data(user_id))
+    db.execute("""INSERT INTO account_mfa(user_id, secret, pending_until, recovery_hashes, activated_at, last_step)
+                  VALUES (%s, %s, now() + make_interval(mins => %s), %s,
+                          CASE WHEN %s THEN now() END, %s)
+                  ON CONFLICT (user_id) DO UPDATE SET secret = excluded.secret,
+                   pending_until = excluded.pending_until, recovery_hashes = excluded.recovery_hashes,
+                   activated_at = excluded.activated_at, last_step = excluded.last_step""",
+               (user_id, ciphertext, ENROLLMENT_MINUTES, [recovery_hash(code) for code in codes],
+                step is not None, step if step is not None else -1))
+
+
 def method(db, user, code, *, enrollment=False):
     """Consume one valid TOTP time step or one recovery code while holding the account lock."""
     row = db.execute("""SELECT *, pending_until > now() AS pending
@@ -91,13 +136,12 @@ def method(db, user, code, *, enrollment=False):
         raise HTTPException(503, "Хранилище второго фактора недоступно.") from exc
     code = code.strip()
     if re.fullmatch(r"[0-9]{6}", code):
-        now = int(time.time()) // 30
-        for step in (now, now - 1):
-            if step > row["last_step"] and hmac.compare_digest(totp(secret, step), code):
-                db.execute("""UPDATE account_mfa SET last_step = %s,
-                              activated_at = coalesce(activated_at, now()) WHERE user_id = %s""",
-                           (step, user["id"]))
-                return "totp"
+        step = matching_step(secret, code, row["last_step"])
+        if step is not None:
+            db.execute("""UPDATE account_mfa SET last_step = %s,
+                          activated_at = coalesce(activated_at, now()) WHERE user_id = %s""",
+                       (step, user["id"]))
+            return "totp"
     elif not enrollment and re.fullmatch(r"[A-Fa-f0-9]{32}", code):
         fingerprint = recovery_hash(code.lower())
         if fingerprint in row["recovery_hashes"]:
@@ -112,8 +156,7 @@ def prepare(username, output, *, replace=False):
     if not output.is_absolute():
         raise ValueError("Укажите абсолютный путь к новому файлу в закрытом каталоге.")
     secret = secrets.token_bytes(20)
-    nonce = secrets.token_bytes(12)
-    codes = [secrets.token_hex(16) for _ in range(8)]
+    codes = recovery_codes()
     with connect() as db:
         user = db.execute("SELECT id FROM users WHERE username = %s AND disabled_at IS NULL FOR UPDATE",
                           (username,)).fetchone()
@@ -122,13 +165,7 @@ def prepare(username, output, *, replace=False):
         existing = db.execute("SELECT activated_at FROM account_mfa WHERE user_id = %s", (user["id"],)).fetchone()
         if existing and existing["activated_at"] and not replace:
             raise ValueError("MFA уже действует. Для подтверждённой замены используйте --replace.")
-        ciphertext = nonce + AESGCM(key).encrypt(nonce, secret, associated_data(user["id"]))
-        db.execute("""INSERT INTO account_mfa(user_id, secret, pending_until, recovery_hashes)
-                      VALUES (%s, %s, now() + make_interval(mins => %s), %s)
-                      ON CONFLICT (user_id) DO UPDATE SET secret = excluded.secret,
-                       pending_until = excluded.pending_until, recovery_hashes = excluded.recovery_hashes,
-                       activated_at = NULL, last_step = -1""",
-                   (user["id"], ciphertext, ENROLLMENT_MINUTES, [recovery_hash(code) for code in codes]))
+        store_factor(db, user["id"], secret, key, codes)
         db.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))
         db.execute("INSERT INTO audit_events(user_id, event) VALUES (%s, 'mfa_prepared')", (user["id"],))
         # Keep the seed and recovery material out of process arguments, logs and HTTP responses.

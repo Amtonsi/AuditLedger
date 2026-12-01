@@ -8,11 +8,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from . import catalog, cve_baseline, oval_fstec, oval_profiles, scanoval_archive, software_release, update_mirror
-from .sources import cve
+from .sources import cve, nvd
 from .sources.base import CatalogError
 
 
-KINDS = ("bdu", "bda", "cve", "oval", "software")
+KINDS = ("bdu", "bda", "cve", *nvd.FEEDS, "oval", "software")
 
 
 def configured_path(name):
@@ -92,8 +92,7 @@ def state():
             "oval_profiles": oval_profiles.installed(directory) if directory else [],
             "fstec_oval_ready": directory is not None,
             "fstec_oval": oval_fstec.active(directory) if directory else None,
-            "mirror": update_mirror.configured() is not None, "mirrored": update_mirror.available(),
-            "mirror_oval": update_mirror.oval_indexes(),
+            "mirror": update_mirror.status(),
             "cve_transfer": cve_transfer(),
             "software_ready": directory is not None and bool(configured_path("AUDIT_SOFTWARE_TRUST_DIR")),
             "running": software_release.running_version(), "selected": active, "versions": versions, "ovals": ovals}
@@ -115,12 +114,11 @@ def apply_operation(kind, payload):
             return oval_fstec.import_archive(path, root(), expected_sha256=os.getenv("AUDIT_OVAL_FSTEC_SHA256"))
         mirrored = bool(payload.get("mirror"))
         if mirrored:
-            if update_mirror.configured() is None:
-                raise CatalogError("Укажите абсолютный каталог AUDIT_MIRROR_ROOT на сервере.")
-            path, manifest = update_mirror.consume(update_mirror.configured(), kind, payload.get("profile"))
+            directory, trust = update_mirror.connection()
+            path, manifest = update_mirror.consume(directory, kind, payload.get("profile"), trust_dir=trust)
             if kind == "cve":
                 return cve_baseline.update(path.parent, mirrored=(path, manifest))
-        if kind in {"bdu", "bda", "cve"}:
+        if kind in {"bdu", "bda", "cve", *nvd.FEEDS}:
             if path is not None:
                 return catalog.update(kind, path)
             if kind == "cve" and cve_cache():
@@ -129,6 +127,9 @@ def apply_operation(kind, payload):
                 directory = Path(temporary)
                 if kind == "cve":
                     return cve_baseline.update(directory)
+                if kind in nvd.FEEDS:
+                    return catalog.update(kind, directory / (kind + ".zip"), online=True, pages=3,
+                                          page_size=100, recent=True)
                 return catalog.update(kind, directory / (kind + ".zip"), online=True)
         if kind == "software" and path is not None:
             return software_release.prepare(path, root() / "software")

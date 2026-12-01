@@ -1,6 +1,13 @@
 {% extends "workspace.html" %}
 {% block title %}Настройки сервера · AuditLedger{% endblock %}
-{% set source_names = {"bdu": "БДУ", "bda": "БДА", "cve": "CVE", "oval": "OVAL", "software": "AuditLedger"} %}
+{% set source_names = {"bdu": "БДУ", "bda": "БДА", "cve": "CVE", "oval": "OVAL", "software": "AuditLedger",
+                       "nvd-cve": "NVD CVE", "nvd-cpe": "NVD CPE", "nvd-match": "NVD CPE Match"} %}
+{% set catalog_descriptions = {"bdu": "Банк данных угроз ФСТЭК России.",
+  "bda": "Публичные карточки БДА. Импортирует выборку, доступную в публичном реестре.",
+  "cve": "Ежедневный полный архив программы CVE.",
+  "nvd-cve": "Уязвимости NVD и условия применимости к продуктам.",
+  "nvd-cpe": "Справочник идентификаторов продуктов и версий.",
+  "nvd-match": "Связи условий применимости с точными записями справочника CPE."} %}
 {% set scope_names = {"complete": "Полная редакция", "selection": "Выборка", "incremental": "Дополнение"} %}
 {% macro package_form(kind, label, ready=true) %}
   {% if state.files[kind] and ready %}
@@ -14,21 +21,13 @@
   </form>
   {% endif %}
 {% endmacro %}
-{% macro mirror_form(kind) %}
-  {% if kind in state.mirrored %}
-  <form method="post" action="/settings/update/{{ kind }}" class="operations-package">
-    <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="via" value="mirror">
-    <button class="secondary">Из зеркала · {{ source_names[kind] }}</button>
-  </form>
-  {% endif %}
-{% endmacro %}
 {% block workspace %}
 <header class="workspace-heading operations-heading">
   <div><h1>Настройки сервера</h1><p>Безопасность, хранение данных, версии каталогов и обновления.</p></div>
   <a class="secondary operations-refresh" href="/settings">Обновить статус</a>
 </header>
 <nav class="operations-tabs" aria-label="Разделы настроек">
-  <a href="/settings/security">Безопасность</a><a href="#catalogs">Базы уязвимостей</a><a href="#oval">Правила OVAL</a><a href="#software">Обновление ПО</a><a href="#mirror">Зеркало</a><a href="#update-history">История</a><a href="/settings/storage">Хранение данных</a>
+  <a href="/settings/security">Безопасность</a><a href="/settings/users">Пользователи</a><a href="#catalogs">Базы уязвимостей</a><a href="#oval">Правила OVAL</a><a href="#software">Обновление ПО</a><a href="#mirror">Зеркало</a><a href="#update-history">История</a><a href="/settings/storage">Хранение данных</a>
 </nav>
 {% if not state.inbox %}<p class="operations-note">Для работы с локальными пакетами задайте каталог AUDIT_UPDATE_INBOX на сервере.</p>{% endif %}
 <section class="operations-group" id="catalogs" aria-labelledby="catalog-title">
@@ -38,7 +37,7 @@
     <article class="panel operations-catalog" aria-labelledby="catalog-{{ item.name }}">
       <header class="operations-section-title"><h3 id="catalog-{{ item.name }}"><span class="nav-glyph icon-database" aria-hidden="true"></span>{{ source_names[item.name] }}</h3>
         <span class="status {{ 'completed' if item.coverage else 'unknown' }}">{{ scope_names.get(item.coverage, "Нет редакции") }}</span></header>
-      <p>{% if item.name == "bdu" %}Банк данных угроз ФСТЭК России.{% elif item.name == "bda" %}Публичные карточки БДА. Импортирует выборку, доступную в публичном реестре.{% else %}Ежедневный полный архив программы CVE.{% endif %}</p>
+      <p>{{ catalog_descriptions[item.name] }}</p>
       {% if item.name in official_pages %}
       <div class="operations-actions">
         <a href="{{ official_pages[item.name] }}">{{ "Реестр ФСТЭК" if item.name == "bdu" else "БДУ АСУ ТП" }}</a>
@@ -61,6 +60,7 @@
         Архив {{ state.cve_transfer.date }} · получено {{ "%.1f" | format(state.cve_transfer.received / 1048576) }}
         из {{ "%.1f" | format(state.cve_transfer.total / 1048576) }} МиБ</p>{% endif %}
       {% if item.last_error %}<p class="operations-note">Последняя ошибка · {{ item.last_error }}</p>{% endif %}
+      {% if item.name.startswith('nvd-') %}<p class="operations-note">Загрузка до 300 изменённых записей за последние 7 дней.</p>{% endif %}
       <form method="post" action="/settings/update/{{ item.name }}">
         <input type="hidden" name="csrf" value="{{ user.csrf }}"><button>Обновить {{ source_names[item.name] }}</button>
       </form>
@@ -113,19 +113,62 @@
   </section>
 </div>
 <section id="mirror" class="panel operations-history" aria-labelledby="mirror-title">
-  <h2 id="mirror-title">Локальное зеркало обновлений</h2>
-  {% if state.mirror %}
-    <p>Сервер читает пакеты из доступного только для чтения каталога и проверяет подпись манифеста и SHA-256.</p>
-    {% if state.mirrored or state.mirror_oval %}
-    <div class="operations-actions">{% for kind in state.mirrored %}{{ mirror_form(kind) }}{% endfor %}</div>
-    {% if state.mirror_oval %}<form action="/settings/update/oval" method="post" class="operations-package">
-      <input type="hidden" name="csrf" value="{{ user.csrf }}"><input type="hidden" name="via" value="mirror">
-      <label for="mirror-oval">Профиль OVAL из зеркала</label>
-      <select id="mirror-oval" name="profile" required>{% for profile in state.mirror_oval %}<option>{{ profile }}</option>{% endfor %}</select>
-      <button class="secondary">Импортировать профиль OVAL</button>
-    </form>{% endif %}
-    {% else %}<p class="operations-note">В зеркале пока нет опубликованных пакетов.</p>{% endif %}
-  {% else %}<p class="operations-note">Чтобы использовать зеркало, задайте AUDIT_MIRROR_ROOT и AUDIT_MIRROR_TRUST_DIR на сервере.</p>{% endif %}
+  {% set mirror = state.mirror %}
+  {% set mirror_labels = {"unconfigured": "Не настроено", "unavailable": "Папки недоступны",
+                          "no_keys": "Нужны открытые ключи", "empty": "Ожидает пакетов", "packages": "Пакеты найдены"} %}
+  <header class="operations-section-title">
+    <h2 id="mirror-title">Локальное зеркало обновлений</h2>
+    <span class="status {{ 'completed' if mirror.status in ['empty', 'packages'] else 'unknown' }}">{{ mirror_labels[mirror.status] }}</span>
+  </header>
+  <p>Импорт подписанных обновлений без доступа к интернету.</p>
+  {% if mirror_error %}<p class="operations-note" role="alert">{{ mirror_error }}</p>{% endif %}
+  {% if mirror.directory or mirror.trust %}
+  <dl class="operations-data">
+    <div><dt>Папка пакетов</dt><dd>{% if mirror.directory %}<code>{{ mirror.directory }}</code>{% else %}—{% endif %}</dd></div>
+    <div><dt>Папка открытых ключей Ed25519</dt><dd>{% if mirror.trust %}<code>{{ mirror.trust }}</code>{% else %}—{% endif %}</dd></div>
+  </dl>
+  {% endif %}
+  {% if mirror.status == 'unconfigured' or (mirror.status == 'unavailable' and not mirror.managed) %}
+  <p class="operations-note">Проверьте пути AUDIT_MIRROR_ROOT и AUDIT_MIRROR_TRUST_DIR и права чтения для службы AuditLedger.</p>
+  {% elif mirror.status == 'unavailable' %}
+  <p class="operations-note">Создайте папки на сервере, чтобы открыть возможность локального импорта.</p>
+  {% elif mirror.status == 'no_keys' %}
+  <p class="operations-note">Поместите проверенный открытый ключ издателя в папку ключей. Имя файла должно быть <code>&lt;SHA-256 открытых байтов&gt;.pem</code>.</p>
+  {% elif mirror.status == 'empty' %}
+  <p class="operations-note">Скопируйте папки источников вместе с <code>latest.json</code> и файлами пакетов в папку зеркала. Затем нажмите «Проверить зеркало».</p>
+  {% endif %}
+  <div class="operations-actions">
+    {% if mirror.status == 'unavailable' and mirror.managed %}
+    <form method="post" action="/settings/mirror/prepare">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <button>Подготовить папки</button>
+    </form>
+    {% endif %}
+    <form method="get" action="/settings#mirror">
+      <input type="hidden" name="mirror" value="check">
+      <button class="secondary">Проверить зеркало</button>
+    </form>
+  </div>
+  {% if mirror.packages %}
+  <p class="operations-note">SHA-256 пакета проверяется при импорте.</p>
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Пакет</th><th scope="col">Проверка манифеста</th><th scope="col">Действие</th></tr></thead>
+    <tbody>{% for item in mirror.packages %}
+      <tr>
+        <th scope="row">{{ source_names[item.kind] }}{% if item.profile %} · {{ item.profile }}{% endif %}</th>
+        <td>{{ item.error or "Подпись проверена" }}</td>
+        <td>{% if not item.error %}
+          <form method="post" action="/settings/update/{{ item.kind }}">
+            <input type="hidden" name="csrf" value="{{ user.csrf }}">
+            <input type="hidden" name="via" value="mirror">
+            {% if item.profile %}<input type="hidden" name="profile" value="{{ item.profile }}">{% endif %}
+            <button class="secondary" aria-label="Импортировать {{ source_names[item.kind] }}{% if item.profile %} {{ item.profile }}{% endif %}">{{ "Подготовить выпуск" if item.kind == "software" else "Импортировать" }}</button>
+          </form>
+        {% else %}—{% endif %}</td>
+      </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% endif %}
 </section>
 <section id="update-history" class="panel operations-history" aria-labelledby="history-title">
   <h2 id="history-title">История обновлений</h2>

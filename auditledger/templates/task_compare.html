@@ -30,6 +30,7 @@
 <section class="panel">
   <div class="operations-actions" aria-label="Скачать сравнение запусков">
     {% for format in ("pdf", "html") %}<a href="{{ tasks }}/compare?baseline={{ baseline }}&amp;current={{ current }}&amp;format={{ format }}">Скачать {{ format | upper }}</a>{% endfor %}
+    {% if report_encryption_available() %}<a href="{{ tasks }}/compare?baseline={{ baseline }}&amp;current={{ current }}&amp;format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
   </div>
   <h2>Изменения покрытия</h2>
   {% if not delta.same_scope %}<p class="operations-note">Настройки области, режима или платформы различаются. Сопоставлены статусы общих адресов.</p>{% endif %}

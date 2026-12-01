@@ -31,10 +31,7 @@ def add_project(name, administrator, *, simulated=False):
         user = db.execute("SELECT id FROM users WHERE username = %s", (administrator,)).fetchone()
         if not user:
             raise ValueError("Administrator account does not exist")
-        project = db.execute("INSERT INTO projects(name, training) VALUES (%s, %s) RETURNING id",
-                             (name, simulated)).fetchone()["id"]
-        db.execute("INSERT INTO memberships VALUES (%s, %s, 'administrator')", (project, user["id"]))
-    return project
+        return auth.create_project(db, name, user["id"], training=simulated)
 
 
 def grant_role(project, username, role):
@@ -153,7 +150,8 @@ def main():
     publisher.add_argument("file", type=Path)
     publisher.add_argument("directory", type=Path)
     publisher.add_argument("--platform", required=True, choices=("windows", "linux"))
-    publisher.add_argument("--format", required=True, choices=("inventory", "oval-results", "oval-syschar"))
+    publisher.add_argument("--format", required=True, choices=("inventory", "oval-results", "oval-syschar",
+                                                              "windows-snapshot"))
     publisher.add_argument("--scope")
     publisher.add_argument("--address")
     publisher.add_argument("--signing-key", type=Path)

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1040 380" role="img" aria-labelledby="title desc">
+  <title id="title">Путь снимка в AuditLedger</title>
+  <desc id="desc">Сбор на узле, подпись и размещение, серверная оценка, открытие отчёта.</desc>
+  <defs>
+    <linearGradient id="dark" x2="1" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#141127"/><stop offset="1" stop-color="#0c111e"/>
+    </linearGradient>
+    <linearGradient id="line"><stop stop-color="#ac73ff"/><stop offset="1" stop-color="#7de5f5"/></linearGradient>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#635489" opacity=".55"/>
+    </pattern>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M1 1L9 5L1 9" fill="none" stroke="#9eeafa" stroke-width="1.8"/>
+    </marker>
+  </defs>
+  <rect width="1040" height="380" rx="15" fill="url(#dark)"/>
+  <rect x="20" y="101" width="1000" height="260" rx="10" fill="url(#grid)"/>
+  <g font-family="Inter,Segoe UI,sans-serif">
+    <text x="38" y="51" fill="#f7f4ff" font-size="28" font-weight="700">Путь снимка в AuditLedger</text>
+    <text x="38" y="79" fill="#c9bfdc" font-size="15">Сбор, подпись, оценка и сохранение доказательств</text>
+    <path d="M257 196H285M503 196H531M749 196H777" fill="none" stroke="url(#line)" stroke-width="2.8" marker-end="url(#arrow)"/>
+    <g fill="#19162c" stroke="#514565" stroke-width="1.2">
+      <rect x="38" y="133" width="219" height="126" rx="9"/>
+      <rect x="284" y="133" width="219" height="126" rx="9"/>
+      <rect x="530" y="133" width="219" height="126" rx="9" stroke="#8b70bc"/>
+      <rect x="776" y="133" width="226" height="126" rx="9"/>
+    </g>
+    <path d="M55 153h25m220 0h25m221 0h25m221 0h25" stroke="url(#line)" stroke-width="3"/>
+    <g fill="#f6f3ff" font-size="19" font-weight="700">
+      <text x="55" y="188">Целевая система</text><text x="301" y="188">Папка проекта</text>
+      <text x="547" y="188">Движок оценки</text><text x="793" y="188">Отчёт узла</text>
+    </g>
+    <g fill="#c9bfdc" font-size="14">
+      <text x="55" y="217">WSH или PowerShell</text><text x="55" y="238">Версии, ПО и настройки</text>
+      <text x="301" y="217">Файл и подпись Ed25519</text><text x="301" y="238">Проект, адрес и SHA-256</text>
+      <text x="547" y="217">БДУ, CVE и правила OVAL</text><text x="547" y="238">Применимость и покрытие</text>
+      <text x="793" y="217">Инвентаризация и выводы</text><text x="793" y="238">PDF, HTML или JSON</text>
+    </g>
+    <path d="M640 260v35h249v-27" fill="none" stroke="#a476e0" stroke-width="1.5" stroke-dasharray="5 5"/>
+    <text x="654" y="318" fill="#dfc3ff" font-size="14">Планировщик и PostgreSQL</text>
+  </g>
+</svg>

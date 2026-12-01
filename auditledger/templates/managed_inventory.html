@@ -37,9 +37,14 @@
   <div class="exchange-heading">
     <h2 id="inventory-host">{{ selected.hostname }}</h2>
     <div class="operations-actions">
+      {% if selected.operation_kind == "snapshot-folder" %}
+      <a href="{{ root }}/network/snapshot-folder?run={{ selected.operation_id }}#run-{{ selected.operation_id }}">Результат запуска</a>
+      {% else %}
       <a href="{{ root }}/tasks?operation={{ selected.operation_id }}#task-result">Результат запуска</a>
+      {% endif %}
       <a href="{{ base }}/{{ selected.id }}/download">Скачать JSON</a>
       <a href="{{ base }}/{{ selected.id }}/download?format=pdf">Скачать PDF</a>
+      {% if report_encryption_available() %}<a href="{{ base }}/{{ selected.id }}/download?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
       <a href="{{ base }}/{{ selected.id }}/download?format=html">Скачать HTML</a>
       {% if can_reassess %}
       <form method="post" action="{{ base }}/{{ selected.id }}/reassess">
@@ -54,7 +59,12 @@
     <dt>ОС</dt><dd>{{ inventory.distribution or inventory.os }}</dd>
     <dt>Версия ОС</dt><dd>{{ inventory.distribution_version or inventory.release or "—" }}{% if inventory.build %} · сборка {{ inventory.build }}{% endif %}{% if inventory.os_source == "registry" %} · по реестру{% endif %}</dd>
     <dt>Архитектура</dt><dd>{{ inventory.architecture or "—" }}</dd>
-    <dt>Факты собраны</dt><dd>{{ inventory.facts_captured_at or selected.captured_at.strftime('%d.%m.%Y %H:%M %Z') }} · {{ selected.transport | upper }} · {{ selected.identity }}</dd>
+    <dt>{{ 'Снимок принят' if selected.transport == 'offline' else 'Факты собраны' }}</dt>
+    <dd>{{ inventory.facts_captured_at or selected.captured_at.strftime('%d.%m.%Y %H:%M %Z') }} · {{ 'Из папки' if selected.transport == 'offline' else selected.transport | upper }} · {{ selected.identity }}</dd>
+    {% if inventory.node_identity %}
+    {% if inventory.node_identity.dns_name %}<dt>Имя DNS</dt><dd>{{ inventory.node_identity.dns_name }}</dd>{% endif %}
+    {% if inventory.node_identity.netbios_name %}<dt>NetBIOS</dt><dd>{{ inventory.node_identity.netbios_name }}</dd>{% endif %}
+    {% endif %}
     {% if selected.origin_snapshot_id %}
     <dt>Пересчёт сохранён</dt><dd>{{ selected.captured_at.strftime('%d.%m.%Y %H:%M %Z') }} · <a href="{{ base }}?report={{ selected.origin_snapshot_id }}">Исходный снимок</a></dd>
     {% endif %}
@@ -90,6 +100,9 @@
     <p>{{ inventory.updates | join(", ") }}</p>
   </details>
   {% endif %}
+  {% if inventory.update_scope == 'wmi_qfe' %}
+  <p class="exchange-note">Источник исправлений · Win32_QuickFixEngineering. Получено записей {{ inventory.updates | length }}. Полное состояние обновлений требует расширенного источника.</p>
+  {% endif %}
   {% if inventory.linux_oval %}
   {% set results = inventory.linux_oval %}
   {% set scope = results.evaluation.coverage %}
@@ -112,6 +125,32 @@
   {% endif %}
   {% if inventory.audit %}
   {% set audit = inventory.audit %}
+  {% if audit.sections %}
+  <details>
+    <summary>Покрытие аудита · причины пропусков</summary>
+    <div class="scroll" role="region" aria-label="Покрытие разделов аудита" tabindex="0"><table>
+      <thead><tr><th scope="col">Раздел</th><th scope="col">Результат сбора</th><th scope="col">Примечание</th></tr></thead>
+      <tbody>{% for key, label in audit_sections.items() if key in audit.sections %}
+        {% set item = audit.sections[key] %}
+        <tr><td>{{ label }}</td><td>{{ audit_section_states.get(item.status, '—') }}</td>
+          <td>{{ audit_section_reasons.get(item.reason, '') }}{% if item.value and item.value.scope == 'registry_sample' %}. Сохранены настройки {{ item.value.entries | length }} служб из реестра. Состояние служб недоступно.{% elif item.value and item.value.scope == 'system_sample' %}Контрольная выборка файлов.{% endif %}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endif %}
+  {% set files = audit.sections.get('system_files', {}).get('value', {}) %}
+  {% if files.scope == 'system_sample' %}
+  <details>
+    <summary>Системные файлы · {{ files.files | selectattr('status', 'equalto', 'collected') | list | length }} версий из {{ files.files | length }}</summary>
+    <p>Источник WMI. Список показывает выбранные системные файлы.</p>
+    <div class="scroll" role="region" aria-label="Контрольные системные файлы" tabindex="0"><table>
+      <thead><tr><th scope="col">Файл</th><th scope="col">Статус сбора</th><th scope="col">Версия</th></tr></thead>
+      <tbody>{% for file in files.files %}
+        <tr><td><code>{{ file.path }}</code></td><td>{{ file_collection_states.get(file.status, '—') }}</td><td>{{ file.version or '—' }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endif %}
   <details open>
     <summary>Наблюдения по безопасности</summary>
     {% if audit.catalog_status == "evaluated" %}
@@ -208,17 +247,37 @@
   {% endif %}
 </section>
 {% endif %}
-<section class="panel">
-  <h2>Сохранённые снимки</h2>
+<section class="panel" id="saved-snapshots" aria-labelledby="saved-snapshots-title">
+  <h2 id="saved-snapshots-title">Сохранённые снимки</h2>
+  <form class="stack" method="get" action="{{ base }}#saved-snapshots">
+    <label for="snapshot-query">Имя узла или IP-адрес</label>
+    <input id="snapshot-query" name="q" type="search" maxlength="253" value="{{ snapshot_query }}">
+    <label for="snapshot-subnet">Подсеть в формате CIDR</label>
+    <input id="snapshot-subnet" name="subnet" type="text" maxlength="64" value="{{ snapshot_subnet }}"
+           placeholder="192.168.152.0/24" spellcheck="false"{% if snapshot_filter_error %} aria-invalid="true" aria-describedby="snapshot-filter-error"{% endif %}>
+    {% if snapshot_filter_error %}<p class="alert" id="snapshot-filter-error" role="alert">{{ snapshot_filter_error }}</p>{% endif %}
+    <label for="snapshot-sort">Сортировка</label>
+    <select id="snapshot-sort" name="sort">
+      <option value="recent"{% if snapshot_sort == 'recent' %} selected{% endif %}>Сначала новые</option>
+      <option value="subnet_asc"{% if snapshot_sort == 'subnet_asc' %} selected{% endif %}>По подсети и IP, по возрастанию</option>
+      <option value="subnet_desc"{% if snapshot_sort == 'subnet_desc' %} selected{% endif %}>По подсети и IP, по убыванию</option>
+    </select>
+    <div class="actions">
+      <button type="submit">Применить</button>
+      {% if snapshot_filters %}<a href="{{ base }}#saved-snapshots">Сбросить</a>{% endif %}
+    </div>
+  </form>
   {% if rows %}
   <div class="scroll" tabindex="0" role="region" aria-label="История инвентаризации"><table>
     <thead><tr><th scope="col">Узел</th><th scope="col">Адрес</th><th scope="col">Платформа</th><th scope="col">Сохранён</th></tr></thead>
     <tbody>{% for row in rows %}
-      <tr><td><a href="{{ base }}?report={{ row.id }}">{{ row.hostname }}</a></td><td><code>{{ row.asset }}</code></td>
+      <tr><td><a href="{{ base }}?report={{ row.id }}{% if snapshot_filters %}&amp;{{ snapshot_filters }}{% endif %}">{{ row.hostname }}</a></td><td><code>{{ row.asset }}</code></td>
         <td>{{ row.platform | capitalize }}</td><td>{{ row.captured_at.strftime('%d.%m.%Y %H:%M %Z') }}{% if row.origin_snapshot_id %} · Пересчёт{% endif %}</td></tr>
     {% endfor %}</tbody>
   </table></div>
-  {% if next_page %}<p><a href="{{ base }}?before={{ next_page }}" rel="next">Следующая страница</a></p>{% endif %}
-  {% else %}<p class="workspace-empty">Запустите задание «Сетевая инвентаризация», чтобы получить снимки узлов.</p>{% endif %}
+  {% if next_page %}<p><a href="{{ base }}?before={{ next_page }}{% if snapshot_filters %}&amp;{{ snapshot_filters }}{% endif %}#saved-snapshots" rel="next">Следующая страница</a></p>{% endif %}
+  {% elif not snapshot_filter_error %}
+  <p class="workspace-empty">{{ 'По заданным фильтрам снимков нет.' if snapshot_query or snapshot_subnet else 'Снимки появятся после запуска задания «Аудит».' }}</p>
+  {% endif %}
 </section>
 {% endblock %}

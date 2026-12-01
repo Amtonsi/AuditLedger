@@ -45,10 +45,10 @@ def risk_key(item):
 
 
 class FindingOrder:
-    def __init__(self, audit):
+    def __init__(self, audit, anchor_prefix=""):
         self.matches = sorted(audit.get("vulnerability_matches", []) + audit.get("bdu_only", []),
                               key=lambda row: (*risk_key(row), row["product"].casefold(), row["version"], row["id"]))
-        self.anchors = {id(item): f"finding-{index}" for index, item in enumerate(self.matches, 1)}
+        self.anchors = {id(item): f"{anchor_prefix}finding-{index}" for index, item in enumerate(self.matches, 1)}
         self.ranks = {}
         for item in self.matches:
             for code in (item["id"], *item.get("bdu_ids", [])):
@@ -314,7 +314,8 @@ def linux_report_context(snapshot):
     context = oval_export.report_context({
         "id": snapshot["id"], "asset": snapshot["asset"], "platform": "linux",
         "source_name": "Управляемая инвентаризация",
-        "created_at": datetime.fromisoformat(snapshot["captured_at"]), "input_sha256": result["results_sha256"],
+        "created_at": (snapshot["captured_at"] if isinstance(snapshot["captured_at"], datetime)
+                       else datetime.fromisoformat(snapshot["captured_at"])), "input_sha256": result["results_sha256"],
         "report": result,
     })
     context["packages"] = snapshot["report"]["software"]
@@ -376,16 +377,16 @@ def render_in_worker(snapshot):
     return result.stdout
 
 
-def render(snapshot):
+def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
     report = snapshot["report"]
     if report.get("linux_oval"):
-        return oval_export.render_pdf(linux_report_context(snapshot))
+        return oval_export.pdf_story(linux_report_context(snapshot))
     audit = report.get("audit", {})
     sections = audit.get("sections", {})
     value = lambda name: windows_audit.section_value(sections, name)
     build = value("build")
     cve_matches = audit.get("vulnerability_matches", [])
-    order = FindingOrder(audit)
+    order = FindingOrder(audit, anchor_prefix)
     matches = order.matches
     assessment_for = inventory_assessment(audit)
     tables = audit_tables(report, order, assessment_for)
@@ -433,7 +434,7 @@ def render(snapshot):
     def section(key, label):
         content.append(PageBreak())
         flow = text(label, heading)
-        flow.audit_section = (key, label)
+        flow.audit_section = (anchor_prefix + key, label)
         content.append(flow)
 
     def sub(label):
@@ -474,12 +475,20 @@ def render(snapshot):
     if reassessment := report.get("reassessment"):
         provenance = [("Исходный снимок", reassessment["origin_snapshot_id"]),
                       ("Пересчёт сохранён", snapshot.get("captured_at"))]
+    if signature := report.get("input_signature"):
+        provenance.extend([("Издатель снимка", signature["name"]), ("Время подписи", signature["signed_at"]),
+                           ("SHA-256 входного файла", signature["sha256"])])
+    identity = report.get("node_identity", {})
+    provenance.extend((label, identity[key]) for key, label in (("dns_name", "Имя DNS"), ("netbios_name", "NetBIOS"))
+                      if identity.get(key))
+    offline = snapshot["transport"] == "offline"
     table(["Параметр", "Значение"], [
         ("Узел", snapshot["hostname"]), ("Адрес", snapshot["asset"]), ("ОС", report.get("os")),
         ("Рабочая сборка", working or report.get("release")),
-        ("Факты собраны", report.get("facts_captured_at") or snapshot.get("captured_at")),
+        ("Факты собраны" if report.get("facts_captured_at") or not offline else "Снимок принят",
+         report.get("facts_captured_at") or snapshot.get("captured_at")),
         *provenance,
-        ("Доступ", f"{snapshot['transport'].upper()} · {snapshot['identity']}"),
+        ("Доступ", "Подписанный снимок из папки" if offline else f"{snapshot['transport'].upper()} · {snapshot['identity']}"),
         ("CVE по диапазонам версий", num(len(cve_matches)) if audit.get("catalog_status") == "evaluated" else "Каталог недоступен"),
         ("БДУ без присвоенной CVE", num(len(audit.get("bdu_only", [])))),
     ], (123, 380))
@@ -519,11 +528,12 @@ def render(snapshot):
                                          f' · Вероятно · {escape(candidate["reason"])}', detail))
             if not cpe["findings"]:
                 brief("В проверенной редакции точных совпадений CPE нет.")
-    content.append(PageBreak())
-    sub("Содержание")
-    toc = TableOfContents()
-    toc.levelStyles = [toc_style]
-    content.append(toc)
+    if include_toc:
+        content.append(PageBreak())
+        sub("Содержание")
+        toc = TableOfContents()
+        toc.levelStyles = [toc_style]
+        content.append(toc)
 
     section("configuration", "1. Конфигурация и парольная политика")
     table(["Риск", "Наблюдение", "Доказательство"], [
@@ -532,7 +542,10 @@ def render(snapshot):
         for item in findings
     ], (100, 179, 226))
     table(["Источник", "Результат"], [
-        (windows_audit.SECTIONS[name], {"collected": "Собрано", "partial": "Частично"}.get(data["status"], "Недоступно"))
+        (windows_audit.SECTIONS[name], " · ".join(filter(None, (
+            windows_audit.SECTION_STATUS.get(data["status"], "Недоступно"),
+            windows_audit.SECTION_REASON.get(data.get("reason")),
+        ))))
         for name, data in sections.items()
     ], (235, 274), compact=True)
     policy = value("password_policy")
@@ -628,7 +641,8 @@ def render(snapshot):
     ], (89, 106, 98, 78, 138))
     sub("Установленные службы Windows")
     table(["Имя и состояние", "Запуск / учётная запись", "Бинарный файл и версия", "Находки"], [
-        (f"{item['name']} / {item['state']}", f"{item['startup']} / {item.get('identity') or '—'}",
+        (f"{item['name']} / {item.get('state') or 'Нет данных'}",
+         f"{item.get('startup') or 'Нет данных'} / {item.get('identity') or '—'}",
          " · ".join(filter(None, (item.get("binary"), item.get("version")))),
          " · ".join(filter(None, (ids_for(item["assessment"]),
                                    "Путь запуска требует проверки" if item["path_risk"] else ""))))
@@ -658,10 +672,14 @@ def render(snapshot):
         for evidence in row.get("evidence", [])
     ], (105, 76, 182, 146), compact=True)
     content.append(Paragraph('Все позиции файлового сбора включены в '
-                             f'<a href="#inventory" color="{report_theme.LINK_HEX}">раздел 9</a>.', note))
+                             f'<a href="#{anchor_prefix}inventory" color="{report_theme.LINK_HEX}">раздел 9</a>.', note))
     sub("Контроль системных каталогов")
-    brief("Для контрольной выборки системных файлов проверены SHA-256, цифровая подпись и метаданные. Разрешающая запись ACL требует оценки эффективных прав.")
     system = value("system_files")
+    sampled = system.get("scope") == "system_sample"
+    if sampled:
+        brief("WMI запрашивал версии и размеры выбранных системных файлов. Статус указан для каждого запроса.")
+    else:
+        brief("В таблице приведены полученные метаданные системных файлов. Разрешающая запись ACL требует оценки эффективных прав.")
     table(["Каталог", "Статус", "Файлов / бинарных", "Владелец / широкая запись"], [
         (item["path"], {"collected": "Собрано", "absent": "Отсутствует", "skipped": "Пропущено",
                        "unavailable": "Недоступно"}.get(item["status"], item["status"]),
@@ -671,7 +689,9 @@ def render(snapshot):
             not (row.get("broad_write") and not row["path"].lower().endswith("\\temp")), row["path"].casefold()))
     ], (177, 71, 82, 179))
     table(["Контрольный файл", "Версия и подпись", "Размер, дата и SHA-256", "БДУ / CVE"], [
-        (item["path"], f"{item.get('version', '—')} / {item.get('signature', item.get('status', '—'))}",
+        (item["path"], f"{item.get('version', '—')} / " + (
+            windows_audit.FILE_COLLECTION_STATES.get(item.get("status"), "—") if sampled
+            else item.get("signature", item.get("status", "—"))),
          f"{item.get('size', '—')} байт · {item.get('modified', '—')} · {item.get('sha256', '—')}",
          ", ".join(dict.fromkeys(code for match in item["findings"] for code in source_codes(match))))
         for item in tables["control_files"]
@@ -681,7 +701,10 @@ def render(snapshot):
     topology = audit.get("topology", {})
     if topology:
         brief(f"Диапазон {topology['scope']} · обнаружение {topology['method']} · узлов {topology['discovered']}.")
-    content.append(topology_drawing(snapshot, ports, width, pdf_font()))
+    if offline:
+        brief("Снимок загружен из папки. Сетевые связи и доступность портов с сервера в этом запуске не проверялись.")
+    else:
+        content.append(topology_drawing(snapshot, ports, width, pdf_font()))
     brief("Линия отражает подтверждённый сеанс аудита. Коммутаторы, маршрутизаторы и транзитные связи не измерялись.")
     if topology.get("hosts"):
         table(["Найденный адрес", "Имя узла", "Наблюдение"], [
@@ -878,6 +901,12 @@ def render(snapshot):
         ], (232, 132, 145))
     brief("SHA-256 снимка · " + str(snapshot.get("sha256", "—")))
 
+    return content
+
+
+def render(snapshot):
+    if snapshot["report"].get("linux_oval"):
+        return oval_export.render_pdf(linux_report_context(snapshot))
     result = BytesIO()
     doc = AuditDocument(result, pagesize=A4, leftMargin=36, rightMargin=36, topMargin=52, bottomMargin=39,
                         title="AuditLedger | Аудит защищённости")
@@ -897,7 +926,7 @@ def render(snapshot):
         canvas.drawString(42, 22, str(snapshot["asset"]))
         canvas.drawRightString(w-42, 22, str(document.page))
 
-    doc.multiBuild(content, onFirstPage=page, onLaterPages=page)
+    doc.multiBuild(pdf_story(snapshot), onFirstPage=page, onLaterPages=page)
     return result.getvalue()
 
 

@@ -1,6 +1,7 @@
 """Build a deterministic layout from imported observations."""
 
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from ipaddress import ip_address, ip_network
 
 from .device_roles import select_role
@@ -35,10 +36,19 @@ def levels_from(root, adjacent):
     return levels
 
 
-def edge_paths(edges, placed):
+def edge_paths(edges, placed, *, vertical=False):
     paths = []
     for edge in edges:
         a, b = placed[edge["a"]], placed[edge["b"]]
+        if vertical and edge["audit_only"]:
+            origin = placed[edge["observations"][0]["collector"]]
+            target = b if origin is a else a
+            if target["y"] > origin["y"] + 70:
+                start, end = origin["y"] + 63, target["y"] - 21
+                middle = (start + end) / 2
+                paths.append({**edge, "path": f"M {origin['x']} {start} C {origin['x']} {middle}, "
+                                              f"{target['x']} {middle}, {target['x']} {end}"})
+                continue
         mid = (a["x"] + b["x"]) / 2
         if a["x"] == b["x"]:
             mid += 85
@@ -71,63 +81,96 @@ def layout_zones(graph, declared):
     if not regions:
         return None
 
-    ordered = sorted(regions, key=lambda net: (*address_key(net.network_address), net.prefixlen))
-    roles = {role: index for index, role in enumerate(("firewall", "switch", "server", "workstation", "unknown"))}
-    columns = min(2, len(ordered))
-    lanes = min(3, max(map(len, regions.values())))
+    ordered = sorted(regions, key=lambda net: (min(node["first_seen"] or "" for node in regions[net]),
+                                                *address_key(net.network_address), net.prefixlen))
+    lanes = 3
     zone_width = 36 + lanes * 156
     gutter = 18
     y = gutter
     placed = {}
     zones = []
-    for start in range(0, len(ordered), columns):
-        row_height = 0
-        for column, net in enumerate(ordered[start:start + columns]):
-            x = gutter + column * (zone_width + gutter)
-            members = sorted(regions[net], key=lambda node: (roles[node["role"]], address_key(node["address"])))
-            count = len(members)
-            zone_height = 48 + ((count + lanes - 1) // lanes) * 94
-            zones.append({"label": str(net), "declared": net in networks, "count": count,
-                          "x": x, "y": y, "width": zone_width, "height": zone_height})
-            row_height = max(row_height, zone_height)
-            for number, node in enumerate(members):
-                line, lane = divmod(number, lanes)
-                items = min(lanes, count - line * lanes)
-                placed[node["address"]] = {**node, "x": x + zone_width / 2 + (lane - (items - 1) / 2) * 156,
-                                            "y": y + 68 + line * 94}
-        y += row_height + gutter
-    return {"width": columns * zone_width + (columns + 1) * gutter, "height": y,
-            "zones": zones, "nodes": list(placed.values()), "edges": edge_paths(graph["edges"], placed)}
+    for column, net in enumerate(ordered):
+        x = gutter + column * (zone_width + gutter)
+        members = regions[net]
+        anchor = next((node for node in members if node["collector"]), None)
+        if anchor:
+            placed[anchor["address"]] = {**anchor, "x": x + zone_width / 2, "y": y + 68}
+        others = [node for node in members if node is not anchor]
+        for index, node in enumerate(others):
+            row, lane = divmod(index, lanes)
+            placed[node["address"]] = {**node, "x": x + 96 + lane * 156, "y": y + 162 + row * 94}
+        zone_height = 142 + ((len(others) + lanes - 1) // lanes) * 94
+        zones.append({"label": str(net), "declared": net in networks, "count": len(members),
+                      "x": x, "y": y, "width": zone_width, "height": zone_height})
+    return {"width": len(zones) * (zone_width + gutter) + gutter,
+            "height": max(zone["height"] for zone in zones) + 2 * gutter,
+            "zones": zones, "nodes": list(placed.values()), "edges": edge_paths(graph["edges"], placed, vertical=True)}
 
 
-def build(reports, overrides=None):
+def build(reports, overrides=None, *, new_since=None):
     ports = defaultdict(dict)
     names = defaultdict(set)
     evidence = defaultdict(list)
     observed = defaultdict(dict)
+    collectors = set()
+    seen_on_network = set()
+    inventory_reports = {}
+    sightings = {}
     overrides = overrides or {}
+
+    def observe(address, timestamp):
+        ports.setdefault(address, {})
+        if timestamp is not None:
+            sightings[address] = min(timestamp, sightings.get(address, timestamp))
+
     for report in reports:
+        timestamp = report.get("created_at")
         if report["source"] == "nmap":
             for host in report["summary"]["hosts"]:
                 for address in host["addresses"]:
-                    ports[address].update({(p["protocol"], p["number"]): p for p in host["ports"]})
+                    observe(address, timestamp)
+                    seen_on_network.add(address)
+                    ports[address] = {(p["protocol"], p["number"]): p for p in host["ports"]}
+                    evidence[address] = [item for item in evidence[address] if item["source"] != "nmap"]
                     evidence[address].extend({**role, "source": "nmap"} for role in host.get("device_roles", []))
                     names[address].update(value for kind, value in host.get("identities", []) if kind == "name")
-        elif report["source"] in ("osquery", "managed-inventory"):
+        elif report["source"] in ("osquery", "managed-inventory", "inventory-registry",
+                                   "audit-discovery", "node-reports", "network-summary"):
             for host in report["summary"]["hosts"]:
-                ports.setdefault(host["address"], {})
+                observe(host["address"], host.get("first_seen", timestamp))
+                if report["source"] in ("osquery", "managed-inventory", "audit-discovery"):
+                    seen_on_network.add(host["address"])
+                if report["source"] == "managed-inventory" and host.get("monitor_evidence"):
+                    inventory_reports[host["address"]] = host["monitor_evidence"]["id"]
                 evidence[host["address"]].extend({"role": role, "source": report["source"]} for role in host["roles"])
                 names[host["address"]].update(value for kind, value in host.get("identities", []) if kind == "name")
+        elif report["source"] == "audit-connection":
+            for edge in report["summary"]["edges"]:
+                collector, target = edge["collector"], edge["target"]
+                collectors.add(collector)
+                observe(collector, edge.get("first_seen", timestamp))
+                observe(target, edge.get("first_seen", timestamp))
+                seen_on_network.add(target)
+                names[collector].add("AuditLedger")
+                pair = tuple(sorted((collector, target), key=address_key))
+                labels = {"rpc": "WMI/RPC", "winrm": "WinRM HTTPS", "winrm-http": "WinRM HTTP", "ssh": "OpenSSH"}
+                transport = labels.get(edge["transport"], edge["transport"].upper())
+                observed[pair][f"audit-connection:{collector}:{transport}"] = {
+                    "source": "audit-connection", "packets": None, "connections": None,
+                    "collector": collector, "target": target, "transport": transport,
+                }
         else:
             for address in report["summary"]["nodes"]:
-                ports.setdefault(address, {})
+                observe(address, timestamp)
+                seen_on_network.add(address)
             for edge in report["summary"]["edges"]:
                 observed[edge["a"], edge["b"]][report["source"]] = {
                     "source": report["source"], "packets": edge["packets"],
                     "connections": edge.get("connections"),
                 }
 
-    addresses = sorted(ports, key=address_key)
+    latest_possible = datetime.max.replace(tzinfo=timezone.utc)
+    addresses = sorted(ports, key=lambda address: (sightings.get(address, latest_possible), address_key(address)))
     adjacent = {address: set() for address in addresses}
     for a, b in observed:
         adjacent[a].add(b)
@@ -136,20 +179,27 @@ def build(reports, overrides=None):
     for number, address in enumerate(addresses, 1):
         items = sorted(evidence[address], key=lambda item: (item["source"], item["role"]))
         role, selection = select_role(items, overrides.get(address))
+        if address in collectors and address not in overrides:
+            role, selection = "server", "automatic"
         nodes[address] = {"address": address, "id": f"node-{number}",
-                          "names": sorted(names[address]),
+                          "names": sorted(names[address], key=lambda name: (name.casefold(), name)),
                           "ports": [ports[address][p] for p in sorted(ports[address])],
-                          "degree": len(adjacent[address]), "role": role,
+                          "degree": len(adjacent[address]), "role": role, "collector": address in collectors,
+                          "seen_on_network": address in seen_on_network,
+                          "inventory_report": inventory_reports.get(address),
+                          "first_seen": sightings[address].isoformat() if address in sightings else None,
+                          "new": new_since is not None and address in sightings and sightings[address] >= new_since,
                           "role_selection": selection, "evidence": items}
     edges = []
     for a, b in sorted(observed, key=lambda pair: (address_key(pair[0]), address_key(pair[1]))):
         observations = [observed[a, b][source] for source in sorted(observed[a, b])]
         edges.append({"a": a, "b": b, "observations": observations,
+                      "audit_only": all(item["source"] == "audit-connection" for item in observations),
                       "packets": observations[0]["packets"] if len(observations) == 1 else None})
 
     groups = []
     remaining = {address for address in addresses if adjacent[address]}
-    for root in sorted(remaining, key=lambda address: (-len(adjacent[address]), address_key(address))):
+    for root in sorted(remaining, key=lambda address: (address not in collectors, -len(adjacent[address]), address_key(address))):
         if root not in remaining:
             continue
         levels = levels_from(root, adjacent)

@@ -1,0 +1,66 @@
+{% extends "workspace.html" %}
+{% block title %}Пользователи · AuditLedger{% endblock %}
+{% block workspace %}
+<a class="back" href="/settings">← Настройки сервера</a>
+<header class="workspace-heading">
+  <div><h1>Пользователи</h1><p>Учётные записи и доступ к настройкам сервера.</p></div>
+</header>
+{% if saved %}<p class="operations-note" role="status">Изменения сохранены.</p>{% endif %}
+{% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+<section class="panel" aria-labelledby="account-list-heading">
+  <h2 id="account-list-heading">Учётные записи</h2>
+  <form action="/settings/users" method="get" class="operations-actions" role="search">
+    <label for="account-search">Имя пользователя</label>
+    <input id="account-search" name="q" maxlength="64" type="search" value="{{ search }}">
+    <button class="secondary">Найти</button>
+    {% if search %}<a href="/settings/users">Сбросить поиск</a>{% endif %}
+  </form>
+  <ul class="workspace-list security-users">
+    {% for account in accounts %}
+    <li>
+      <details>
+        <summary>
+          <strong>{{ account.username }}</strong>{% if account.id == user.id %} · Вы{% endif %}
+          <span class="muted"> · {{ "Администратор сервера" if account.server_admin else "Пользователь" }}</span>
+          <span class="status {{ 'unknown' if account.disabled_at or account.must_change_password else 'completed' }}">
+            {{ "Заблокирован" if account.disabled_at else "Ожидает смены пароля" if account.must_change_password else "Активен" }}
+          </span>
+        </summary>
+        <form method="post" action="/settings/users/{{ account.id }}" class="stack">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}">
+          <label>Имя пользователя<input name="username" minlength="2" maxlength="64" pattern="[A-Za-z0-9_.\-]{2,64}" value="{{ account.username }}" required></label>
+          <label>Роль на сервере<select name="role" {% if account.id == user.id %}disabled{% endif %}>
+            <option value="user" {% if not account.server_admin %}selected{% endif %}>Пользователь</option>
+            <option value="administrator" {% if account.server_admin %}selected{% endif %}>Администратор сервера</option>
+          </select></label>
+          <label>Доступ<select name="enabled" {% if account.id == user.id %}disabled{% endif %}>
+            <option value="true" {% if not account.disabled_at %}selected{% endif %}>Разрешён</option>
+            <option value="false" {% if account.disabled_at %}selected{% endif %}>Заблокирован</option>
+          </select></label>
+          {% if account.id == user.id %}<input type="hidden" name="role" value="administrator"><input type="hidden" name="enabled" value="true">{% endif %}
+          <button class="secondary">Сохранить изменения</button>
+        </form>
+      </details>
+    </li>
+    {% else %}<li>Учётные записи не найдены.</li>{% endfor %}
+  </ul>
+  {% if page_number > 1 or has_more %}<nav class="operations-actions" aria-label="Страницы списка">
+    {% if page_number > 1 %}<a href="?q={{ search | urlencode }}&amp;page={{ page_number - 1 }}">Назад</a>{% endif %}
+    <span>Страница {{ page_number }}</span>
+    {% if has_more %}<a href="?q={{ search | urlencode }}&amp;page={{ page_number + 1 }}">Далее</a>{% endif %}
+  </nav>{% endif %}
+</section>
+<section class="panel operations-history" aria-labelledby="new-account-heading">
+  <h2 id="new-account-heading">Создать пользователя</h2>
+  <p>При первом входе пользователь задаст новый пароль. Роли в проектах назначаются отдельно.</p>
+  <form method="post" action="/settings/users" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label>Имя пользователя<input name="username" minlength="2" maxlength="64" pattern="[A-Za-z0-9_.\-]{2,64}" required></label>
+    <label>Роль на сервере<select name="role"><option value="user">Пользователь</option><option value="administrator">Администратор сервера</option></select></label>
+    <label>Временный пароль<input type="password" name="password" minlength="15" maxlength="256" autocomplete="new-password" aria-describedby="temporary-password-help" required></label>
+    <p class="operations-note" id="temporary-password-help">Минимум 15 символов. Передайте пароль пользователю по защищённому каналу.</p>
+    <label>Повторите временный пароль<input type="password" name="confirmation" minlength="15" maxlength="256" autocomplete="new-password" required></label>
+    <button>Создать пользователя</button>
+  </form>
+</section>
+{% endblock %}

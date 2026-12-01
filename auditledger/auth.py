@@ -7,6 +7,7 @@ from pathlib import Path
 from unicodedata import normalize
 
 from fastapi import HTTPException, Request
+from psycopg.errors import UniqueViolation
 
 from . import http_settings, mfa
 from .db import connect
@@ -18,11 +19,13 @@ SECURE_COOKIE = "__Host-audit_session"
 ROLES = ("administrator", "operator", "analyst", "observer")
 WRITERS = ROLES[:2]
 TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+USERNAME = re.compile(r"[A-Za-z0-9_.-]{2,64}")
 SESSION_SECONDS = 8 * 60 * 60
-IDLE_MINUTES = 30
+MIN_IDLE_MINUTES = 1
+MAX_IDLE_MINUTES = SESSION_SECONDS // 60
 FIRST_ACCOUNT = "Admin"
 FIRST_PASSWORD = "Admin"
-FIRST_LOGIN_PATHS = {"/", "/account", "/account/password", "/logout"}
+FIRST_LOGIN_PATHS = {"/", "/account", "/account/password", "/logout", "/session/activity"}
 PASSWORD_MIN = 15
 PASSWORD_MAX = 256
 COMMON_PASSWORDS = frozenset({
@@ -34,9 +37,12 @@ ACCOUNT_EVENTS = {
     "login_failed": "Неудачная попытка входа",
     "logout": "Выход из системы",
     "sessions_revoked": "Все сеансы завершены",
+    "session_idle_timeout_changed": "Изменено время автоматического выхода",
     "password_changed": "Пароль изменён",
     "account_disabled": "Учётная запись заблокирована",
     "account_enabled": "Учётная запись разблокирована",
+    "account_created": "Создана учётная запись с временным паролем",
+    "account_updated": "Обновлены параметры учётной записи",
     "server_admin_granted": "Назначена роль администратора сервера",
     "server_admin_revoked": "Роль администратора сервера отозвана",
     "mfa_prepared": "Подготовлено подключение второго фактора",
@@ -122,7 +128,7 @@ def local_setup(request):
                 "forwarded", "via", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto")))
 
 
-def login(username, password, address, *, allow_setup=False, otp=""):
+def login(username, password, address, *, allow_setup=False, secure_transport=False, otp=""):
     if len(username) > 64 or len(password) > PASSWORD_MAX or "\x00" in username:
         raise HTTPException(401, "Неверные данные входа")
     consume_attempt(username, address)
@@ -138,6 +144,7 @@ def login(username, password, address, *, allow_setup=False, otp=""):
                     VALUES (%s, %s, true, true)
                     RETURNING id, password_hash, disabled_at, must_change_password
                 """, (username, make_password(password))).fetchone()
+                create_project(db, "Аудит инфраструктуры", user["id"])
     valid = verify_password(password, user["password_hash"] if user else None)
     token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
     with connect() as db:
@@ -150,7 +157,8 @@ def login(username, password, address, *, allow_setup=False, otp=""):
                 FROM users u LEFT JOIN account_mfa a ON a.user_id = u.id
                 WHERE u.id = %s AND u.disabled_at IS NULL AND u.password_hash = %s
                 AND (NOT u.must_change_password OR %s) FOR UPDATE OF u
-            """, (user["id"], user["password_hash"], allow_setup)).fetchone()
+            """, (user["id"], user["password_hash"],
+                  allow_setup or secure_transport and password != FIRST_PASSWORD)).fetchone()
         state, location = "password", "/welcome"
         if current and current["must_change_password"]:
             location = "/account"
@@ -178,40 +186,74 @@ def login(username, password, address, *, allow_setup=False, otp=""):
 
 
 def current_user(request: Request):
+    return session_user(request)
+
+
+def idle_minutes(db, *, lock=False):
+    query = "SELECT minutes FROM session_idle_policy WHERE singleton"
+    if lock:
+        query += " FOR SHARE"
+    return db.execute(query).fetchone()["minutes"]
+
+
+def set_idle_minutes(db, actor, minutes):
+    previous = db.execute("SELECT minutes FROM session_idle_policy WHERE singleton FOR UPDATE").fetchone()["minutes"]
+    if minutes == previous:
+        return
+    # Drop sessions past either deadline so lengthening a policy cannot restore access.
+    db.execute("DELETE FROM sessions WHERE last_seen_at <= now() - make_interval(mins => %s)",
+               (min(previous, minutes),))
+    db.execute("UPDATE session_idle_policy SET minutes = %s WHERE singleton", (minutes,))
+    record_event(db, actor, "session_idle_timeout_changed")
+
+
+def session_user(request: Request, *, touch=True, csrf=None):
     token = request.cookies.get(session_cookie(request), "")
     if not TOKEN.fullmatch(token):
         raise HTTPException(401, "Войдите в систему")
     digest = sha256(token.encode())
     with connect() as db:
+        minutes = idle_minutes(db, lock=True)
         user = db.execute(f"""
             SELECT u.id, u.username, u.must_change_password, u.server_admin, s.csrf, s.mfa_state,
+                   CASE WHEN u.must_change_password THEN u.password_hash END AS first_password_hash,
                    {mfa.ADMINISTRATOR} AS administrator, a.user_id IS NOT NULL AS has_mfa,
-                   s.last_seen_at < now() - interval '1 minute' AS needs_touch
+                   s.last_seen_at < now() - interval '1 second' AS needs_touch,
+                   extract(epoch FROM least(s.expires_at - now(),
+                           s.last_seen_at + make_interval(mins => %s) - now()))::float AS session_seconds_left
             FROM sessions s JOIN users u ON s.user_id = u.id
             LEFT JOIN account_mfa a ON a.user_id = u.id
             WHERE s.token_hash = %s AND s.expires_at > now() AND u.disabled_at IS NULL
               AND s.last_seen_at > now() - make_interval(mins => %s)
-        """, (digest, IDLE_MINUTES)).fetchone()
-        if user and user["must_change_password"] and not local_setup(request):
-            user = None
+        """, (minutes, digest, minutes)).fetchone()
+        if user:
+            first_hash = user.pop("first_password_hash")
+            if first_hash and not local_setup(request) and (
+                    request.url.scheme != "https" or verify_password(FIRST_PASSWORD, first_hash)):
+                user = None
         if (user and not user["must_change_password"] and user["mfa_state"] == "password"
                 and (user["has_mfa"] or user["administrator"] and mfa.required(db))):
             raise HTTPException(401, "Войдите заново и подтвердите второй фактор.")
-        if user and user.pop("needs_touch"):
+        if user is None:
+            raise HTTPException(401, "Войдите в систему")
+        if user["must_change_password"] and request.url.path not in FIRST_LOGIN_PATHS:
+            raise HTTPException(403, "Сначала смените начальный пароль в настройках учётной записи.")
+        if (not user["must_change_password"] and user["mfa_state"] == "pending"
+                and request.url.path not in mfa.MFA_PATHS):
+            raise HTTPException(403, "Завершите настройку второго фактора.")
+        if csrf is not None:
+            csrf_check(user, csrf)
+        if user.pop("needs_touch") and touch:
             updated = db.execute("""
                 UPDATE sessions AS s SET last_seen_at = greatest(s.last_seen_at, now())
                 FROM users AS u WHERE s.token_hash = %s AND s.user_id = u.id AND u.disabled_at IS NULL
                   AND s.expires_at > now() AND s.last_seen_at > now() - make_interval(mins => %s)
-            """, (digest, IDLE_MINUTES))
-            if not updated.rowcount:
-                user = None
-    if user is None:
-        raise HTTPException(401, "Войдите в систему")
-    if user["must_change_password"] and request.url.path not in FIRST_LOGIN_PATHS:
-        raise HTTPException(403, "Сначала смените начальный пароль в настройках учётной записи.")
-    if (not user["must_change_password"] and user["mfa_state"] == "pending"
-            and request.url.path not in mfa.MFA_PATHS):
-        raise HTTPException(403, "Завершите настройку второго фактора.")
+                RETURNING extract(epoch FROM least(s.expires_at - now(),
+                        s.last_seen_at + make_interval(mins => %s) - now()))::float AS session_seconds_left
+            """, (digest, minutes, minutes)).fetchone()
+            if not updated:
+                raise HTTPException(401, "Войдите в систему")
+            user.update(updated)
     return user
 
 
@@ -238,14 +280,63 @@ def set_mfa_policy(user, required, password, otp, address):
         if mfa.required(db, lock="update") == required:
             return
         reconfirm_mfa(db, user, password, otp, server_admin=True)
-        db.execute("UPDATE administrator_mfa_policy SET required = %s WHERE singleton", (required,))
-        if required:
-            db.execute(f"""
-                DELETE FROM sessions s USING users u
-                WHERE s.user_id = u.id AND s.mfa_state = 'password'
-                  AND NOT u.must_change_password AND {mfa.ADMINISTRATOR}
-            """)
-        record_event(db, user["id"], "mfa_policy_required" if required else "mfa_policy_optional")
+        write_mfa_policy(db, user["id"], required)
+
+
+def write_mfa_policy(db, actor, required):
+    db.execute("UPDATE administrator_mfa_policy SET required = %s WHERE singleton", (required,))
+    if required:
+        db.execute(f"""
+            DELETE FROM sessions s USING users u
+            WHERE s.user_id = u.id AND s.mfa_state = 'password'
+              AND NOT u.must_change_password AND {mfa.ADMINISTRATOR}
+        """)
+    record_event(db, actor, "mfa_policy_required" if required else "mfa_policy_optional")
+
+
+def check_initial_mfa(db, user, password):
+    if mfa.required(db, lock="update") or user["mfa_state"] != "password":
+        raise HTTPException(409, "Состояние MFA изменилось. Откройте настройки заново.")
+    account = db.execute("""
+        SELECT u.password_hash, EXISTS (SELECT 1 FROM account_mfa a WHERE a.user_id = u.id) AS has_mfa
+        FROM users u WHERE u.id = %s AND u.server_admin AND u.disabled_at IS NULL
+          AND NOT u.must_change_password FOR UPDATE OF u
+    """, (user["id"],)).fetchone()
+    if not account or account["has_mfa"]:
+        raise HTTPException(403, "Завершите настройку MFA своей учётной записи и войдите с кодом.")
+    if not verify_password(password, account["password_hash"]):
+        raise HTTPException(401, "Текущий пароль неверен.")
+
+
+def prepare_initial_mfa(user, password, address):
+    consume_attempt(user["username"], address, "enrollment:")
+    with connect() as db:
+        check_initial_mfa(db, user, password)
+        return mfa.web_ticket(user)
+
+
+def confirm_initial_mfa(user, password, otp, ticket, address):
+    consume_attempt(user["username"], address, "enrollment:")
+    with connect() as db:
+        check_initial_mfa(db, user, password)
+        secret = mfa.web_secret(user, ticket)
+        if secret is None:
+            raise HTTPException(409, "Срок настройки истёк. Создайте новый ключ подключения.")
+        step = mfa.matching_step(secret, otp) if re.fullmatch(r"[0-9]{6}", otp) else None
+        if step is None:
+            raise HTTPException(422, "Код не подошёл. Введите текущий код из приложения.")
+        updated = db.execute("""
+            UPDATE sessions SET mfa_state = 'verified'
+            WHERE user_id = %s AND csrf = %s AND mfa_state = 'password' AND expires_at > now()
+              AND last_seen_at > now() - make_interval(mins => %s)
+        """, (user["id"], user["csrf"], idle_minutes(db)))
+        if updated.rowcount != 1:
+            raise HTTPException(401, "Сеанс завершён. Войдите и начните настройку заново.")
+        codes = mfa.recovery_codes()
+        mfa.store_factor(db, user["id"], secret, mfa.load_key(needed=True), codes, step=step)
+        record_event(db, user["id"], "mfa_activated")
+        write_mfa_policy(db, user["id"], True)
+        return codes
 
 
 def disable_account_mfa(user, password, otp, address):
@@ -305,6 +396,69 @@ def set_account_disabled(username, disabled):
         record_event(db, account["id"], "account_disabled" if disabled else "account_enabled")
 
 
+def managed_username(username):
+    if not USERNAME.fullmatch(username):
+        raise HTTPException(422, "Имя пользователя должно содержать от 2 до 64 латинских букв, цифр или символов . _ -")
+
+
+def lock_user_administration(db, actor):
+    db.execute("SELECT pg_advisory_xact_lock(80477114)")
+    if not db.execute("""
+        SELECT 1 FROM users WHERE id = %s AND server_admin AND disabled_at IS NULL AND NOT must_change_password
+        FOR UPDATE
+    """, (actor,)).fetchone():
+        raise HTTPException(403, "Требуется администратор сервера.")
+
+
+def create_project(db, name, owner_id, *, training=False):
+    project = db.execute("INSERT INTO projects(name, training) VALUES (%s, %s) RETURNING id",
+                         (name, training)).fetchone()["id"]
+    db.execute("INSERT INTO memberships VALUES (%s, %s, 'administrator')", (project, owner_id))
+    return project
+
+
+def create_account(actor, username, password, confirmation, server_admin):
+    managed_username(username)
+    try:
+        validate_new_password(username, password, confirmation)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    try:
+        with connect() as db:
+            lock_user_administration(db, actor)
+            account = db.execute("""
+                INSERT INTO users(username, password_hash, must_change_password, server_admin)
+                VALUES (%s, %s, true, %s) RETURNING id
+            """, (username, make_password(password), server_admin)).fetchone()
+            record_event(db, account["id"], "account_created")
+            record_event(db, actor, "account_created")
+    except UniqueViolation as exc:
+        raise HTTPException(409, "Это имя пользователя уже занято.") from exc
+
+
+def edit_account(actor, target, username, server_admin, enabled):
+    managed_username(username)
+    try:
+        with connect() as db:
+            lock_user_administration(db, actor)
+            account = db.execute("SELECT * FROM users WHERE id = %s FOR UPDATE", (target,)).fetchone()
+            if not account:
+                raise HTTPException(404, "Учётная запись не найдена.")
+            if target == actor and (not server_admin or not enabled):
+                raise HTTPException(422, "Свою учётную запись администратора нельзя заблокировать или понизить в правах.")
+            db.execute("""
+                UPDATE users SET username = %s, server_admin = %s,
+                    disabled_at = CASE WHEN %s THEN NULL ELSE coalesce(disabled_at, now()) END WHERE id = %s
+            """, (username, server_admin, enabled, target))
+            if not enabled or account["server_admin"] != server_admin:
+                db.execute("DELETE FROM sessions WHERE user_id = %s", (target,))
+            record_event(db, target, "account_updated")
+            if target != actor:
+                record_event(db, actor, "account_updated")
+    except UniqueViolation as exc:
+        raise HTTPException(409, "Это имя пользователя уже занято.") from exc
+
+
 def set_server_admin(username, enabled):
     with connect() as db:
         account = db.execute("UPDATE users SET server_admin = %s WHERE username = %s RETURNING id",
@@ -333,11 +487,16 @@ def csrf_check(user, value):
 
 def access(db, user, project_id, allowed=ROLES):
     role = db.execute("""
-        SELECT m.role FROM memberships m JOIN users u ON u.id = m.user_id
-        WHERE m.project_id = %s AND m.user_id = %s AND u.disabled_at IS NULL AND NOT u.must_change_password
-    """, (project_id, user["id"])).fetchone()
+        SELECT coalesce(m.role, 'observer') AS role FROM users u JOIN projects p ON p.id = %s
+        LEFT JOIN memberships m ON m.project_id = p.id AND m.user_id = u.id
+        WHERE u.id = %s AND u.disabled_at IS NULL AND NOT u.must_change_password AND (m.user_id IS NOT NULL OR %s)
+    """, (project_id, user["id"], shared_projects())).fetchone()
     if not role:
         raise HTTPException(404, "Проект не найден")
     if role["role"] not in allowed:
         raise HTTPException(403, "Недостаточно прав")
     return role["role"]
+
+
+def shared_projects():
+    return os.getenv("AUDIT_SHARED_PROJECTS", "0") == "1"

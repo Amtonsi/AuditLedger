@@ -31,8 +31,10 @@ READ_TIMEOUT = 8
 READ_SLOTS = BoundedSemaphore(4)
 Platform = Literal["windows", "linux"]
 LocalPath = Annotated[str, StringConstraints(min_length=1, max_length=1024, pattern=r"^[^\x00-\x1f]+$")]
-ExportFormat = Literal["oval-results", "oval-syschar", "inventory"]
-EXPORT_NAME = re.compile(r"(v4|v6)-([0-9a-f.]+)\.(windows|linux)\.(oval-results\.xml|oval-syschar\.xml|inventory\.json)")
+ExportFormat = Literal["oval-results", "oval-syschar", "inventory", "windows-snapshot"]
+EXPORT_NAME = re.compile(
+    r"(v4|v6)-([0-9a-f.]+)\.(windows|linux)\.(oval-results\.xml|oval-syschar\.xml|inventory\.json|windows-snapshot\.json)"
+)
 
 
 class SignedDefinitions(StrictModel):
@@ -65,6 +67,10 @@ class Source(StrictModel):
     definitions: Definitions | None = None
     collector_keys: list[CollectorKey] = Field(default_factory=list, max_length=8)
     collection_id: Annotated[str, StringConstraints(pattern=SOURCE_ID_PATTERN)] | None = Field(default=None, exclude=True)
+
+    @property
+    def filename(self):
+        return Path(self.path).name
 
 
 class Collection(StrictModel):
@@ -125,6 +131,8 @@ def match_export(group, name):
     if matched is None:
         return None
     version, token, platform, extension = matched.groups()
+    if extension == "windows-snapshot.json" and (platform != "windows" or not group.collector_keys):
+        return None
     try:
         if version == "v4":
             address = ip_address(token)
@@ -145,12 +153,12 @@ def match_export(group, name):
                   collector_keys=group.collector_keys, collection_id=group.id)
 
 
-def discover_for(project_id):
-    manifest = read_manifest()
-    sources = {item.id: item for item in manifest.sources if item.project_id == project_id}
+def discover_for(project_id, *, manifest=None, folder_id=None, folders_only=False):
+    manifest = manifest if manifest is not None else read_manifest()
+    sources = {} if folders_only else {item.id: item for item in manifest.sources if item.project_id == project_id}
     warnings = []
     for group in manifest.collections:
-        if group.project_id != project_id:
+        if group.project_id != project_id or (folder_id is not None and group.id != folder_id):
             continue
         try:
             names = json.loads(run_reader("list", group.path, MAX_COLLECTION_ENTRIES))

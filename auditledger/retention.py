@@ -71,7 +71,7 @@ TARGETS = (
         AND NOT EXISTS (SELECT FROM managed_inventory_snapshots s WHERE s.operation_id = t.id)
         AND NOT (
             t.task_id IS NOT NULL AND (
-                EXISTS (SELECT FROM project_tasks p WHERE p.after_task_id = t.task_id) OR
+                EXISTS (SELECT FROM project_tasks p WHERE p.after_task_id = t.task_id AND p.deleted_at IS NULL) OR
                 EXISTS (SELECT FROM server_operations q WHERE q.project_id = t.project_id AND
                         q.status IN ('queued', 'running') AND q.payload->>'after_task_id' = t.task_id::text)
             ) AND t.id = (

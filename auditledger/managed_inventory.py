@@ -8,6 +8,7 @@ import subprocess
 import sys
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from ipaddress import ip_address, ip_network
 from pathlib import Path
@@ -17,9 +18,9 @@ from uuid import UUID
 
 from psycopg import Error
 from psycopg.types.json import Jsonb
-from pydantic import Field, StringConstraints, ValidationError, model_validator
+from pydantic import Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo, model_validator
 
-from . import auth, linux_cpe, managed_collectors, managed_linux_oval, managed_services, node_sources, snapshot_storage, windows_audit
+from . import audit_accounts, auth, linux_cpe, managed_collectors, managed_linux_oval, managed_services, node_sources, snapshot_storage, windows_audit
 from . import file_inventory
 from .db import connect
 from .model import StrictModel, canonical, sha256
@@ -29,6 +30,12 @@ from .sources.base import CatalogError, json_document
 MAX_ADDRESSES = 1024
 MAX_SOFTWARE = 12_000
 DNS_TIMEOUT = 75
+WEB_WINRM = "web-winrm"
+WEB_RPC = "web-rpc"
+WEB_RPC_COMBINED = "web-rpc-combined"
+WEB_OPTIONS = (WEB_WINRM, WEB_RPC, WEB_RPC_COMBINED)
+WEB_NETWORKS = tuple(map(ip_network, ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")))
+RPC_HOST = re.compile(r"[^\W_](?:(?:[^\W_]|-){0,13}[^\W_])?")
 LABELS = {
     "complete": "Собрано", "partial": "Собрано частично", "unavailable": "Служба недоступна",
     "denied": "Доступ отклонён", "untrusted": "Подлинность узла не подтверждена",
@@ -62,16 +69,31 @@ Platform = Literal["windows", "linux"]
 
 class HostProfile(StrictModel):
     username: Account
-    dns_suffixes: list[str] = Field(min_length=1, max_length=12)
-    transport: Literal["ssh", "winrm"]
+    dns_suffixes: list[str] = Field(max_length=12)
+    transport: Literal["ssh", "winrm", "rpc"]
     identity_file: node_sources.LocalPath | None = None
     known_hosts: node_sources.LocalPath | None = None
     password_file: node_sources.LocalPath | None = None
     file_roots: list[WindowsPath] = Field(default_factory=list, max_length=6)
     all_local_disks: bool = False
+    allow_winrm_http: bool = False
+    _audit_account: tuple[UUID, UUID, UUID] | None = PrivateAttr(default=None)
+    _rpc_targets: dict[str, str] = PrivateAttr(default_factory=dict)
+    _rpc_profiles: dict[str, tuple[str, tuple[UUID, UUID, UUID]]] = PrivateAttr(default_factory=dict)
+    _rpc_group_hashes: dict[str, str] = PrivateAttr(default_factory=dict)
+    _rpc_ssh: dict[str, tuple[str, "HostProfile", bool]] = PrivateAttr(default_factory=dict)
 
     @model_validator(mode="after")
-    def validate_trust(self):
+    def validate_trust(self, info: ValidationInfo):
+        if self.allow_winrm_http and (self.transport != "winrm" or not re.fullmatch(r"[^\\@]+[\\@][^\\@]+", self.username)):
+            raise ValueError("HTTP fallback requires WinRM and domain Kerberos credentials")
+        if self.transport == "rpc":
+            if (not (info.context or {}).get("web_rpc") or self.dns_suffixes or self.password_file
+                    or self.identity_file or self.known_hosts or self.file_roots or self.all_local_disks):
+                raise ValueError("RPC requires an approved Windows workgroup profile")
+            return self
+        if not self.dns_suffixes:
+            raise ValueError("Expected DNS suffixes")
         if self.all_local_disks and self.file_roots:
             raise ValueError("Select all fixed drives or explicit Windows directories")
         self.dns_suffixes = [name.rstrip(".").lower() for name in self.dns_suffixes]
@@ -82,7 +104,7 @@ class HostProfile(StrictModel):
                 raise ValueError("SSH key and host keys are required")
             if any(char in self.known_hosts for char in ('"', '%')):
                 raise ValueError("Unsupported SSH trust file name")
-        elif not self.password_file or self.identity_file or self.known_hosts:
+        elif (not self.password_file and not (info.context or {}).get("web_winrm")) or self.identity_file or self.known_hosts:
             raise ValueError("WinRM requires a password file")
         if any(not Path(path).is_absolute() for path in (self.identity_file, self.known_hosts, self.password_file) if path):
             raise ValueError("Expected absolute credential paths")
@@ -150,14 +172,50 @@ class Group(StrictModel):
                 if profile and platform in ("any", name)}
 
 
+class WindowsSshTarget(StrictModel):
+    project_id: UUID
+    asset: Annotated[str, StringConstraints(max_length=15)]
+    computer: Annotated[str, StringConstraints(max_length=15)]
+    hostname: Annotated[str, StringConstraints(max_length=253)]
+    profile: HostProfile
+    learn_host_key: bool = False
+
+    @model_validator(mode="after")
+    def validate_ssh_target(self):
+        address = ip_address(self.asset)
+        self.computer = self.computer.casefold()
+        self.hostname = self.hostname.rstrip(".").lower()
+        if (address.version != 4 or not any(address in network for network in WEB_NETWORKS) or
+                not RPC_HOST.fullmatch(self.computer) or not HOST_NAME.fullmatch(self.hostname) or
+                self.hostname.split(".", 1)[0] != self.computer or self.profile.transport != "ssh" or
+                not self.profile.covers(self.hostname)):
+            raise ValueError("SSH bindings require a trusted private Windows identity and an SSH host profile")
+        return self
+
+
+class RpcSources(StrictModel):
+    project_id: UUID
+    group_id: GROUP_ID
+    directory: managed_services.Directory | None = None
+    services: list[managed_services.Service] = Field(default_factory=list, max_length=32)
+
+    @model_validator(mode="after")
+    def validate_scope(self):
+        if any(not any(service.asset in network for network in WEB_NETWORKS) for service in self.services):
+            raise ValueError("Additional RPC group services must have private addresses")
+        return self
+
+
 class Manifest(StrictModel):
     groups: list[Group] = Field(max_length=64)
+    windows_ssh_targets: list[WindowsSshTarget] = Field(default_factory=list, max_length=256)
+    rpc_sources: list[RpcSources] = Field(default_factory=list, max_length=64)
 
 
-def groups_for(project):
+def configured_manifest():
     name = os.getenv("AUDIT_MANAGED_INVENTORY_FILE")
     if not name:
-        return {}
+        return Manifest(groups=[])
     try:
         path = Path(name)
         if not path.is_absolute():
@@ -168,24 +226,215 @@ def groups_for(project):
             raise ValueError("Invalid file size")
         data = raw.decode("utf-8-sig")
         json_document(data)
-        groups = Manifest.model_validate_json(data).groups
-        if len({(group.project_id, group.id) for group in groups}) != len(groups):
+        manifest = Manifest.model_validate_json(data)
+        if len({(group.project_id, group.id) for group in manifest.groups}) != len(manifest.groups):
             raise ValueError("Duplicate project inventory group")
+        if len({(item.project_id, item.asset) for item in manifest.windows_ssh_targets}) != len(manifest.windows_ssh_targets):
+            raise ValueError("Duplicate Windows SSH target")
+        automatic = [item for item in manifest.windows_ssh_targets if item.learn_host_key]
+        if automatic:
+            profiles = [item.profile for item in manifest.windows_ssh_targets]
+            profiles.extend(profile for group in manifest.groups for profile in group.profiles("any").values())
+            counts = Counter(Path(profile.known_hosts).resolve() for profile in profiles if profile.known_hosts)
+            if any(counts[Path(item.profile.known_hosts).resolve()] != 1 for item in automatic):
+                raise ValueError("Automatic SSH host keys require separate known_hosts files")
+        if len({(item.project_id, item.group_id) for item in manifest.rpc_sources}) != len(manifest.rpc_sources):
+            raise ValueError("Duplicate auxiliary sources for an RPC group")
     except (OSError, ValueError) as exc:
         raise CatalogError("Настройки сетевой инвентаризации недоступны или неверны.") from exc
-    return {group.id: group for group in groups if group.project_id == project}
+    return manifest
+
+
+def configured_groups_for(project, manifest=None):
+    return {group.id: group for group in (manifest or configured_manifest()).groups if group.project_id == project}
+
+
+def group_options(configured):
+    return {f"{group.id}|{scope}": (group, scope) for group in configured.values() for scope in group.networks
+            if group.windows or group.linux or any(service.asset in ip_network(scope) for service in group.services)}
+
+
+def rpc_registries(db, project):
+    rows = db.execute("""
+        SELECT id, label, sha256, hosts FROM network_inventory_feeds
+        WHERE project_id = %s AND kind = 'cmdb' ORDER BY label, id
+    """, (project,)).fetchall()
+    registries = {}
+    for row in rows:
+        targets = {}
+        for asset, records in row["hosts"].items():
+            address = ip_address(asset)
+            if address.version != 4 or not any(address in network for network in WEB_NETWORKS):
+                continue
+            names = {record.get("hostname", "").rstrip(".").split(".", 1)[0].casefold()
+                     for record in records}
+            if len(names) == 1 and RPC_HOST.fullmatch(next(iter(names))):
+                targets[asset] = next(iter(names))
+        registries[str(row["id"])] = {"label": row["label"], "sha256": row["sha256"], "targets": targets}
+    return registries
+
+
+def web_windows_group(project, item, account, *, registries=None):
+    rpc = item["option"] == WEB_RPC
+    if rpc:
+        if not account or "@" in account["username"] or "\\" in account["username"]:
+            raise CatalogError("Для RPC выберите локальную учётную запись с логином без префикса, например Admin.")
+        if item["rpc_username"].casefold() != account["username"].casefold():
+            raise CatalogError("Логин учётной записи изменился. Сохраните профиль заново.")
+        group = Group.model_validate({
+            "id": item["id"], "project_id": project, "name": item["name"],
+            "networks": [str(net) for net in WEB_NETWORKS if net.version == 4],
+            "windows": {"transport": "rpc", "username": account["username"], "dns_suffixes": []},
+        }, context={"web_rpc": True})
+        group.windows._audit_account = (project, account["id"], account["revision"])
+        if binding := item.get("rpc_registry"):
+            registry = (registries or {}).get(binding["id"])
+            if not registry or binding["sha256"] != registry["sha256"]:
+                raise CatalogError("Утверждённый реестр RPC изменился. Откройте группу, проверьте реестр и сохраните её снова.")
+            if not registry["targets"]:
+                raise CatalogError("В реестре RPC нужны частные IPv4-адреса с именами компьютеров.")
+            group.windows._rpc_targets = registry["targets"]
+        return group
+    if not account or not re.fullmatch(r"[^\\@]+[\\@][^\\@]+", account["username"]):
+        raise CatalogError("Выберите доменную учётную запись Windows в формате ДОМЕН\\пользователь или пользователь@домен.")
+    connection = item["winrm"]
+    if connection["username"].casefold() != account["username"].casefold():
+        raise CatalogError("Логин учётной записи изменился. Сохраните профиль заново.")
+    try:
+        network = ip_network(connection["network"])
+    except ValueError as exc:
+        raise CatalogError("Введите разрешённую подсеть в формате CIDR, например 192.168.10.0/24.") from exc
+    if not any(network.version == parent.version and network.subnet_of(parent) for parent in WEB_NETWORKS):
+        raise CatalogError("В интерфейсе можно настроить профиль для частной IPv4-подсети или локальной IPv6-подсети ULA.")
+    try:
+        group = Group.model_validate({
+            "id": item["id"], "project_id": project, "name": item["name"], "networks": [str(network)],
+            "windows": {"transport": "winrm", "username": account["username"], "dns_suffixes": [connection["suffix"]],
+                        "allow_winrm_http": connection.get("allow_http", False)},
+        }, context={"web_winrm": True})
+    except ValidationError as exc:
+        raise CatalogError("Введите доменный DNS-суффикс, например corp.example.") from exc
+    group.windows._audit_account = (project, account["id"], account["revision"])
+    return group
+
+
+def rpc_combined_group(project, item, groups):
+    members = item.get("rpc_groups", [])
+    if (not isinstance(members, list) or not 2 <= len(members) <= 31 or
+            any(not isinstance(member, str) for member in members) or len(set(members)) != len(members)):
+        raise CatalogError("Выберите минимум две разные группы RPC с утверждёнными реестрами.")
+    targets, profiles, fingerprints = {}, {}, {}
+    for member in sorted(members):
+        group = groups.get(member)
+        profile = group.windows if group and group.project_id == project else None
+        if (profile is None or profile.transport != "rpc" or not profile._rpc_targets or
+                profile._audit_account is None or profile._rpc_profiles):
+            raise CatalogError("Все участники должны быть действующими группами RPC этого проекта с реестром и учётной записью.")
+        fingerprints[member] = group_fingerprint(group)
+        for asset, hostname in profile._rpc_targets.items():
+            identity = (profile.username, profile._audit_account)
+            if asset in targets and (targets[asset] != hostname or profiles[asset] != identity):
+                raise CatalogError(f"В группах заданы разные имена или учётные записи для адреса {asset}.")
+            targets[asset], profiles[asset] = hostname, identity
+    group = Group.model_validate({
+        "id": item["id"], "project_id": project, "name": item["name"],
+        "networks": [str(net) for net in WEB_NETWORKS if net.version == 4],
+        "windows": {"transport": "rpc", "username": next(iter(profiles.values()))[0], "dns_suffixes": []},
+    }, context={"web_rpc": True})
+    group.windows._rpc_targets = targets
+    group.windows._rpc_profiles = profiles
+    group.windows._rpc_group_hashes = fingerprints
+    return group
+
+
+def project_groups(configured, saved, accounts, *, project, registries=None):
+    groups = dict(configured)
+    options = group_options(configured)
+    for item in saved:
+        if item["id"] in groups or item["option"] == WEB_RPC_COMBINED:
+            continue
+        if item["option"] in WEB_OPTIONS:
+            try:
+                groups[item["id"]] = web_windows_group(project, item, accounts.get(item["account"]), registries=registries)
+            except CatalogError:
+                continue
+            continue
+        option = options.get(item["option"])
+        if option:
+            profile, scope = option
+            network = ip_network(scope)
+            services = [service for service in profile.services if service.asset in network]
+            windows = profile.windows
+            if reference := item.get("account"):
+                account = accounts.get(reference)
+                if not account or not audit_accounts.compatible(profile, account):
+                    continue
+                windows = windows.model_copy()
+                windows._audit_account = (profile.project_id, account["id"], account["revision"])
+            groups[item["id"]] = profile.model_copy(update={"id": item["id"], "name": item["name"],
+                                                            "networks": [scope], "services": services,
+                                                            "windows": windows})
+    for item in saved:
+        if item["option"] == WEB_RPC_COMBINED and item["id"] not in groups:
+            try:
+                groups[item["id"]] = rpc_combined_group(project, item, groups)
+            except CatalogError:
+                continue
+    return groups
+
+
+def groups_for(project, *, connection=None):
+    manifest = configured_manifest()
+    configured = configured_groups_for(project, manifest)
+    with (connect() if connection is None else nullcontext(connection)) as db:
+        row = db.execute("SELECT inventory_groups FROM projects WHERE id = %s", (project,)).fetchone()
+        saved = row["inventory_groups"] if row else []
+        accounts = audit_accounts.listing(db, project) if saved else {}
+        registries = rpc_registries(db, project) if any(group.get("rpc_registry") for group in saved) else {}
+    groups = project_groups(configured, saved, accounts, project=project, registries=registries)
+    for source in manifest.rpc_sources:
+        if source.project_id == project and (group := groups.get(source.group_id)) and group.windows and group.windows.transport == "rpc":
+            groups[source.group_id] = group.model_copy(update={"directory": source.directory, "services": source.services})
+    bindings = {item.asset: item for item in manifest.windows_ssh_targets if item.project_id == project}
+    if bindings:
+        for group in groups.values():
+            if group.windows and group.windows.transport == "rpc":
+                group.windows._rpc_ssh = {asset: (item.hostname, item.profile, item.learn_host_key)
+                                          for asset, computer in group.windows._rpc_targets.items()
+                                          if (item := bindings.get(asset)) and item.computer == computer}
+    return groups
+
+
+def rpc_targets_in_scope(profile, first, last):
+    if first is None:
+        return profile._rpc_targets
+    return {asset: name for asset, name in profile._rpc_targets.items() if first <= ip_address(asset) <= last}
 
 
 def validate_scope(group, scope, platform):
+    if not group.profiles(platform) and not (platform == "any" and group.services):
+        raise CatalogError("Для выбранной платформы в группе требуется учётная запись.")
     if not scope:
+        if group.windows and group.windows.transport == "rpc" and group.windows._rpc_targets:
+            if len(group.windows._rpc_targets) > MAX_ADDRESSES:
+                raise CatalogError(f"В реестре больше {MAX_ADDRESSES} узлов. Укажите область задания.")
+            return None, None
         raise CatalogError("Для сетевой инвентаризации укажите IP, подсеть или диапазон.")
     first, last = node_sources.range_bounds(scope)
+    if group.windows and group.windows.transport == "rpc":
+        if first.version != 4:
+            raise CatalogError("Для RPC укажите частную область IPv4.")
+        if group.windows._rpc_targets:
+            targets = rpc_targets_in_scope(group.windows, first, last)
+            if not targets:
+                raise CatalogError("В этой области нет адресов из утверждённого реестра RPC.")
+            if len(targets) > MAX_ADDRESSES:
+                raise CatalogError(f"В области больше {MAX_ADDRESSES} разрешённых узлов. Уточните диапазон.")
+            return first, last
     if not any(first in network and last in network for network in map(ip_network, group.networks)):
         raise CatalogError("Диапазон должен входить в одну из сетей, разрешённых для выбранной группы.")
     if int(last) - int(first) + 1 > MAX_ADDRESSES:
         raise CatalogError(f"Один запуск охватывает до {MAX_ADDRESSES} адресов. Разделите диапазон на части.")
-    if not group.profiles(platform) and not (platform == "any" and group.services):
-        raise CatalogError("Для выбранной платформы в группе требуется учётная запись.")
     if group.vmware_leases and first.version != 4:
         raise CatalogError("Для DHCP VMware укажите диапазон IPv4.")
     return first, last
@@ -193,9 +442,31 @@ def validate_scope(group, scope, platform):
 
 def group_fingerprint(group):
     data = group.model_dump(mode="json")
+    for platform in ("windows", "linux"):
+        if data[platform] and not data[platform]["allow_winrm_http"]:
+            del data[platform]["allow_winrm_http"]
     for key in ("directory", "services", "linux_oval"):
         if not data[key]:
             del data[key]
+    if "directory" in data and not data["directory"]["fallback_hosts"]:
+        del data["directory"]["fallback_hosts"]
+    for service in data.get("services", []):
+        if not service["fallback_dsns"]:
+            del service["fallback_dsns"]
+        if service["kind"] != "snmpv3":
+            service.pop("snmp_user", None)
+            service.pop("snmp_config_dir", None)
+    if account := getattr(group.windows, "_audit_account", None):
+        data["audit_account"] = [str(value) for value in account]
+    if targets := getattr(group.windows, "_rpc_targets", None):
+        data["rpc_targets"] = targets
+    if members := getattr(group.windows, "_rpc_group_hashes", None):
+        data["rpc_groups"] = members
+    if ssh_targets := getattr(group.windows, "_rpc_ssh", None):
+        data["rpc_ssh"] = {asset: [name, profile.model_dump(mode="json", exclude={"allow_winrm_http"})]
+                           for asset, (name, profile, _) in ssh_targets.items()}
+        if enrolled := sorted(asset for asset, (_, _, automatic) in ssh_targets.items() if automatic):
+            data["rpc_ssh_enrollment"] = enrolled
     return sha256(canonical(data))
 
 
@@ -215,20 +486,40 @@ def dns_lookup(asset, suffixes):
     return asset, None
 
 
+def rpc_dns_host(asset):
+    try:
+        hostname = socket.gethostbyaddr(asset)[0].rstrip(".")
+        computer = hostname.split(".", 1)[0]
+        if RPC_HOST.fullmatch(computer) and (hostname == computer or len(hostname) <= 253 and HOST_NAME.fullmatch(hostname.lower())):
+            addresses = {record[4][0] for record in socket.getaddrinfo(hostname, None, socket.AF_INET, socket.SOCK_STREAM)}
+            if asset in addresses:
+                return asset, {"asset": asset, "hostname": computer}
+    except OSError:
+        pass
+    return asset, None
+
+
 def dns_child():
     inputs = json.load(sys.stdin)
+    if "rpc" in inputs:
+        _, host = rpc_dns_host(inputs["rpc"])
+        print(json.dumps(host["hostname"] if host else ""), flush=True)
+        return
     with ThreadPoolExecutor(max_workers=16) as pool:
-        futures = [pool.submit(dns_lookup, address, inputs["suffixes"]) for address in inputs["addresses"]]
+        if inputs.get("names_only"):
+            futures = [pool.submit(rpc_dns_host, address) for address in inputs["addresses"]]
+        else:
+            futures = [pool.submit(dns_lookup, address, inputs["suffixes"]) for address in inputs["addresses"]]
         for future in as_completed(futures):
             print(json.dumps(future.result()), flush=True)
 
 
-def discover(first, last, profiles):
+def discover(first, last, profiles, *, names_only=False):
     address_type = type(first)
     addresses = [str(address_type(number)) for number in range(int(first), int(last) + 1)
                  if not (ip := address_type(number)).is_multicast and not ip.is_unspecified and not ip.is_link_local]
-    inputs = {"addresses": addresses, "suffixes": sorted({name for profile in profiles.values()
-                                                         for name in profile.dns_suffixes})}
+    inputs = {"addresses": addresses, "names_only": names_only,
+              "suffixes": sorted({name for profile in profiles.values() for name in profile.dns_suffixes})}
     try:
         proc = subprocess.run([sys.executable, "-m", "auditledger.managed_inventory"], input=canonical(inputs),
                               capture_output=True, timeout=DNS_TIMEOUT,
@@ -242,6 +533,17 @@ def discover(first, last, profiles):
     candidates = sorted((entry for _, entry in rows if entry), key=lambda entry: ip_address(entry["asset"]))
     return {"range_size": int(last) - int(first) + 1, "checked": len(rows), "scheduled": len(addresses),
             "hosts": candidates}
+
+
+def rpc_computer(asset):
+    try:
+        proc = subprocess.run([sys.executable, "-m", "auditledger.managed_inventory"],
+                              input=canonical({"rpc": asset}), capture_output=True, timeout=5,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
+        computer = json.loads(proc.stdout) if proc.returncode == 0 else ""
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return ""
+    return computer if isinstance(computer, str) and RPC_HOST.fullmatch(computer) else ""
 
 
 def discover_vmware(path, first, last, profile, *, now=None):
@@ -364,7 +666,36 @@ def windows_software(rows, with_sources):
     return software
 
 
-def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None):
+def rpc_file_evidence(sections):
+    source = windows_audit.section_value(sections, "system_files")
+    rows = source.get("files", [])
+    observations = {}
+    if isinstance(rows, list):
+        for row in rows:
+            if isinstance(row, dict) and isinstance(row.get("relative_path"), str):
+                observations.setdefault(row["relative_path"].casefold(), []).append(row)
+    files = []
+    for name in managed_collectors.RPC_SYSTEM_FILES:
+        candidates = observations.get(name.casefold(), [])
+        row = candidates[0] if len(candidates) == 1 else {}
+        status = row.get("status")
+        path = text(row.get("path"), 384)
+        version = text(row.get("version"), 160)
+        if (not isinstance(status, str) or status not in windows_audit.FILE_COLLECTION_STATES or
+                not re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f]+", path) or
+                not path.casefold().endswith("\\" + name.casefold()) or (status == "collected" and not version)):
+            status, path = "unreported", name
+        record = {"relative_path": name, "path": path, "status": status}
+        if status == "collected":
+            record["version"] = version
+        size = row.get("size")
+        if status in ("collected", "no_version") and type(size) is int and 0 <= size < 2**63:
+            record["size"] = size
+        files.append(record)
+    return {"status": "partial", "value": {"scope": "system_sample", "source": "WMI:CIM_DataFile", "files": files}}
+
+
+def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=False):
     data = json_document(raw)
     if not isinstance(data, dict) or data.get("platform") != "windows" or not text(data.get("os")):
         raise CatalogError("Ответ Windows не содержит идентификацию ОС.")
@@ -386,6 +717,8 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None):
     if len(updates) > 4096:
         report["warnings"].append("updates_truncated")
     report["updates"] = updates[:4096]
+    if rpc and data.get("update_scope") == "wmi_qfe":
+        report["update_scope"] = "wmi_qfe"
     with_sources = "software_coverage" in data
     report["software"] = windows_software(data.get("software", []), with_sources)
     if with_sources:
@@ -394,6 +727,17 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None):
             file_inventory.apply_pass(report, data.get("file_walk_progress"), file_walk_previous, file_walk_scope)
         if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):
             report["warnings"].append("windows_software_incomplete")
+    if rpc:
+        sections = {key: {"status": "unavailable"} for key in windows_audit.SECTIONS}
+        sections["build"] = {"status": "partial", "value": {"build": report["build"], "version": report["release"]}}
+        observed = data.get("rpc_sections")
+        if isinstance(observed, dict):
+            sections.update(windows_audit.normalize_sections(observed))
+        if data.get("protocol") == managed_collectors.INVENTORY_PROTOCOL:
+            sections["system_files"] = rpc_file_evidence(sections)
+        if any(row["status"] != "collected" for row in sections.values()):
+            report["warnings"].append("windows_audit_incomplete")
+        report["audit"] = {"sections": sections, "ports": [], "findings": windows_audit.findings(sections)}
     return report
 
 
@@ -432,12 +776,55 @@ def linux_report(raw):
     return report
 
 
+def inventory_receipt(report, transport):
+    warnings = set(report["warnings"])
+    sections = {"system": "collected"}
+    if "software_coverage" in report:
+        sections.update({f"software.{name}": "collected" if row["status"] == "complete" else row["status"]
+                         for name, row in report["software_coverage"].items()})
+    else:
+        sections["software"] = ("unavailable" if "software_unavailable" in warnings else
+                                "partial" if "software_truncated" in warnings else "collected")
+    audit = report.get("audit", {}).get("sections", {})
+    sections.update({name: row["status"] for name, row in audit.items()})
+    if "updates" in report and report.get("os_source"):
+        sections["updates"] = ("unavailable" if "updates_unavailable" in warnings else
+                                "partial" if "updates_truncated" in warnings or report.get("update_scope") == "wmi_qfe"
+                                else "collected")
+    receipt = {"protocol": managed_collectors.INVENTORY_PROTOCOL, "transport": transport, "sections": sections}
+    sample = windows_audit.section_value(audit, "system_files")
+    if sample.get("scope") == "system_sample":
+        files = sample["files"]
+        receipt["system_files"] = {"requested": len(files), "outcomes": dict(Counter(row["status"] for row in files))}
+    return receipt
+
+
+def collector_address(candidate):
+    address = ip_address(candidate["asset"])
+    if candidate.get("addresses") != [str(address)]:
+        return None
+    family = socket.AF_INET if address.version == 4 else socket.AF_INET6
+    try:
+        # Ask the local routing table for the source address without sending a packet.
+        with socket.socket(family, socket.SOCK_DGRAM) as route:
+            route.connect((str(address), 9))
+            source = ip_address(route.getsockname()[0])
+    except OSError:
+        return None
+    if source != address and not (source.is_loopback or source.is_unspecified):
+        return str(source)
+    return None
+
+
 def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_scope=None, file_walk_previous=None):
-    matched = {name: profile for name, profile in profiles.items() if profile.covers(candidate["hostname"])}
+    matched = {name: profile for name, profile in profiles.items()
+               if profile.transport == "rpc" or profile.covers(candidate["hostname"])}
     outcome = {"asset": candidate["asset"], "hostname": candidate["hostname"], "status": "unavailable"}
     for platform, profile in matched.items():
         outcome.update(platform=platform, transport=profile.transport)
+        rpc_route = profile.transport == "rpc"
         target = candidate
+        local_https = False
         if platform == "windows" and not profile.file_roots and file_walk_scope is not None:
             cursor = file_walk_previous["file_walk"]["cursor"] if file_walk_previous else {}
             target = {**candidate, "file_walk_cursor": cursor}
@@ -447,6 +834,50 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
                        for value in candidate["addresses"]):
                     return {**outcome, "status": "untrusted"}, None, profile
                 status, raw = managed_collectors.read_winrm(profile, target)
+                if status == "unavailable" and profile.allow_winrm_http:
+                    outcome["winrm_status"] = status
+                    status, raw = managed_collectors.read_winrm(profile, target, use_http=True)
+                    outcome["transport"] = "winrm-http"
+            elif profile.transport == "rpc":
+                address = ip_address(candidate["asset"])
+                if address.version != 4 or not any(address in network for network in networks):
+                    return {**outcome, "status": "untrusted"}, None, profile
+                if profile._rpc_targets and profile._rpc_targets.get(candidate["asset"]) != candidate.get("computer"):
+                    return {**outcome, "status": "untrusted"}, None, profile
+                if profile._rpc_profiles:
+                    binding = profile._rpc_profiles.get(candidate["asset"])
+                    if not binding:
+                        return {**outcome, "status": "untrusted"}, None, profile
+                    username, account = binding
+                    profile = profile.model_copy(update={"username": username})
+                    profile._audit_account = account
+                ssh_binding = profile._rpc_ssh.get(candidate["asset"])
+                if ssh_binding and ssh_binding[2]:
+                    ssh_name, ssh_profile, _ = ssh_binding
+                    ssh_target = {**target, "hostname": ssh_name}
+                    status, raw, detail = managed_collectors.read_enrolled_ssh(profile, ssh_profile, target, ssh_target)
+                    outcome["ssh_status"] = status
+                    if detail:
+                        outcome["detail"] = detail
+                    if status not in ("unavailable", "denied"):
+                        outcome["transport"] = "ssh"
+                        target, profile = ssh_target, ssh_profile
+                if profile._rpc_targets and outcome["transport"] != "ssh":
+                    status, raw = managed_collectors.read_winrm(profile, target, workgroup=True)
+                    outcome["winrm_status"] = status
+                    if status not in ("unavailable", "denied"):
+                        outcome["transport"] = "winrm"
+                        local_https = True
+                if not local_https and ssh_binding and not ssh_binding[2]:
+                    ssh_name, ssh_profile, _ = ssh_binding
+                    ssh_target = {**target, "hostname": ssh_name}
+                    status, raw = managed_collectors.read_ssh(ssh_profile, ssh_target, platform)
+                    outcome["ssh_status"] = status
+                    if status not in ("unavailable", "denied"):
+                        outcome["transport"] = "ssh"
+                        target, profile = ssh_target, ssh_profile
+                if not local_https and outcome["transport"] != "ssh":
+                    status, raw = managed_collectors.read_rpc(profile, target)
             else:
                 status, raw = managed_collectors.read_ssh(profile, target, platform)
             outcome["status"] = status
@@ -454,10 +885,27 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
                 continue
             if raw is None:
                 return outcome, None, profile
-            report = (windows_report(raw, file_walk_scope=file_walk_scope, file_walk_previous=file_walk_previous)
+            report = (windows_report(raw, file_walk_scope=None if outcome["transport"] == "rpc" else file_walk_scope,
+                                     file_walk_previous=file_walk_previous, rpc=outcome["transport"] == "rpc")
                       if platform == "windows" else linux_report(raw))
-            if platform == "windows" and "software_coverage" in report:
-                report["audit"] = windows_audit.collect(profile, candidate, report["host"])
+            if rpc_route:
+                if not RPC_HOST.fullmatch(report["host"]) or (candidate.get("computer") and
+                        report["host"].casefold() != candidate["computer"].casefold()):
+                    return {**outcome, "status": "untrusted"}, None, profile
+                outcome["hostname"] = report["host"]
+            if outcome["transport"] == "rpc":
+                report["audit"]["ports"] = windows_audit.describe_ports(report["audit"]["sections"],
+                                                                       candidate["asset"], probe=False)
+            if platform == "windows" and outcome["transport"] != "rpc" and "software_coverage" in report:
+                if local_https or outcome["transport"] == "winrm-http":
+                    def read_facts(script):
+                        return (managed_collectors.read_winrm(profile, target, script=script, workgroup=True)
+                                if local_https else managed_collectors.read_winrm(profile, target, script=script, use_http=True))
+
+                    report["audit"] = windows_audit.collect_sections(read_facts, candidate["asset"], report["host"],
+                                                                     probe_ports=not local_https)
+                else:
+                    report["audit"] = windows_audit.collect(profile, target, report["host"])
                 if any(item["status"] != "collected" for item in report["audit"]["sections"].values()):
                     report["warnings"].append("windows_audit_incomplete")
             if len(report["software"]) > MAX_SOFTWARE:
@@ -483,7 +931,10 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
                             report["warnings"].append("linux_oval_incomplete")
                     except (CatalogError, node_sources.SourceError, OSError):
                         report["warnings"].append("linux_oval_unavailable")
+            report["collection"] = inventory_receipt(report, outcome["transport"])
             outcome["status"] = "partial" if report["warnings"] else "complete"
+            if source := collector_address(candidate):
+                outcome["collector"] = source
             return outcome, report, profile
         except subprocess.TimeoutExpired:
             return {**outcome, "status": "timeout"}, None, profile
@@ -612,12 +1063,17 @@ def store_batch(db, operation, result, batch, catalog=None, topology=None, bdu_c
                 "project_id": operation["project_id"], "operation_id": operation["id"],
                 "asset": outcome["asset"], "sha256": digest, "report": report,
             }, storage_key) if storage_key else report
+            role = report.get("role")
             saved = db.execute("""
                 INSERT INTO managed_inventory_snapshots
-                    (project_id, operation_id, asset, hostname, platform, transport, identity, report, sha256, origin_snapshot_id)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+                    (project_id, operation_id, asset, hostname, platform, transport, identity, report, sha256,
+                     origin_snapshot_id, device_role, dns_name, netbios_name)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
             """, (operation["project_id"], operation["id"], outcome["asset"], outcome["hostname"], outcome["platform"],
-                  outcome["transport"], profile.username, Jsonb(stored), digest, origin)).fetchone()
+                  outcome["transport"], profile.username, Jsonb(stored), digest, origin,
+                  role if role in ("workstation", "server") else None,
+                  report.get("node_identity", {}).get("dns_name") or None,
+                  report.get("node_identity", {}).get("netbios_name") or None)).fetchone()
             outcome["report"] = str(saved["id"])
             result["received"] += 1
         result["outcomes"].append(outcome)
@@ -638,34 +1094,64 @@ def project_result(operation, actor, task):
     group_scope = group_fingerprint(group)
     if "inventory_group_sha256" in task and task["inventory_group_sha256"] != group_scope:
         raise CatalogError("Настройки группы изменились после постановки задания в очередь. Запустите задание повторно.")
-    snapshot_storage.load_key()
     first, last = validate_scope(group, task["scope"], task["platform"])
     profiles = group.profiles(task["platform"])
-    result = dict(group=group.name, phase="discovery", range_size=int(last) - int(first) + 1,
+    windows_profile = profiles.get("windows")
+    rpc = windows_profile is not None and windows_profile.transport == "rpc"
+    discovery_only = rpc and not windows_profile._rpc_targets and first != last
+    if not discovery_only:
+        snapshot_storage.load_key()
+    range_size = len(windows_profile._rpc_targets) if first is None else int(last) - int(first) + 1
+    result = dict(group=group.name, phase="discovery", range_size=range_size,
                   checked=0, scheduled=0, discovered=0, received=0, outcomes=[], window_closed=False,
-                  discovery="AD · LDAPS + DNS" if group.directory else (
+                  discovery="DNS · без входа" if discovery_only else
+                  ("RPC/WinRM · утверждённый реестр" if windows_profile._rpc_targets else "RPC · заданный IP")
+                  if rpc else "AD · LDAPS + DNS" if group.directory else (
                       "VMware DHCP" if group.vmware_leases else "DNS" if profiles else "Настроенные сервисы"),
-                  services=[])
+                  services=[], collection_protocol=managed_collectors.INVENTORY_PROTOCOL)
     with connect() as db:
         if not check_job(db, operation, actor):
             return {"managed_inventory": {**result, "phase": "done", "window_closed": True}}
-        try:
-            with db.transaction():
-                revisions = windows_audit.catalog_revisions(db)
-        except Error:
-            revisions = {}
-        result["catalogs"] = revisions
+        if not discovery_only:
+            try:
+                with db.transaction():
+                    revisions = windows_audit.catalog_revisions(db)
+            except Error:
+                revisions = {}
+            result["catalogs"] = revisions
         checkpoint(db, operation, result)
+    if discovery_only:
+        found = discover(first, last, {}, names_only=True)
+        return {"managed_inventory": {**result, **found, "phase": "done", "discovery_only": True,
+                                       "discovered": len(found["hosts"])}}
     directory = None
     if group.directory:
+        source = {"transport": "ldaps", "status": "unavailable", "attempts": []}
+        result["directory_source"] = source
         try:
-            directory = set(managed_services.read("directory", group.directory))
-        except subprocess.TimeoutExpired as exc:
-            raise CatalogError("Превышено время чтения каталога AD через LDAPS.") from exc
+            directory = set(managed_services.read("directory", group.directory, attempts=source["attempts"]))
+            source.update(status="complete", names=len(directory))
+        except subprocess.TimeoutExpired:
+            source["status"] = "timeout"
+        except (CatalogError, OSError):
+            pass
+        if directory is None and not rpc:
+            # Directory membership is required before using host credentials.
+            directory = set()
+            source["detail"] = "Для входа на узлы требуется подтверждение из каталога AD."
         with connect() as db:
             if not check_job(db, operation, actor):
                 return {"managed_inventory": {**result, "phase": "done", "window_closed": True}}
-    if group.vmware_leases:
+    if rpc:
+        if windows_profile._rpc_targets:
+            targets = rpc_targets_in_scope(windows_profile, first, last)
+        else:
+            asset = str(first)
+            targets = {asset: rpc_computer(asset)}
+        found = {"scheduled": len(targets), "hosts": [{"asset": asset, "hostname": computer or asset,
+                                                        "computer": computer, "addresses": [asset]}
+                                                       for asset, computer in targets.items()]}
+    elif group.vmware_leases:
         found = discover_vmware(group.vmware_leases, first, last, next(iter(profiles.values())))
     elif profiles:
         found = discover(first, last, profiles)
@@ -673,24 +1159,23 @@ def project_result(operation, actor, task):
         found = {"hosts": []}
     candidates = {}
     for host in found.pop("hosts"):
-        if directory is not None and host["hostname"] not in directory:
+        if not rpc and directory is not None and host["hostname"] not in directory:
             continue
-        candidates.setdefault(host["hostname"], host)
+        candidates.setdefault(host["asset"] if rpc else host["hostname"], host)
     hosts = list(candidates.values())
-    result.update(found, phase="collecting", discovered=len(hosts),
-                  hosts=[{"asset": host["asset"], "hostname": host["hostname"]} for host in hosts])
+    observed = [] if rpc else [{"asset": host["asset"], "hostname": host["hostname"]} for host in hosts]
+    result.update(found, phase="collecting", discovered=len(observed), hosts=observed)
     with connect() as db:
         checkpoint(db, operation, result)
     networks = tuple(map(ip_network, group.networks))
     workers = int(task["parallelism"])
-    topology = {"scope": task["scope"], "method": result["discovery"],
-                "discovered": len(hosts), "hosts": [{"address": h["asset"], "hostname": h["hostname"]}
-                                                    for h in hosts[:64]]}
+    topology = {"scope": task["scope"] or "Все узлы утверждённого реестра", "method": result["discovery"],
+                "discovered": len(observed), "hosts": [{"address": h["asset"], "hostname": h["hostname"]}
+                                                       for h in observed[:64]]}
     assessed_names = set()
     records = {}
     bdu_names = set()
     bdu_cards = {}
-    windows_profile = profiles.get("windows")
     with ThreadPoolExecutor(max_workers=workers) as pool:
         for offset in range(0, len(hosts), workers):
             targets = hosts[offset:offset + workers]
@@ -701,10 +1186,21 @@ def project_result(operation, actor, task):
                 prior = {host["asset"]: file_inventory.previous_pass(db, operation, host, group_scope)
                          for host in targets if windows_profile and not windows_profile.file_roots
                          and windows_profile.covers(host["hostname"])}
+            if rpc and windows_profile._rpc_targets:
+                current = groups_for(project).get(group.id)
+                if not current or group_fingerprint(current) != group_scope:
+                    raise CatalogError("Допуск RPC изменился во время аудита. Сохраните группу и запустите задание заново.")
             futures = [pool.submit(collect_host, host, profiles, networks, group.linux_oval,
                                    file_walk_scope=group_scope if host["asset"] in prior else None,
                                    file_walk_previous=prior.get(host["asset"])) for host in targets]
             batch = [future.result() for future in futures]
+            if rpc:
+                result["checked"] += len(batch)
+                for outcome, report, _ in batch:
+                    if report is not None:
+                        result["hosts"].append({"asset": outcome["asset"], "hostname": outcome["hostname"]})
+                        topology["hosts"].append({"address": outcome["asset"], "hostname": outcome["hostname"]})
+                result["discovered"] = topology["discovered"] = len(result["hosts"])
             with connect() as db:
                 check_job(db, operation, actor, hold=True)
                 names = set().union(*(windows_audit.catalog_names(report) for _, report, _ in batch
@@ -737,15 +1233,17 @@ def project_result(operation, actor, task):
     for service in group.services:
         if result["window_closed"]:
             break
-        if service.asset.version != first.version or not first <= service.asset <= last:
+        if first is None and (not rpc or str(service.asset) not in windows_profile._rpc_targets):
+            continue
+        if first is not None and (service.asset.version != first.version or not first <= service.asset <= last):
             continue
         with connect() as db:
             if not check_job(db, operation, actor):
                 result["window_closed"] = True
                 break
-        item = {"asset": str(service.asset), "kind": service.kind, "status": "complete"}
+        item = {"asset": str(service.asset), "kind": service.kind, "status": "complete", "attempts": []}
         try:
-            item.update(managed_services.read("service", service))
+            item.update(managed_services.read("service", service, attempts=item["attempts"]))
         except subprocess.TimeoutExpired:
             item["status"] = "timeout"
         except (CatalogError, OSError):
@@ -800,12 +1298,15 @@ def reassessment_result(operation, actor, snapshot_id):
     return {"managed_inventory": result}
 
 
-def latest_hosts(db, project):
+def latest_hosts(db, project, *, include_offline=True):
     return db.execute("""
-        SELECT DISTINCT ON (asset) id, host(asset) AS address, hostname, report->>'role' AS role, captured_at
+        SELECT DISTINCT ON (asset) id, host(asset) AS address, hostname,
+               coalesce(device_role, report->>'role') AS role, captured_at,
+               min(captured_at) OVER (PARTITION BY asset) AS first_seen
         FROM managed_inventory_snapshots WHERE project_id = %s AND origin_snapshot_id IS NULL
-        ORDER BY asset, captured_at DESC, id DESC
-    """, (project,)).fetchall()
+          AND (%s OR transport <> 'offline')
+        ORDER BY asset, (transport = 'offline'), captured_at DESC, id DESC
+    """, (project, include_offline)).fetchall()
 
 
 if __name__ == "__main__":

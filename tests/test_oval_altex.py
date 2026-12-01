@@ -92,6 +92,99 @@ def evaluate(facts, definitions, **options):
 
 
 class AltexTests(unittest.TestCase):
+    def test_saved_cmdlet_output_matches_fields_from_each_record(self):
+        facts, rules = fixture("cmdlet", "value", None, None, datatype="record",
+                               definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        state = rules.find(f"{DEF}states")[0][0]
+        state.set("entity_check", "at least one")
+        SubElement(state, f"{DEF}field", name="name", operation="pattern match").text = r"^Example\.App$"
+        SubElement(state, f"{DEF}field", name="version", datatype="version", operation="less than").text = "2.0"
+        item = facts.find(f"{SC}system_data")[0]
+        for name, version in (("Example.App", "2.5"), ("Example.Other", "1.5")):
+            record = SubElement(item, f"{WIN_FACTS}value", datatype="record")
+            SubElement(record, f"{SC}field", name="name").text = name
+            SubElement(record, f"{SC}field", name="version").text = version
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+        item[0][1].text = "1.5"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+        facts.find(f"{SC}collected_objects")[0].set("flag", "not collected")
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"unknown": 1})
+
+    def test_registry_key_pattern_matches_existing_key_without_value(self):
+        facts, rules = fixture("registry", "key", r"^SOFTWARE\\Example$", r"SOFTWARE\Different",
+                               operation="pattern match", definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+        item = facts.find(f"{SC}system_data")[0]
+        item[0].text = r"SOFTWARE\Example"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+
+    def test_defender_platform_version_alias_requires_the_exact_selected_property(self):
+        facts, rules = fixture("cmdlet", "value", None, None, datatype="record",
+                               definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        state = rules.find(f"{DEF}states")[0][0]
+        SubElement(state, f"{DEF}field", name="version", datatype="version", operation="less than").text = "4.18.23110.3"
+        item = facts.find(f"{SC}system_data")[0]
+        SubElement(item, f"{WIN_FACTS}verb").text = "Get"
+        SubElement(item, f"{WIN_FACTS}noun").text = "MpComputerStatus"
+        select = SubElement(item, f"{WIN_FACTS}select", datatype="record")
+        property_name = SubElement(select, f"{SC}field", name="property")
+        property_name.text = "AMProductVersion"
+        record = SubElement(item, f"{WIN_FACTS}value", datatype="record")
+        observed = SubElement(record, f"{SC}field", name="amproductversion")
+        observed.text = "4.18.26100.4"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+        observed.text = "4.18.22000.1"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+        property_name.text = "AMEngineVersion"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"error": 1})
+
+    def test_saved_wmi_record_resolves_literal_pattern_variable(self):
+        facts, rules = fixture("wmi57", "result", None, None, datatype="record",
+                               definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        constant_id, pattern_id = "oval:fixture:var:1", "oval:fixture:var:2"
+        state = rules.find(f"{DEF}states")[0][0]
+        SubElement(state, f"{DEF}field", name="name", operation="pattern match",
+                   var_ref=pattern_id, var_check="at least one")
+        variables = SubElement(rules, f"{DEF}variables")
+        constants = SubElement(variables, f"{DEF}constant_variable", id=constant_id, version="1", datatype="string")
+        SubElement(constants, f"{DEF}value").text = "One"
+        SubElement(constants, f"{DEF}value").text = "Two"
+        pattern = SubElement(variables, f"{DEF}local_variable", id=pattern_id, version="1", datatype="string")
+        concat = SubElement(pattern, f"{DEF}concat")
+        SubElement(concat, f"{DEF}literal_component").text = "^"
+        dependent = SubElement(concat, f"{DEF}variable_component", var_ref=constant_id)
+        SubElement(concat, f"{DEF}literal_component").text = "$"
+        item = facts.find(f"{SC}system_data")[0]
+        record = SubElement(item, f"{WIN_FACTS}result", datatype="record")
+        observed = SubElement(record, f"{SC}field", name="name")
+        observed.text = "Other"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+        observed.text = "Two"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+        dependent.set("var_ref", pattern_id)
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"not evaluated": 1})
+
+    def test_windows_absence_with_explicit_negative_items(self):
+        facts, rules = fixture("file", "version", "2.0", flag="does not exist",
+                               definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        recorded = facts.find(f"{SC}collected_objects")[0]
+        item = facts.find(f"{SC}system_data")[0]
+        item.set("status", "does not exist")
+        SubElement(recorded, f"{SC}reference", item_ref="1")
+        test = rules.find(f"{DEF}tests")[0]
+        for check, expected in (("at_least_one_exists", "false"), ("all_exist", "false"), ("none_exist", "true")):
+            with self.subTest(check=check):
+                test.set("check_existence", check)
+                self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {expected: 1})
+
+        for status in ("exists", "error", "not collected"):
+            with self.subTest(status=status):
+                item.set("status", status)
+                self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"unknown": 1})
+        item.set("status", "does not exist")
+        SubElement(recorded, f"{SC}reference", item_ref="2")
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"unknown": 1})
+
     def test_windows_registry_dword_can_match_an_oval_string_state(self):
         facts, rules = fixture("registry", "value", "533325", "533325", definitions_namespace=WIN_DEF,
                                facts_namespace=WIN_FACTS)

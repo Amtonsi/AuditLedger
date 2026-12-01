@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "AuditLedger",
-    "version": "0.1.0"
+    "version": "0.1.1"
   },
   "paths": {
     "/healthz": {
@@ -41,12 +41,41 @@
       "get": {
         "summary": "Home",
         "operationId": "home__get",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "const": "expired",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Session"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
               }
             }
           }
@@ -398,6 +427,16 @@
               "type": "string",
               "format": "uuid",
               "title": "Project Id"
+            }
+          },
+          {
+            "name": "refresh",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Refresh"
             }
           }
         ],
@@ -1260,7 +1299,7 @@
           {
             "name": "format",
             "in": "query",
-            "required": true,
+            "required": false,
             "schema": {
               "enum": [
                 "pdf",
@@ -1268,10 +1307,145 @@
                 "html"
               ],
               "type": "string",
+              "default": "pdf",
               "title": "Format"
+            }
+          },
+          {
+            "name": "encrypted",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Encrypted"
             }
           }
         ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/projects/{project_id}/network/snapshot-folder": {
+      "get": {
+        "summary": "Snapshot Folder Page",
+        "operationId": "snapshot_folder_page_projects__project_id__network_snapshot_folder_get",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          },
+          {
+            "name": "folder",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$",
+              "default": "",
+              "title": "Folder"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 1,
+              "title": "Page"
+            }
+          },
+          {
+            "name": "run",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Assess Snapshot Folder",
+        "operationId": "assess_snapshot_folder_projects__project_id__network_snapshot_folder_post",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Project Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_assess_snapshot_folder_projects__project_id__network_snapshot_folder_post"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -3036,6 +3210,31 @@
           "report"
         ],
         "title": "Body_assess_segmentation_projects__project_id__network_segmentation_post"
+      },
+      "Body_assess_snapshot_folder_projects__project_id__network_snapshot_folder_post": {
+        "properties": {
+          "csrf": {
+            "type": "string",
+            "title": "Csrf"
+          },
+          "folder": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$",
+            "title": "Folder"
+          },
+          "source": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$",
+            "title": "Source",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "csrf",
+          "folder"
+        ],
+        "title": "Body_assess_snapshot_folder_projects__project_id__network_snapshot_folder_post"
       },
       "Body_asset_form_projects__project_id__assets_post": {
         "properties": {

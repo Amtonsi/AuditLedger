@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>{% block title %}AuditLedger{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
+  {% if user and user.session_seconds_left is defined %}<script src="{{ url_for('static', path='/session.js') }}" defer></script>{% endif %}
   {% block styles %}{% endblock %}
 </head>
 <body{% block body_attributes %}{% endblock %}>
@@ -13,7 +14,7 @@
     <a class="brand" href="/"><span class="nav-glyph icon-shield-check" aria-hidden="true"></span>AuditLedger</a>
     {% if assembly %}<span class="layout-label layout-label-nav" aria-hidden="true">Навигация</span>{% endif %}
     {% if user %}
-      <form action="/logout" method="post" class="session">
+      <form action="/logout" method="post" class="session"{% if user.session_seconds_left is defined %} data-session-seconds="{{ user.session_seconds_left }}"{% endif %}>
         {% if user.server_admin and not user.must_change_password %}
         <a class="server-settings" href="/settings"{% if request.url.path.startswith("/settings") %} aria-current="page"{% endif %}><span class="nav-glyph icon-settings" aria-hidden="true"></span>Настройки сервера</a>
         {% endif %}

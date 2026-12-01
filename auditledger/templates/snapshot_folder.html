@@ -1,0 +1,87 @@
+{% extends "workspace.html" %}
+{% block title %}Снимки из папки · AuditLedger{% endblock %}
+{% block workspace %}
+{% set root = "/projects/" ~ project_id ~ "/network/snapshot-folder" %}
+{% set format_names = {"windows-snapshot": "Снимок Windows", "inventory": "Инвентаризация JSON",
+                       "oval-syschar": "Характеристики OVAL", "oval-results": "Результаты OVAL"} %}
+<header class="workspace-heading"><h1>Снимки из папки</h1></header>
+<p>Оцените собранные скриптами данные из подключённой папки сервера. Подписи проверяются при запуске.</p>
+{% if can_assess %}
+<p>Если снимок получить не удалось, откройте <a href="/projects/{{ project_id }}/tasks">штатные задания аудита</a>.</p>
+<section class="panel">
+  <h2>Подключённые папки</h2>
+  {% for warning in warnings %}<p class="error" role="alert">{{ warning }}</p>{% endfor %}
+  {% if folders %}
+  <form method="get" action="{{ root }}" class="actions">
+    <label for="snapshot-folder">Папка проекта</label>
+    <select id="snapshot-folder" name="folder">
+      {% for item in folders %}<option value="{{ item.id }}"{% if selected_folder == item.id %} selected{% endif %}>{{ item.name }}</option>{% endfor %}
+    </select>
+    <button class="secondary">Показать файлы</button>
+  </form>
+  {% if files %}
+  <p>Файлов в папке · {{ total }}</p>
+  {% if total <= batch_limit %}
+  <form method="post" action="{{ root }}" class="actions">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <input type="hidden" name="folder" value="{{ selected_folder }}">
+    <button>Оценить все файлы</button>
+  </form>
+  {% else %}
+  <p>За один запуск можно обработать до {{ batch_limit }} файлов. Выберите отдельный снимок или распределите файлы по папкам.</p>
+  {% endif %}
+  <div class="scroll" tabindex="0" role="region" aria-label="Файлы в подключённой папке"><table>
+    <thead><tr><th scope="col">Адрес узла</th><th scope="col">Файл</th><th scope="col">Формат</th><th scope="col">Действие</th></tr></thead>
+    <tbody>
+    {% for item in files %}
+    <tr>
+      <td><code>{{ item.asset }}</code></td><td>{{ item.filename }}</td>
+      <td>{{ format_names[item.format] }}</td>
+      <td><form method="post" action="{{ root }}">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        <input type="hidden" name="folder" value="{{ selected_folder }}">
+        <input type="hidden" name="source" value="{{ item.id }}">
+        <button class="secondary" aria-label="Оценить снимок {{ item.asset }} ({{ format_names[item.format] }})">Оценить</button>
+      </form></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if page_number > 1 %}<a href="{{ root }}?folder={{ selected_folder }}&amp;page={{ page_number - 1 }}">Предыдущая страница</a>{% endif %}
+  {% if page_number * 50 < total %}<a href="{{ root }}?folder={{ selected_folder }}&amp;page={{ page_number + 1 }}">Следующая страница</a>{% endif %}
+  {% else %}
+  <p>В выбранной папке нет файлов на этой странице.</p>
+  {% endif %}
+  {% else %}
+  <p>Подключите для проекта коллекцию с открытыми ключами сборщиков. Настройка описана в руководстве, в разделе «Снимки из папки».</p>
+  {% endif %}
+</section>
+{% elif training %}
+<p>Для оценки снимков откройте рабочий проект.</p>
+{% else %}
+<p>Запуск оценки доступен администратору проекта.</p>
+{% endif %}
+<section class="panel">
+  <div class="workspace-heading"><h2>Последние запуски</h2>
+    <a href="{{ root }}{% if selected_folder %}?folder={{ selected_folder }}{% endif %}">Обновить</a>
+  </div>
+  {% for run in history %}
+  <details id="run-{{ run.id }}"{% if loop.first %} open{% endif %}>
+    <summary><time datetime="{{ run.created_at.isoformat() }}">{{ run.created_at.strftime('%d.%m.%Y %H:%M %Z') }}</time> · {{ labels[run.status] }}{% if run.result %} · Отчётов {{ run.result.stages.reports }}/{{ run.result.stages.expected }}{% endif %}</summary>
+    {% if run.error %}<p class="error" role="alert">{{ run.error }}</p>{% endif %}
+    {% if run.result %}
+    <div class="scroll" tabindex="0" role="region" aria-label="Результаты оценки снимков"><table>
+      <thead><tr><th scope="col">Адрес узла</th><th scope="col">Формат</th><th scope="col">Результат</th></tr></thead>
+      <tbody>{% for row in run.result.outcomes %}
+      <tr><td><code>{{ row.asset }}</code></td><td>{{ format_names[row.origin] }}</td><td>
+        {% if row.link %}<a href="{{ row.link }}">Открыть отчёт</a>{% else %}{{ row.message }}{% endif %}
+      </td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% endif %}
+  </details>
+  {% else %}
+  <p>Оценка снимков из папки пока не запускалась.</p>
+  {% endfor %}
+</section>
+{% endblock %}

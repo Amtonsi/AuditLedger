@@ -32,7 +32,7 @@ def signed_manifest(manifest, *, key_env="AUDIT_PACKAGE_SIGNING_KEY"):
     })
 
 
-def verify(manifest, metadata, *, trust_env="AUDIT_PACKAGE_TRUST_DIR", required=False):
+def verify(manifest, metadata, *, trust_env="AUDIT_PACKAGE_TRUST_DIR", trust_dir=None, required=False):
     if metadata is None:
         if required or os.getenv("AUDIT_REQUIRE_SIGNED_PACKAGES") == "1":
             raise CatalogError("Package signature required")
@@ -43,7 +43,7 @@ def verify(manifest, metadata, *, trust_env="AUDIT_PACKAGE_TRUST_DIR", required=
             or not re.fullmatch(r"[a-f0-9]{64}", info["signer_sha256"]) or not isinstance(info["signature"], str)):
         raise CatalogError("Invalid Ed25519 signature metadata")
     thumbprint = info["signer_sha256"]
-    trust = os.getenv(trust_env)
+    trust = trust_dir if trust_dir is not None else os.getenv(trust_env)
     if not trust:
         raise CatalogError("Signed package has no configured trust directory")
     try:

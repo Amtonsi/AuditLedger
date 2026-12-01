@@ -37,6 +37,18 @@
   <section class="panel workspace-projects" aria-labelledby="available-projects">
     {% if assembly %}<span class="layout-label layout-label-projects" aria-hidden="true">Проекты</span>{% endif %}
     <div class="portal-panel-heading"><h2 id="available-projects">Проекты</h2><span>{{ projects | length }}</span></div>
+    {% if user.server_admin %}
+    <details class="home-project-create" {% if project_error %}open{% endif %}>
+      <summary class="secondary">Создать проект</summary>
+      <form action="/projects" method="post" class="stack">
+        <input type="hidden" name="csrf" value="{{ user.csrf }}">
+        {% if project_error %}<p class="alert" role="alert">{{ project_error }}</p>{% endif %}
+        <label>Название проекта<input name="name" maxlength="120" required></label>
+        <label>Тип проекта<select name="kind"><option value="work">Рабочий проект</option><option value="training">Учебный проект</option></select></label>
+        <button>Создать</button>
+      </form>
+    </details>
+    {% endif %}
     {% if projects %}
     <ul class="workspace-list">
       {% for item in projects %}

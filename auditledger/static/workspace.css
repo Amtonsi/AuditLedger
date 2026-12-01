@@ -203,6 +203,8 @@
 .operations-task .status { text-decoration: none; }
 .operations-actions { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-top: 12px; }
 .operations-actions button { padding-inline: 10px; font-size: .82rem; }
+.operations-create :is([data-winrm-fields], [data-rpc-fields]) { width: 100%; }
+.operations-create :is([data-winrm-fields], [data-rpc-fields])[hidden] { display: none; }
 .operations-count { color: var(--muted); font-size: .8rem; font-weight: 600; margin-inline-start: .4em; }
 .operations-create form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
 .operations-create label, .operations-package label { font-size: .9rem; font-weight: 650; }
@@ -242,6 +244,26 @@
 .operations-data dt { color: var(--muted); font-size: .85rem; }
 .operations-data dd { text-align: end; font-size: .86rem; overflow-wrap: anywhere; }
 .operations-note { color: var(--muted); font-size: .86rem; overflow-wrap: anywhere; }
+.nmap-output { display: block; width: 100%; margin-block-start: 8px; padding: 12px; resize: vertical; border: 1px solid var(--control); border-radius: .35rem; background: var(--field); color: var(--ink); font: .85rem/1.5 ui-monospace, monospace; }
+.removable-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: start; }
+.removable-row > details, .removable-row > form { margin: 0; }
+.removable-row > details > summary { min-height: 44px; align-content: center; overflow-wrap: anywhere; }
+.row-delete { min-width: 44px; min-height: 44px; padding: 0; border-color: transparent; background: transparent; color: #ff7688; font-size: 1.45rem; line-height: 1; }
+.row-delete:hover { background: #4b243b; }
+.security-switch { display: inline-flex; gap: 12px; align-items: center; min-height: 44px; text-align: start; }
+.security-switch-track { display: inline-flex; flex: 0 0 40px; height: 22px; align-items: center; padding: 2px; border: 1px solid var(--control); border-radius: 20px; color: var(--muted); }
+.security-switch-track::after { content: ''; width: 16px; height: 16px; border-radius: 50%; background: currentColor; }
+.security-switch[aria-checked="true"] .security-switch-track { color: var(--accent); border-color: var(--accent); justify-content: flex-end; }
+.security-setup-key { width: min(100%, 34ch); font-family: ui-monospace, monospace; }
+.security-recovery { width: fit-content; max-width: 100%; overflow: auto; }
+.security-users li { display: block; }
+.security-users summary { cursor: pointer; padding-block: 6px; overflow-wrap: anywhere; }
+.security-users summary .status { margin-inline-start: 6px; }
+.security-users form { margin-top: 10px; }
+.home-project-create { margin-block: 12px; }
+.home-project-create summary { width: fit-content; padding: 10px 14px; border: 1px solid var(--control); border-radius: 6px; color: var(--accent); cursor: pointer; }
+.home-project-create summary:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.home-project-create form { margin-top: 10px; }
 .operations-package { display: grid; justify-items: start; gap: 7px; margin-top: 14px; }
 .operations-package select { width: 100%; }
 #catalogs, #oval, #software, #update-history, #task-create, #task-result { scroll-margin-top: 16px; }

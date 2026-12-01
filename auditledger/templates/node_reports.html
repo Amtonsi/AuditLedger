@@ -1,13 +1,45 @@
 {% extends "workspace.html" %}
-{% block title %}Проверки узлов · AuditLedger{% endblock %}
+{% block title %}Отчёты узлов · AuditLedger{% endblock %}
 {% block workspace %}
 {% set platforms = {"windows": "Windows", "linux": "Linux"} %}
-<header class="workspace-heading"><h1>Проверки узлов</h1></header>
-<p>Читайте отчёты из настроенных источников или загружайте OVAL Results в XML.</p>
+{% set network_root = "/projects/" ~ project_id ~ "/network" %}
+<header class="workspace-heading"><h1>Отчёты узлов</h1></header>
 {% if asset %}
 <p>Узел <code>{{ asset }}</code> · <a href="/projects/{{ project_id }}/network/node-reports">Все узлы</a></p>
 {% endif %}
 {% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+<section class="panel" aria-labelledby="saved-reports-heading">
+  <h2 id="saved-reports-heading">Сохранённые отчёты</h2>
+  {% if reports or managed_reports %}
+  <div class="scroll" tabindex="0" role="region" aria-label="Сохранённые отчёты узлов">
+    <table>
+      <thead><tr><th scope="col">Узел</th><th scope="col">Платформа</th><th scope="col">Тип отчёта</th><th scope="col">Дата</th><th scope="col">Скачать</th></tr></thead>
+      <tbody>
+      {% for report in managed_reports %}
+        {% set export = network_root ~ "/managed-inventory/" ~ report.id ~ "/download" %}
+        <tr>
+          <th scope="row"><a href="{{ network_root }}/managed-inventory?report={{ report.id }}">{{ report.hostname or report.address }}</a><br><code>{{ report.address }}</code></th>
+          <td>{{ platforms[report.platform] }}</td><td>Инвентаризация и аудит</td>
+          <td><time datetime="{{ report.captured_at.isoformat() }}">{{ report.captured_at.strftime('%d.%m.%Y %H:%M %Z') }}</time></td>
+          <td><div class="operations-actions">{% for format in ("pdf", "html", "json") %}<a href="{{ export }}?format={{ format }}">{{ format | upper }}</a>{% endfor %}</div></td>
+        </tr>
+      {% endfor %}
+      {% for report in reports %}
+        {% set export = network_root ~ "/node-reports/" ~ report.id ~ "/export" %}
+        <tr>
+          <th scope="row"><a href="?report_id={{ report.id }}">{{ report.asset }}</a></th>
+          <td>{{ platforms[report.platform] }}</td><td>OVAL · {{ report.source_name }}</td>
+          <td><time datetime="{{ report.created_at.isoformat() }}">{{ report.created_at.strftime('%d.%m.%Y %H:%M %Z') }}</time></td>
+          <td><div class="operations-actions">{% for format in ("pdf", "xml", "html") %}<a href="{{ export }}?format={{ format }}">{{ format | upper }}</a>{% endfor %}</div></td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <p>Сохранённых отчётов пока нет.</p>
+  {% endif %}
+</section>
 {% if coverage_preview %}
 <section class="panel">
   <h2>Покрытие до оценки · {{ coverage_preview.source }}</h2>
@@ -42,6 +74,7 @@
       <option value="html">HTML</option>
     </select>
     <button>Скачать отчёт</button>
+    {% if report_encryption_available() %}<button class="secondary" name="encrypted" value="1">Скачать с шифрованием</button>{% endif %}
   </form>
   {% if baselines %}
   <form class="actions report-export" method="get" action="/projects/{{ project_id }}/network/node-reports/compare">
@@ -200,6 +233,8 @@
 </section>
 {% endif %}
 {% if can_write %}
+<details class="panel" {% if scope or batch or coverage_preview %}open{% endif %}>
+<summary>Источники и импорт</summary>
 <section class="panel">
   <h2>Источники инвентаризации</h2>
   {% for warning in source_warnings %}<p class="alert" role="status">{{ warning }}</p>{% endfor %}
@@ -249,15 +284,6 @@
     <button>Импортировать отчёт</button>
   </form>
 </section>
+</details>
 {% endif %}
-<section class="panel">
-  <h2>История OVAL</h2>
-  <ul class="clean">
-    {% for report in reports %}
-      <li><a href="?report_id={{ report.id }}">{{ report.asset }}</a> · {{ platforms[report.platform] }} · {{ report.source_name }} · {{ report.created_at.isoformat(timespec="seconds") }}</li>
-    {% else %}
-      <li>Сохранённых отчётов пока нет.</li>
-    {% endfor %}
-  </ul>
-</section>
 {% endblock %}

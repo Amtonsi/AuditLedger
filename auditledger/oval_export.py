@@ -141,7 +141,7 @@ def pdf_font():
     raise FileNotFoundError("Arial или DejaVu Sans")
 
 
-def render_pdf(report):
+def pdf_story(report):
     font = pdf_font()
     base = ParagraphStyle("body", fontName=font, fontSize=10, leading=14, textColor=report_theme.INK, spaceAfter=3)
     title = ParagraphStyle("title", parent=base, fontSize=20, leading=25, spaceAfter=14, **report_theme.TITLE_STYLE)
@@ -191,6 +191,12 @@ def render_pdf(report):
             line = f"{row['name']} · {row['version']} · {row['architecture']}"
             story.append(Paragraph(escape(line), base))
 
+    return story
+
+
+def render_pdf(report):
+    font = pdf_font()
+
     def footer(canvas, document):
         canvas.saveState()
         canvas.setFont(font, 9)
@@ -202,5 +208,5 @@ def render_pdf(report):
     output = BytesIO()
     document = SimpleDocTemplate(output, pagesize=A4, leftMargin=46, rightMargin=46, topMargin=44,
                                  bottomMargin=48, title=report["title"], author="AuditLedger")
-    document.build(story, onFirstPage=footer, onLaterPages=footer)
+    document.build(pdf_story(report), onFirstPage=footer, onLaterPages=footer)
     return output.getvalue()

@@ -1,28 +1,64 @@
 """Fixed read-only inventory probes for authenticated management sessions."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
+import base64
+import binascii
 import gzip
 import io
 import json
 import os
+import re
+import secrets
 import shutil
 import socket
 import ssl
 import subprocess
+import tempfile
 import zlib
 
-from .sources.base import CatalogError
+from . import audit_accounts
+from .sources.base import CatalogError, json_document
 
 
 MAX_OUTPUT = 6 * 1024 * 1024
 COLLECTION_TIMEOUT = 35
 FULL_DISK_TIMEOUT = 480
+INVENTORY_PROTOCOL = "auditledger-inventory/1"
+RPC_SYSTEM_FILES = (
+    r"System32\netapi32.dll", r"System32\drivers\mrxsmb.sys", r"System32\wintrust.dll",
+    r"System32\crypt32.dll", r"System32\ntoskrnl.exe", r"System32\ntdll.dll",
+)
 
 WINDOWS = Path(__file__).with_name("windows_inventory.ps1").read_text(encoding="utf-8")
 WINDOWS_AUDIT = Path(__file__).with_name("windows_host_audit.ps1").read_text(encoding="utf-8")
 WINDOWS_SYSTEM = Path(__file__).with_name("windows_system_files.ps1").read_text(encoding="utf-8")
 WINDOWS_ACCOUNTS = Path(__file__).with_name("windows_local_accounts.ps1").read_text(encoding="utf-8")
+WINDOWS_SSH_HOST_KEY = r"""
+$path = Join-Path $env:ProgramData 'ssh\ssh_host_ed25519_key.pub'
+$key = $null
+if ([IO.File]::Exists($path)) {
+    $file = Get-Item -LiteralPath $path -Force -ErrorAction Stop
+    if (-not ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        $stream = [IO.File]::OpenRead($path)
+        try {
+            if ($stream.Length -le 512) {
+                $reader = [IO.StreamReader]::new($stream)
+                try {
+                    $buffer = New-Object char[] 513
+                    $count = $reader.ReadBlock($buffer, 0, $buffer.Length)
+                    $line = -join $buffer[0..([Math]::Max($count - 1, 0))]
+                    if ($line -cmatch '\Assh-ed25519[ \t]+([A-Za-z0-9+/]{68})(?:[ \t]+[^\r\n]*)?\r?\n?\z') {
+                        $key = $Matches[1]
+                    }
+                } finally { $reader.Dispose() }
+            }
+        } finally { $stream.Dispose() }
+    }
+}
+[pscustomobject]@{computer = $env:COMPUTERNAME; key = $key}
+"""
 
 WINDOWS_SSH = r"""
 $ErrorActionPreference = 'Stop'
@@ -44,8 +80,10 @@ WINRM = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 $inputData = [Console]::In.ReadToEnd() | ConvertFrom-Json
-$secure = ConvertTo-SecureString -String $inputData.secret -AsPlainText -Force
-$credential = New-Object System.Management.Automation.PSCredential($inputData.username, $secure)
+$secure = [Security.SecureString]::new()
+foreach ($character in $inputData.secret.ToCharArray()) { $secure.AppendChar($character) }
+$secure.MakeReadOnly()
+$credential = [System.Management.Automation.PSCredential]::new($inputData.username, $secure)
 $remote = [scriptblock]::Create($inputData.probe)
 try {
     $addresses = @([Net.Dns]::GetHostAddresses($inputData.hostname) | ForEach-Object {$_.ToString()})
@@ -54,7 +92,7 @@ try {
         exit 3
     }
     $options = New-PSSessionOption -OpenTimeout 7000 -OperationTimeout 20000
-    $session = New-PSSession -ComputerName $inputData.hostname -UseSSL -Authentication Kerberos -Credential $credential -SessionOption $options
+    $session = New-PSSession -ComputerName $inputData.hostname -UseSSL:([bool]$inputData.use_ssl) -Authentication $inputData.authentication -Credential $credential -SessionOption $options
     try {
         $result = Invoke-Command -Session $session -ScriptBlock $remote -ArgumentList $inputData.file_roots_json
         $result | ConvertTo-Json -Depth 6 -Compress
@@ -70,6 +108,9 @@ try {
     exit 2
 }
 """
+
+WINDOWS_RPC = Path(__file__).with_name("windows_rpc.ps1")
+
 
 LINUX = r"""
 export LC_ALL=C
@@ -105,7 +146,7 @@ fi || printf 'warning\tsoftware_unavailable\n'
 """
 
 
-def bounded_command(command, data=None, *, timeout=COLLECTION_TIMEOUT):
+def bounded_command(command, data=None, *, timeout=COLLECTION_TIMEOUT, extra_env=None):
     def read_pipe(stream, limit, process):
         result = bytearray()
         while buffer := stream.read1(65536):
@@ -124,7 +165,7 @@ def bounded_command(command, data=None, *, timeout=COLLECTION_TIMEOUT):
 
     with subprocess.Popen(
         command, stdin=subprocess.PIPE if data else subprocess.DEVNULL, stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C"},
+        stderr=subprocess.PIPE, env={**os.environ, "LC_ALL": "C", **(extra_env or {})},
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ) as process, ThreadPoolExecutor(max_workers=3) as pool:
         stdout = pool.submit(read_pipe, process.stdout, MAX_OUTPUT, process)
@@ -151,8 +192,6 @@ def powershell():
 
 
 def encoded(script):
-    import base64
-
     return base64.b64encode(script.encode("utf-16le")).decode("ascii")
 
 
@@ -246,11 +285,22 @@ def read_ssh(profile, candidate, platform, *, script=None):
     return "collected", output
 
 
-def read_winrm(profile, candidate, *, script=None):
+def read_winrm(profile, candidate, *, script=None, workgroup=False, use_http=False):
+    hostname = candidate["hostname"]
+    username = profile.username
+    if use_http and (workgroup or not profile.allow_winrm_http or not profile.covers(hostname)):
+        return "untrusted", None
+    if workgroup:
+        computer = profile._rpc_targets.get(candidate["asset"])
+        if not computer or computer != candidate.get("computer") or not profile._audit_account:
+            return "untrusted", None
+        hostname = candidate["asset"]
+        username = f"{computer}\\{username}"
     try:
-        with socket.create_connection((candidate["asset"], 5986), timeout=4) as connection:
-            with ssl.create_default_context().wrap_socket(connection, server_hostname=candidate["hostname"]):
-                pass
+        with socket.create_connection((candidate["asset"], 5985 if use_http else 5986), timeout=4) as connection:
+            if not use_http:
+                with ssl.create_default_context().wrap_socket(connection, server_hostname=hostname):
+                    pass
     except ssl.SSLError:
         return "untrusted", None
     except OSError:
@@ -258,16 +308,22 @@ def read_winrm(profile, candidate, *, script=None):
     executable = powershell()
     if not executable:
         raise CatalogError("Для WinRM нужен планировщик на Windows с Windows PowerShell.")
-    try:
-        with Path(profile.password_file).open("rb") as stream:
-            password = stream.read(4097)
-    except OSError as exc:
-        raise CatalogError("Служба планировщика не может прочитать файл секрета WinRM.") from exc
-    if not 0 < len(password) <= 4096 or not (secret := password.decode("utf-8-sig").rstrip("\r\n")):
-        raise CatalogError("Файл секрета WinRM пуст или превышает допустимый размер.")
+    if account := getattr(profile, "_audit_account", None):
+        secret = audit_accounts.password(*account)
+    else:
+        if not profile.password_file:
+            raise CatalogError("Для профиля WinRM не задана учётная запись.")
+        try:
+            with Path(profile.password_file).open("rb") as stream:
+                password = stream.read(4097)
+        except OSError as exc:
+            raise CatalogError("Служба планировщика не может прочитать файл секрета WinRM.") from exc
+        if not 0 < len(password) <= 4096 or not (secret := password.decode("utf-8-sig").rstrip("\r\n")):
+            raise CatalogError("Файл секрета WinRM пуст или превышает допустимый размер.")
     data = json.dumps({
-        "hostname": candidate["hostname"], "address": candidate["asset"], "addresses": candidate["addresses"],
-        "username": profile.username, "secret": secret,
+        "hostname": hostname, "address": candidate["asset"], "addresses": candidate["addresses"],
+        "username": username, "secret": secret, "authentication": "Negotiate" if workgroup else "Kerberos",
+        "use_ssl": not use_http,
         **windows_probe(profile, script, file_walk=candidate.get("file_walk_cursor")),
     }).encode("ascii")
     status, output, _ = bounded_command(
@@ -282,4 +338,136 @@ def read_winrm(profile, candidate, *, script=None):
         if marker == b"AUDIT_ACCESS_DENIED":
             return "denied", None
         return "failed", None
+    return "collected", output
+
+
+def _ed25519_key(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9+/]{68}", value):
+        return False
+    try:
+        wire = base64.b64decode(value, validate=True)
+    except binascii.Error:
+        return False
+    return len(wire) == 51 and wire.startswith(b"\0\0\0\x0bssh-ed25519\0\0\0\x20")
+
+
+@contextmanager
+def _ssh_pin_lock(path):
+    # Independent scheduler processes must not rotate the same file concurrently.
+    lock = path.with_name(f".{path.name}.lock")
+    with lock.open("a+b") as stream:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise CatalogError("Подключение SSH к этому узлу уже выполняется другим заданием.") from exc
+        yield
+
+
+def read_enrolled_ssh(winrm_profile, ssh_profile, candidate, ssh_target):
+    path = Path(ssh_profile.known_hosts)
+    hostname = ssh_target["hostname"]
+    prefix = f"{hostname} ssh-ed25519 "
+    with _ssh_pin_lock(path):
+        if path.is_symlink():
+            raise CatalogError("Файл подтверждённого ключа SSH должен быть обычным файлом.")
+        try:
+            with path.open("rb") as stream:
+                pin = stream.read(512).decode("ascii")
+        except FileNotFoundError:
+            pin = None
+        except UnicodeError as exc:
+            raise CatalogError("Файл подтверждённого ключа SSH повреждён.") from exc
+
+        if pin is not None:
+            if not pin.startswith(prefix) or not _ed25519_key(pin[len(prefix):].removesuffix("\n")):
+                raise CatalogError("Файл подтверждённого ключа SSH не соответствует имени узла или повреждён.")
+            status, raw = read_ssh(ssh_profile, ssh_target, "windows")
+            if status != "untrusted":
+                return status, raw, None
+
+        status, raw = read_winrm(winrm_profile, candidate, script=WINDOWS_SSH_HOST_KEY, workgroup=True)
+        if status != "collected":
+            return ("untrusted" if pin is not None else status), None, (
+                "WinRM HTTPS недоступен для подтверждения ключа SSH." if status == "unavailable"
+                else "WinRM HTTPS не подтвердил ключ SSH."
+            )
+        try:
+            if raw is None or len(raw) > 1024:
+                raise ValueError("Unexpected key response size")
+            response = json_document(raw.decode("utf-8-sig"))
+            if not isinstance(response, dict) or set(response) != {"computer", "key"}:
+                raise ValueError("Unexpected key response")
+            computer = response["computer"]
+            if not isinstance(computer, str) or computer.casefold() != candidate["computer"]:
+                return "untrusted", None, "Имя компьютера в ответе WinRM HTTPS не совпало с реестром."
+            key = response["key"]
+        except (CatalogError, UnicodeError, ValueError):
+            return "untrusted", None, "Получен некорректный ответ WinRM HTTPS при чтении ключа SSH."
+        if key is None:
+            return ("untrusted" if pin is not None else "unavailable"), None, (
+                "На узле недоступен стандартный публичный ключ OpenSSH Ed25519."
+            )
+        if not _ed25519_key(key):
+            return "untrusted", None, "WinRM HTTPS вернул некорректный публичный ключ OpenSSH."
+        updated = prefix + key + "\n"
+        if pin is not None and pin.rstrip("\n") == updated.rstrip("\n"):
+            return "untrusted", None, "Ключ, предъявленный OpenSSH, не совпал с ключом из WinRM HTTPS."
+
+        with tempfile.TemporaryDirectory(prefix=".ssh-trust-", dir=path.parent) as staging:
+            temporary = Path(staging) / "known_hosts"
+            temporary.write_bytes(updated.encode("ascii"))
+            trial = ssh_profile.model_copy(update={"known_hosts": str(temporary)})
+            status, raw = read_ssh(trial, ssh_target, "windows")
+            if status == "collected":
+                os.replace(temporary, path)
+                return status, raw, ("Ключ OpenSSH обновлён через WinRM HTTPS." if pin is not None
+                                     else "Ключ OpenSSH получен через WinRM HTTPS.")
+        if status == "untrusted":
+            return status, None, "Ключ, предъявленный OpenSSH, не совпал с ключом из WinRM HTTPS."
+        return status, raw, None
+
+
+def read_rpc(profile, candidate):
+    executable = powershell()
+    if not executable:
+        raise CatalogError("Для RPC нужен планировщик на Windows с Windows PowerShell.")
+    if not (account := profile._audit_account):
+        raise CatalogError("Для RPC нужна локальная учётная запись Windows.")
+    try:
+        with socket.create_connection((candidate["asset"], 135), timeout=4):
+            pass
+    except OSError:
+        return "unavailable", None
+    request_id = secrets.token_hex(16)
+    payload = json.dumps({"protocol": INVENTORY_PROTOCOL, "request_id": request_id,
+                          "address": candidate["asset"], "computer": candidate.get("computer", ""),
+                          "username": profile.username, "secret": audit_accounts.password(*account),
+                          "system_file_plan": RPC_SYSTEM_FILES}).encode("ascii")
+    status, output, _ = bounded_command(
+        [executable, "-NoLogo", "-NoProfile", "-NonInteractive", "-File", str(WINDOWS_RPC)],
+        payload, timeout=75,
+    )
+    if status or not output:
+        marker = output.strip()
+        detail = {
+            b"AUDIT_RPC_SESSION_FAILED": "WMI/DCOM не смог открыть служебный сеанс.",
+            b"AUDIT_RPC_OS_FAILED": "Сеанс открыт, но WMI не вернул сведения об ОС.",
+            b"AUDIT_RPC_INVENTORY_FAILED": "Сеанс открыт, но сбор инвентаризации прервался.",
+        }.get(marker)
+        if detail:
+            raise CatalogError(detail)
+        return {b"AUDIT_ACCESS_DENIED": "denied", b"AUDIT_WRONG_HOST": "untrusted",
+                b"AUDIT_RPC_UNAVAILABLE": "unavailable"}.get(marker, "failed"), None
+    response = json_document(output)
+    if (not isinstance(response, dict) or response.get("protocol") != INVENTORY_PROTOCOL or
+            response.get("request_id") != request_id or response.get("address") != candidate["asset"]):
+        raise CatalogError("Ответ сборщика WMI не соответствует текущему запросу AuditLedger.")
     return "collected", output

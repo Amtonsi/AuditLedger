@@ -1,0 +1,45 @@
+{
+  "test": "physical laptop server, three VMware guests",
+  "discovery": "Nmap host discovery in the test network",
+  "signed_snapshots": 3,
+  "topology_cards_enriched": 3,
+  "fabricated_network_links": 0,
+  "guests": [
+    {
+      "guest": "xp",
+      "dns_recorded": true,
+      "netbios_recorded": true,
+      "topology_card": true,
+      "report_opened": true,
+      "software_entries": 4,
+      "coverage_complete_sections": 2,
+      "warnings": [
+        "windows_audit_incomplete"
+      ]
+    },
+    {
+      "guest": "win7",
+      "dns_recorded": true,
+      "netbios_recorded": true,
+      "topology_card": true,
+      "report_opened": true,
+      "software_entries": 28,
+      "coverage_complete_sections": 2,
+      "warnings": [
+        "windows_audit_incomplete"
+      ]
+    },
+    {
+      "guest": "win10",
+      "dns_recorded": true,
+      "netbios_recorded": true,
+      "topology_card": true,
+      "report_opened": true,
+      "software_entries": 836,
+      "coverage_complete_sections": 17,
+      "warnings": [
+        "windows_software_incomplete"
+      ]
+    }
+  ]
+}

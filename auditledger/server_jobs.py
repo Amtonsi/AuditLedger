@@ -8,13 +8,13 @@ from fastapi import HTTPException
 from psycopg import Error
 from psycopg.types.json import Jsonb
 
-from . import auth, coverage, managed_inventory, node_sources
+from . import auth, coverage, folder_snapshots, managed_inventory, node_sources
 from .db import connect
 from .sources.base import CatalogError
 
 
 MODES = {"inventory": "Сводка сети", "signed_exports": "Приём подписанных выгрузок",
-         "pipeline": "Импорт → оценка → отчёт", "managed_inventory": "Сетевая инвентаризация"}
+         "pipeline": "Оценка подписанных выгрузок", "managed_inventory": "Аудит"}
 LABELS = {"queued": "В очереди", "running": "Выполняется", "completed": "Завершено",
           "failed": "Ошибка", "cancelled": "Отменено"}
 LOG = logging.getLogger(__name__)
@@ -27,6 +27,10 @@ INTERRUPTED = "Сервер остановился во время выполн�
 
 
 def enqueue(db, kind, user_id, *, project_id=None, task_id=None, payload=None):
+    if kind == "task" and not db.execute("""
+        SELECT 1 FROM project_tasks WHERE project_id = %s AND id = %s AND deleted_at IS NULL FOR SHARE
+    """, (project_id, task_id)).fetchone():
+        return None
     if kind == "task" and payload is None:
         payload = db.execute("""
             SELECT t.name, t.scope, t.window_policy, t.exclusive, t.after_task_id::text AS after_task_id,
@@ -42,7 +46,7 @@ def enqueue(db, kind, user_id, *, project_id=None, task_id=None, payload=None):
         """, (project_id, task_id)).fetchone()
         if payload and payload["mode"] == "managed_inventory":
             try:
-                group = managed_inventory.groups_for(project_id).get(payload["inventory_group"])
+                group = managed_inventory.groups_for(project_id, connection=db).get(payload["inventory_group"])
             except CatalogError:
                 group = None
             payload["inventory_group_sha256"] = managed_inventory.group_fingerprint(group) if group else None
@@ -59,7 +63,7 @@ def queue_due(db):
         FROM project_tasks t
         JOIN users u ON u.id = t.scheduled_by
         LEFT JOIN memberships m ON m.project_id = t.project_id AND m.user_id = t.scheduled_by
-        WHERE t.next_at <= now()
+        WHERE t.next_at <= now() AND t.deleted_at IS NULL
           AND (t.interval_minutes > 0 OR NOT EXISTS (
               SELECT 1 FROM server_operations o WHERE o.task_id = t.id AND o.status IN ('queued', 'running')
           ))
@@ -127,6 +131,10 @@ def project_result(operation, actor):
         if len(sources) > 128:
             raise CatalogError("В задании больше 128 источников. Уточните диапазон.")
         pipeline = operation["id"] if task["mode"] == "pipeline" else None
+        if pipeline is None:
+            sources = [source for source in sources if source.format != folder_snapshots.FORMAT]
+            if not sources:
+                raise CatalogError("Для оценки снимков Windows выберите «Оценка подписанных выгрузок».")
         if pipeline:
             with connect() as db:
                 revisions = active_catalog_revisions(db)
@@ -176,6 +184,32 @@ def execute(operation):
         raise CatalogError("Учётная запись недоступна.")
     if operation["kind"] == "task":
         return project_result(operation, actor)
+    if operation["kind"] == "snapshot-folder":
+        from .app import active_catalog_revisions, collect_node_reports, node_report_access
+
+        # Recheck the requester and collection at execution time. A queued request
+        # only keeps IDs, so revoked access or trust cannot leak into a later run.
+        project = operation["project_id"]
+        selection = operation["payload"]
+        with connect() as db:
+            node_report_access(db, actor, project)
+            auth.access(db, actor, project, ("administrator",))
+            revisions = active_catalog_revisions(db)
+        manifest = node_sources.read_manifest()
+        if not any(group.project_id == project and group.id == selection["folder"] and group.collector_keys
+                   for group in manifest.collections):
+            raise CatalogError("Настроенная папка с ключами доверия недоступна.")
+        sources, warnings = node_sources.discover_for(project, manifest=manifest, folder_id=selection["folder"],
+                                                     folders_only=True)
+        if selection.get("source"):
+            sources = [item for item in sources if item.id == selection["source"]]
+        if not sources:
+            raise CatalogError(warnings[0] if warnings else "В папке нет подходящих снимков.")
+        if len(sources) > folder_snapshots.MAX_BATCH:
+            raise CatalogError(f"За один запуск доступно до {folder_snapshots.MAX_BATCH} файлов. Выберите один снимок.")
+        outcomes = collect_node_reports(project, actor, sources, administrator_only=True,
+                                        operation_id=operation["id"], catalog_revisions=revisions)
+        return {"outcomes": outcomes, "warnings": warnings, "stages": pipeline_stages(outcomes, len(sources))}
     if not actor["server_admin"]:
         raise CatalogError("Для обновления требуется администратор сервера.")
     from .maintenance import apply_operation
@@ -200,7 +234,7 @@ def claim_project(db):
         db.execute("""
             UPDATE server_operations
             SET status = 'failed', finished_at = now(), error = %s, worker_slot = NULL
-            WHERE kind = 'task' AND status = 'running' AND (
+            WHERE kind IN ('task', 'snapshot-folder') AND status = 'running' AND (
                 worker_slot IS NULL OR pg_try_advisory_xact_lock(%s, worker_slot::integer)
             )
         """, (INTERRUPTED, WORKER_SLOT_NAMESPACE))
@@ -208,13 +242,14 @@ def claim_project(db):
         return db.execute("""
             WITH next_job AS (
                 SELECT q.id, coalesce(q.payload->>'exclusive' = 'true', false) AS exclusive
-                FROM server_operations q JOIN project_tasks t ON t.id = q.task_id
-                WHERE q.kind = 'task' AND q.status = 'queued'
-                  AND audit_task_window_open(coalesce(q.payload->'window_policy', t.window_policy), clock_timestamp())
-                  AND audit_task_dependency_ready(q.project_id, q.payload->>'after_task_id')
+                FROM server_operations q LEFT JOIN project_tasks t ON t.id = q.task_id
+                WHERE q.kind IN ('task', 'snapshot-folder') AND q.status = 'queued'
+                  AND (q.kind = 'snapshot-folder' OR (
+                      audit_task_window_open(coalesce(q.payload->'window_policy', t.window_policy), clock_timestamp())
+                      AND audit_task_dependency_ready(q.project_id, q.payload->>'after_task_id')))
                   AND NOT EXISTS (
                       SELECT FROM server_operations active
-                      WHERE active.kind = 'task' AND active.status = 'running'
+                      WHERE active.kind IN ('task', 'snapshot-folder') AND active.status = 'running'
                         AND (active.project_id = q.project_id OR active.payload->>'exclusive' = 'true')
                   )
                 ORDER BY q.created_at, q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED
@@ -222,7 +257,7 @@ def claim_project(db):
             UPDATE server_operations AS q SET status = 'running', started_at = clock_timestamp(), worker_slot = %s
             FROM next_job
             WHERE q.id = next_job.id AND (NOT next_job.exclusive OR NOT EXISTS (
-                SELECT FROM server_operations active WHERE active.kind = 'task' AND active.status = 'running'
+                SELECT FROM server_operations active WHERE active.kind IN ('task', 'snapshot-folder') AND active.status = 'running'
             ))
             RETURNING q.*
         """, (slot,)).fetchone()
@@ -234,12 +269,12 @@ def claim_maintenance(db):
     with db.transaction():
         db.execute("""
             UPDATE server_operations SET status = 'failed', finished_at = now(), error = %s
-            WHERE kind <> 'task' AND status = 'running'
+            WHERE project_id IS NULL AND status = 'running'
         """, (INTERRUPTED,))
         return db.execute("""
             UPDATE server_operations SET status = 'running', started_at = now()
             WHERE id = (
-                SELECT id FROM server_operations WHERE status = 'queued' AND kind <> 'task'
+                SELECT id FROM server_operations WHERE status = 'queued' AND project_id IS NULL
                 ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
             )
             RETURNING *

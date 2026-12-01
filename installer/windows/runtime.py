@@ -66,6 +66,10 @@ def prepare(data, db_port, web_port):
         (data / branch).mkdir(exist_ok=True)
     reports = data / "app" / "reports"
     (reports / "scheduled").mkdir(parents=True, exist_ok=True)
+    (data / "app" / "snapshot-inbox").mkdir(exist_ok=True)
+    node_sources = data / "app" / "node-sources.json"
+    if not node_sources.exists():
+        write_json(node_sources, {"collections": [], "sources": []})
     config = {"db_port": db_port, "web_port": web_port, "owner_password": secrets.token_urlsafe(40),
               "runtime_password": secrets.token_urlsafe(40)}
     (data / "database" / "init-password.txt").write_text(config["owner_password"] + "\n", encoding="ascii")
@@ -96,15 +100,17 @@ def prepare(data, db_port, web_port):
         "AUDIT_EXPORT_ENCRYPTION_REQUIRED": "1",
         "AUDIT_EXPORT_RECIPIENTS_FILE": age_recipient("reports", data),
         "AUDIT_REPORT_EXPORT_ROOT": str(reports),
+        "AUDIT_NODE_SOURCES_FILE": str(node_sources),
         "AUDIT_BACKUP_RECIPIENTS_FILE": age_recipient("backups", data),
         "AUDIT_UPDATE_INBOX": str(data / "app" / "updates"),
         "AUDIT_UPDATE_ROOT": str(data / "app" / "state"),
+        "AUDIT_SHARED_PROJECTS": "1",
         "AUDIT_CVE_CACHE_DIR": str(data / "app" / "updates" / "cve"),
         "AUDIT_OVAL_TRUST_DIR": str(trust),
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUTF8": "1",
     }
-    for name in ("bdu", "bda", "cve", "oval", "software"):
+    for name in ("bdu", "bda", "cve", "nvd-cve", "nvd-cpe", "nvd-match", "oval", "software"):
         (data / "app" / "updates" / name).mkdir(parents=True)
     write_json(data / "app" / "runtime.json", env)
 
