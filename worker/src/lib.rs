@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+mod windows_ranges;
+
 pub const PROTOCOL: u8 = 1;
 pub const ENGINE: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_BODY: u64 = 262_144;

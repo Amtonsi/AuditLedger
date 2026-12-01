@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:auditledger:inventory-collection:1",
+  "title": "AuditLedger inventory collection receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["protocol", "transport", "sections"],
+  "properties": {
+    "protocol": {"const": "auditledger-inventory/1"},
+    "transport": {"enum": ["rpc", "winrm", "winrm-http", "ssh"]},
+    "sections": {
+      "type": "object",
+      "required": ["system"],
+      "additionalProperties": {"enum": ["collected", "partial", "unavailable", "not_configured"]}
+    },
+    "system_files": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requested", "outcomes"],
+      "properties": {
+        "requested": {"type": "integer", "minimum": 1},
+        "outcomes": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"enum": ["collected", "absent", "no_version", "unavailable", "skipped", "unreported"]},
+          "additionalProperties": {"type": "integer", "minimum": 1}
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "measured_at": "2026-12-01T15:13:38.597467+00:00",
+  "job_status": "completed",
+  "seconds": 16.94,
+  "nodes": [
+    {
+      "build": "19045",
+      "matches": 4634,
+      "appx": 109,
+      "report_status": 200
+    },
+    {
+      "build": "2600",
+      "matches": 3,
+      "appx": null,
+      "report_status": 200
+    },
+    {
+      "build": "7601",
+      "matches": 325,
+      "appx": null,
+      "report_status": 200
+    }
+  ],
+  "rust_batches": [
+    [
+      "964",
+      "155"
+    ],
+    [
+      "4855",
+      "265"
+    ]
+  ]
+}

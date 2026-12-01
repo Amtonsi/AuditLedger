@@ -222,6 +222,7 @@ def initialize(data, online):
 
 def service(data, component):
     env = {**os.environ, **read_json(data / "app" / "runtime.json")}
+    env.setdefault("AUDIT_NATIVE_WINDOWS_RANGES", str(INSTALL / "audit_worker.dll"))
     command = [sys.executable, "-m", "auditledger", component]
     if component == "worker":
         command = [INSTALL / "audit-worker.exe", "serve"]

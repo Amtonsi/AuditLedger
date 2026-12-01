@@ -284,8 +284,34 @@ Read-InventorySource 'msi' {
     }
 }
 
+function Read-AppxPackageManager($State) {
+    $manager = [Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()
+    $types = [Windows.Management.Deployment.PackageTypes,Windows.Management.Deployment,ContentType=WindowsRuntime]
+    $selected = $types::Main -bor $types::Framework -bor $types::Optional
+    foreach ($package in $manager.FindPackagesWithPackageTypes($selected)) {
+        try {
+            $id = $package.Id
+            # A package staged on disk may have no installed user registrations.
+            $installed = @($manager.FindUsers($id.FullName) | Where-Object InstallState -eq Installed).Count
+            if (!$installed) { continue }
+            $version = $id.Version
+            @{name=$id.Name; version=('{0}.{1}.{2}.{3}' -f $version.Major, $version.Minor, $version.Build, $version.Revision);
+              vendor=$id.Publisher; architecture=[string]$id.Architecture; reference=$id.FullName;
+              framework=[bool]$package.IsFramework; registrations=$installed}
+        } catch { $State.errors++ }
+    }
+}
+
 Read-InventorySource 'appx' {
-    Get-AppxPackage -AllUsers -PackageTypeFilter Main,Framework,Optional | ForEach-Object {
+    param($state)
+    try {
+        # Buffer the command output so a failed query cannot duplicate recovered records.
+        $packages = @(Get-AppxPackage -AllUsers -PackageTypeFilter Main,Framework,Optional -ErrorAction Stop)
+    } catch {
+        Read-AppxPackageManager $state
+        return
+    }
+    $packages | ForEach-Object {
         $installed = @($_.PackageUserInformation | Where-Object { $_.InstallState -eq 'Installed' }).Count
         if ($installed) {
             @{name=$_.Name; version=[string]$_.Version; vendor=$_.Publisher; architecture=[string]$_.Architecture;

@@ -145,6 +145,7 @@ def stage(args):
     for name in ("runtime.py", "bootstrap.ps1", "service.ps1", "rollback.ps1"):
         shutil.copy2(HERE / name, payload / name)
     shutil.copy2(args.worker, payload / "audit-worker.exe")
+    shutil.copy2(args.worker.with_name("audit_worker.dll"), payload / "audit_worker.dll")
     for name in ("bin", "lib", "share"):
         shutil.copytree(args.postgres / name, payload / "postgres" / name)
     for name in ("pg_dump.exe", "pg_restore.exe"):
@@ -166,7 +167,13 @@ def stage(args):
     manifest = copy_catalogs(args, payload / "catalogs")
     print(json.dumps(manifest, ensure_ascii=False, indent=2), flush=True)
     executable = payload / "python" / "python.exe"
-    subprocess.run([executable, "-c", "import auditledger.app, psycopg, pyodbc, cryptography, reportlab"], check=True)
+    smoke = """
+import sys
+import auditledger.app, psycopg, pyodbc, cryptography, reportlab
+from auditledger.windows_audit import windows_range_library
+windows_range_library(sys.argv[1])
+"""
+    subprocess.run([executable, "-c", smoke, payload / "audit_worker.dll"], check=True)
 
 
 def compile_setup(args):

@@ -1,0 +1,62 @@
+{
+  "XP": {
+    "before_ms": 3164.04,
+    "after_ms": 74.74,
+    "candidate_records": 42,
+    "same_records": true,
+    "same_assessment": true,
+    "speedup": 42.33,
+    "runs_ms": {
+      "before": [
+        3586.2,
+        3164.04,
+        3101.5
+      ],
+      "after": [
+        190.09,
+        73.93,
+        74.74
+      ]
+    }
+  },
+  "7": {
+    "before_ms": 4276.0,
+    "after_ms": 881.82,
+    "candidate_records": 1728,
+    "same_records": true,
+    "same_assessment": true,
+    "speedup": 4.85,
+    "runs_ms": {
+      "before": [
+        4190.07,
+        4324.75,
+        4276.0
+      ],
+      "after": [
+        917.72,
+        871.04,
+        881.82
+      ]
+    }
+  },
+  "10": {
+    "before_ms": 6511.79,
+    "after_ms": 3086.74,
+    "candidate_records": 8236,
+    "same_records": true,
+    "same_assessment": true,
+    "speedup": 2.11,
+    "runs_ms": {
+      "before": [
+        6004.46,
+        6511.79,
+        6720.67
+      ],
+      "after": [
+        3086.74,
+        2625.77,
+        3312.94
+      ]
+    }
+  }
+}

@@ -1,12 +1,18 @@
 """Assess captured Windows facts and exact vendor rules for managed inventory."""
 
+import ctypes
+import json
+import logging
+import os
 import re
 import socket
 import subprocess
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 from ipaddress import ip_address
 from ntpath import basename, normcase, normpath, splitext
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from . import managed_collectors, windows_platform
@@ -317,28 +323,36 @@ def versions(value):
     return parts + (0,) * (4-len(parts))
 
 
-def windows_rules(affected, installed, platform):
+def windows_version_rows(affected, platform, names):
     name = str(affected.get("product", ""))
+    if platform and name.strip().casefold() not in names:
+        return ()
     if publisher(affected.get("vendor")) != "microsoft":
-        return
+        return ()
     platforms = [name.strip().casefold() for name in affected.get("platforms", [])]
     if platform:
-        names = platform.names()
-        if name.strip().casefold() not in names:
-            return
         if platforms and not any(label in names or label in ("windows", "microsoft windows")
                                  or platform_architecture(label) == platform.architecture
                                  for label in platforms):
-            return
+            return ()
         # Editions without an architecture in the product name need an explicit
         # qualifier where the catalog lists architectures separately.
         arches = {arch for label in platforms if (arch := platform_architecture(label))}
         if arches and platform.architecture not in arches:
-            return
+            return ()
     elif (name not in (WINDOWS_PRODUCT, WINDOWS_PRODUCT + " for x64-based Systems")
           or not any("x64" in label for label in platforms) and "x64" not in name):
-        return
-    for row in affected.get("versions", []):
+        return ()
+    return affected.get("versions", [])
+
+
+def windows_rules(affected, installed, platform):
+    names = platform.names() if platform else ()
+    yield from version_rules(windows_version_rows(affected, platform, names), installed)
+
+
+def version_rules(rows, installed):
+    for row in rows:
         lower = versions(row.get("version"))
         if lower is None:
             continue
@@ -373,6 +387,57 @@ def windows_rules(affected, installed, platform):
             later = min((at for at in changes if at > installed), default=None)
             yield status, 1, {"from": start, "until": changes[later][0] if later else until,
                               "inclusive": inclusive and later is None}, bool(row.get("changes"))
+
+
+@lru_cache(maxsize=2)
+def windows_range_library(path):
+    library = ctypes.CDLL(path)
+    library.audit_windows_ranges_v1.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+    library.audit_windows_ranges_v1.restype = ctypes.c_void_p
+    library.audit_windows_ranges_free_v1.argtypes = [ctypes.c_void_p]
+    library.audit_windows_ranges_free_v1.restype = None
+    return library
+
+
+def native_windows_rules(path, installed, groups):
+    # Deployment determines the library path. Packages and host input supply only range data.
+    if not path or not groups or not Path(path).is_absolute():
+        return None
+    unique = []
+    positions = {}
+    single_ranges = {}
+    for key, rows in groups.items():
+        # A published build range is often reused by many CVEs. Send it to Rust once.
+        position = len(unique)
+        if len(rows) == 1 and "changes" not in rows[0]:
+            row = rows[0]
+            signature = (row.get("version"), row.get("status", "unknown"),
+                         row.get("lessThan"), row.get("lessThanOrEqual"))
+            if all(value is None or isinstance(value, str) for value in signature):
+                position = single_ranges.setdefault((signature, "lessThanOrEqual" in row), position)
+        if position == len(unique):
+            unique.append(rows)
+        positions[key] = position
+    payload = json.dumps({"installed": installed, "groups": unique},
+                         separators=(",", ":")).encode()
+    if len(payload) > 8 * 1024**2:
+        return None
+    try:
+        library = windows_range_library(path)
+        response = library.audit_windows_ranges_v1(payload, len(payload))
+        if not response:
+            raise ValueError("Rust library rejected the range batch")
+        try:
+            result = json.loads(ctypes.string_at(response))
+        finally:
+            library.audit_windows_ranges_free_v1(response)
+        if not isinstance(result, list) or len(result) != len(unique) or not all(isinstance(group, list) for group in result):
+            raise ValueError("Invalid Windows range batch")
+        logging.getLogger(__name__).debug("Windows ranges evaluated by Rust groups=%d unique=%d", len(groups), len(unique))
+        return {key: result[position] for key, position in positions.items()}
+    except (AttributeError, OSError, ValueError):
+        logging.getLogger(__name__).warning("Rust Windows ranges unavailable, using built-in evaluator")
+        return None
 
 
 def windows_rule_choice(rules):
@@ -829,7 +894,9 @@ def evaluate_catalog(report, rows, *, review=None):
     system = section_value(report["audit"]["sections"], "system_files")
     dotnet = [(version, file) for file in system.get("files", []) if file.get("name", "").casefold() == "system.data.dll"
               and (version := versions(str(file.get("version", "")).split(" ", 1)[0]))]
-    results = {}
+    prepared = []
+    groups = {}
+    names = platform.names() if installed else ()
     for record in rows:
         identifier = record["external_id"]
         if not bdu.CVE_ID.fullmatch(identifier):
@@ -838,6 +905,15 @@ def evaluate_catalog(report, rows, *, review=None):
         mac_product = WINDOWS_PLATFORM_EXCLUSIONS.get(identifier, {}).get("product")
         affected_rows = [affected for affected in cna.get("affected", [])
                          if product_key(affected.get("product")) != mac_product]
+        prepared.append((identifier, cna, affected_rows))
+        if installed:
+            for affected in affected_rows:
+                if criteria := windows_version_rows(affected, platform, names):
+                    groups[id(affected)] = criteria
+    # Batch the numeric work to amortize serialization on real catalog inputs.
+    native = native_windows_rules(os.getenv("AUDIT_NATIVE_WINDOWS_RANGES"), installed, groups) if len(groups) >= 128 else None
+    results = {}
+    for identifier, cna, affected_rows in prepared:
         by_product = defaultdict(list)
         for affected in affected_rows:
             by_product[product_key(affected.get("product")), publisher(affected.get("vendor"))].append(affected)
@@ -852,7 +928,8 @@ def evaluate_catalog(report, rows, *, review=None):
                    "advisories": advisory_links(cna)}
         if installed:
             applicable = [(rule, affected) for affected in affected_rows
-                          for rule in windows_rules(affected, installed, platform)]
+                          if (key := id(affected)) in groups
+                          for rule in (native[key] if native is not None else version_rules(groups[key], installed))]
             choice = windows_rule_choice([rule for rule, _ in applicable])
             selected = next((affected for rule, affected in applicable if rule == choice), {})
             condition = bool(cna.get("configurations") or any(selected.get(field) for field in (

@@ -10,7 +10,6 @@ WINDOWS_NAMES = {"windows 10", "microsoft windows 10", "windows 10 22h2", "micro
                  "windows 10 version 22h2", "windows 10 version 22h2 for x64-based systems"}
 BDU_CODE = re.compile(r"BDU:[0-9]{4}-[0-9]+")
 PRODUCTS = '$.fields[*] ? (@.name == "vulnerable_software").children[*]'
-NAMES = PRODUCTS + '.children[*] ? (@.name == "name").text'
 
 
 def product(value):
@@ -44,11 +43,10 @@ def cards(db, source, names):
                jsonb_path_query_first(normalized, '$.fields[*] ? (@.name == "solution").text') AS solution,
                jsonb_path_query_first(normalized, '$.fields[*] ? (@.name == "severity").text') AS level
         FROM catalog_records
-        WHERE revision_id = %s AND EXISTS (
-            SELECT 1 FROM jsonb_path_query(normalized, %s::jsonpath) AS p
-            WHERE lower(btrim(p #>> '{}')) = ANY(%s)
-        )
-    """, (PRODUCTS, source["bdu"]["id"], NAMES, sorted(names))).fetchall()
+        WHERE revision_id = %s AND kind = 'vulnerability'
+          AND catalog_bdu_products(normalized) && %s::text[]
+        ORDER BY external_id
+    """, (PRODUCTS, source["bdu"]["id"], sorted(names))).fetchall()
 
 
 def product_fields(card):
