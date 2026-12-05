@@ -1,0 +1,99 @@
+name: Assemble AuditLedger 0.1.6 installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: auditledger-016-release-assembly
+  cancel-in-progress: false
+jobs:
+  assemble:
+    if: github.repository == 'Amtonsi/AuditLedger' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Assemble the verified draft assets
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          from urllib.parse import urlencode
+
+          base = "https://api.github.com/repos/Amtonsi/AuditLedger"
+          release_id = 470144442
+          endpoint = f"{base}/releases/{release_id}"
+          installer = "AuditLedger-0.1.6-Windows-x64-Setup.exe"
+          sha = "5ee5b62a3cec312ebdbf9439d4496595b7effd0a70b6ea2d8b4011a5d3123da9"
+          expected_commit = "2fff9730f3fbc3539eef1a7f87b8ed67b4d57b0d"
+          expected_size = 991157279
+          part_size = 32 * 1024**2
+          prefix = "temporary-setup-016-part-"
+          token = os.environ["GITHUB_TOKEN"]
+          def call(url, *arguments, accept="application/vnd.github+json", output=None):
+              if not url.startswith(("https://api.github.com/repos/Amtonsi/AuditLedger/",
+                                      "https://uploads.github.com/repos/Amtonsi/AuditLedger/")):
+                  raise ValueError("Unexpected endpoint")
+              config = f'header = "Authorization: Bearer {token}"\nheader = "Accept: {accept}"\n'
+              config += 'header = "X-GitHub-Api-Version: 2022-11-28"\n'
+              destination = ["--output", str(output)] if output else []
+              result = subprocess.run(
+                  ["curl", "--disable", "--config", "-", "--silent", "--show-error", "--fail",
+                   "--proto", "=https", "--proto-redir", "=https", "--location", "--connect-timeout", "20",
+                   "--max-time", "480", *destination, *arguments, url],
+                  input=config.encode(), stdout=subprocess.PIPE, check=True,
+              )
+              return result.stdout
+          def list_assets():
+              return {row["name"]: row for row in json.loads(call(endpoint+"/assets?per_page=100"))}
+          def exact(asset):
+              return bool(asset and asset["state"] == "uploaded" and asset["size"] == expected_size
+                          and asset["digest"] == "sha256:"+sha)
+          def delete(asset):
+              call(f"{base}/releases/assets/{asset['id']}", "--request", "DELETE")
+          release = json.loads(call(endpoint))
+          assert release["tag_name"] == "v0.1.6" and release["draft"]
+          assert release["target_commitish"] == expected_commit
+          upload = release["upload_url"].split("{", 1)[0]
+          assert upload == f"https://uploads.github.com/repos/Amtonsi/AuditLedger/releases/{release_id}/assets"
+          assets = list_assets()
+          names = [f"{prefix}{i:03d}.bin" for i in range(1,31)]
+          artifact = Path(os.environ["RUNNER_TEMP"]) / installer
+          part = artifact.with_suffix(".chunk")
+          if not exact(assets.get(installer)):
+              with artifact.open("wb") as output:
+                  total = hashlib.sha256()
+                  for index, name in enumerate(names, 1):
+                      item = assets[name]
+                      size = min(part_size, expected_size - (index-1)*part_size)
+                      assert item["state"] == "uploaded" and item["size"] == size
+                      call(f"{base}/releases/assets/{item['id']}", "--retry", "3",
+                           accept="application/octet-stream", output=part)
+                      contents = part.read_bytes()
+                      assert len(contents) == size and "sha256:"+hashlib.sha256(contents).hexdigest() == item["digest"]
+                      total.update(contents)
+                      output.write(contents)
+                      print(f"Verified part {index}/30", flush=True)
+              assert artifact.stat().st_size == expected_size and total.hexdigest() == sha
+              if previous := assets.get(installer):
+                  assert previous["state"] == "starter"
+                  delete(previous)
+              row = json.loads(call(upload+"?"+urlencode({"name":installer}), "--request", "POST",
+                                   "--header", "Content-Type: application/octet-stream",
+                                   "--upload-file", str(artifact)))
+              assert exact(row)
+          assets = list_assets()
+          assert exact(assets.get(installer))
+          for name in names:
+              if item := assets.get(name):
+                  delete(item)
+          updated = list_assets()
+          assert exact(updated.get(installer)) and len(updated) == 7
+          assert not any(name.startswith(prefix) for name in updated)
+          print("The complete installer is in the private draft. SHA-256 matches.")
+          PY
