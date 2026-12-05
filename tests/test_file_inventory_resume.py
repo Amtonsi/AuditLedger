@@ -59,6 +59,18 @@ class FileInventoryResumeTests(unittest.TestCase):
                                   now=NOW.replace(hour=23))
         self.assertEqual([row["name"] for row in current["software"]], ["Changed"])
 
+    def test_denials_survive_resume_without_becoming_a_collection_limit(self):
+        prior = report("Previous", r"C:\Apps\old.exe")
+        prior["software_coverage"]["files"].update(errors=1, access_denied=1)
+        file_inventory.apply_pass(prior, {"next": cursor(), "resumed": False, "stamp": STAMP}, None, STAMP, now=NOW)
+        current = report("Current", r"C:\Apps\new.exe")
+        current["software_coverage"]["files"].update(status="complete", limited=False)
+        file_inventory.apply_pass(current, {"next": None, "resumed": True, "stamp": STAMP}, prior, STAMP, now=NOW)
+        files = current["software_coverage"]["files"]
+        self.assertEqual((files["status"], files["errors"], files["access_denied"]), ("partial", 1, 1))
+        self.assertFalse(files["limited"])
+        self.assertFalse(files["continuation_pending"])
+
     def test_cursor_is_sent_on_inventory_probe_only(self):
         profile = SimpleNamespace(file_roots=[])
         options = managed_collectors.windows_probe(profile, file_walk=cursor())
@@ -79,6 +91,7 @@ class FileInventoryResumeTests(unittest.TestCase):
                                                            now=NOW + timedelta(days=8)))
         self.assertEqual(database.execute.call_args.args[1][:4],
                          (operation["project_id"], target["asset"], target["hostname"], operation["task_id"]))
+        self.assertIn("s.transport IN ('ssh', 'winrm', 'winrm-http')", database.execute.call_args.args[0])
 
     @unittest.skipUnless(os.name == "nt", "Windows PowerShell fixture")
     def test_powershell_walk_resumes_inside_a_folder(self):

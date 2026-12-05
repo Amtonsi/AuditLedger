@@ -54,6 +54,19 @@ def parse_capture(raw, *, assess_applications=False, oval_definitions=None, oval
     inventory["revision"] = profile.revision
     inventory["installation_type"] = profile.installation_type
     inventory["coverage"] = coverage
+    software_coverage = data.get("software_coverage")
+    if isinstance(software_coverage, dict):
+        registry = [coverage[name] for name in ("registry32", "registry64") if name in coverage]
+        registry_status = ("complete" if all(value == "collected" for value in registry) else
+                           "unavailable" if all(value == "unavailable" for value in registry) else "partial")
+        registry_records = sum(isinstance(row, dict) and row.get("source") == "registry" for row in data["software"])
+        inventory["software_coverage"] = managed_inventory.windows_coverage({
+            "registry": {"status": registry_status, "records": registry_records},
+            "msi": software_coverage.get("msi"),
+            "user_registry": software_coverage.get("user_registry"),
+            "services": software_coverage.get("services"),
+            "files": software_coverage.get("files"),
+        }, profile)
     for section in ("services", "local_accounts"):
         if any(not isinstance(row, dict) for row in data[section]):
             raise CatalogError("Некорректная запись в разделе инвентаризации Windows.")

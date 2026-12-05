@@ -4,6 +4,7 @@ import re
 from functools import lru_cache
 from itertools import product
 from math import prod
+from weakref import proxy
 from xml.etree.ElementTree import Element
 
 import regex
@@ -342,8 +343,11 @@ class Evaluation:
         self.collected = indexed(facts, f"{SC}collected_objects", "collected_objects", instance=True)
         self.other_instances = {identifier for identifier, instance in self.collected if instance != "1"}
         self.items = indexed(facts, f"{SC}system_data", "system_data")
-        self.test_cache = lru_cache(maxsize=max(1, min(len(self.tests), 100_000)))(self.test)
-        self.state_variable = lru_cache(maxsize=512)(self.string_variable)
+        # The caches live on the evaluator. Referencing it weakly lets its XML go when the run ends.
+        evaluator = proxy(self)
+        self.test_cache = lru_cache(maxsize=max(1, min(len(self.tests), 100_000)))(
+            lambda identifier: evaluator.test(identifier))
+        self.state_variable = lru_cache(maxsize=512)(lambda identifier: evaluator.string_variable(identifier))
         self.results = {}
 
     def string_variable(self, identifier, path=(), budget=None):

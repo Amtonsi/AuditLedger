@@ -92,34 +92,47 @@ def retrieve(client, url, headers=None):
     raise CatalogError(message)
 
 
-def windows_fstec_document(curl, url):
-    resumable = url == bdu.URL
-    deadline = 120 if resumable else 160
+def windows_fstec_curl():
+    system_root = os.getenv("SystemRoot")
+    if os.name == "nt" and system_root:
+        curl = Path(system_root) / "System32/curl.exe"
+        if curl.is_file():
+            return curl
+    return None
+
+
+def windows_fstec_document(curl, url, *, resumable=False, max_size=MAX_ARCHIVE):
+    deadline = 1800 if resumable else 120
+    transfer = ("--speed-time", "45", "--speed-limit", "1") if resumable else ("--compressed",)
     headers = [part for key, value in bda.request_headers(url).items() for part in ("--header", f"{key}: {value}")]
     with tempfile.TemporaryDirectory(prefix="audit-fetch-") as directory:
         output = Path(directory) / "response"
         status = ""
-        for attempt in range(5 if resumable else 1):
-            previous = output.stat().st_size if output.is_file() else 0
+        attempts = 5 if resumable else 3
+        for attempt in range(attempts):
+            previous = output.stat().st_size if resumable and output.is_file() else 0
             resume = ["--continue-at", "-"] if resumable and previous else []
             try:
                 result = subprocess.run([
                     str(curl), "--disable", "--proto", "=https", "--silent", "--show-error", "--fail",
-                    "--connect-timeout", "12", "--max-time", str(deadline), "--max-filesize", str(MAX_ARCHIVE),
-                    "--retry", "0" if resumable else "2", "--retry-max-time", str(deadline + 10),
-                    *headers, *resume, "--write-out", "%{http_code}", "--output", str(output), url,
+                    "--connect-timeout", "15", "--max-time", str(deadline), "--max-filesize", str(max_size),
+                    *transfer, *headers, *resume, "--write-out", "%{http_code}", "--output", str(output), url,
                 ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
                     timeout=deadline + 20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except subprocess.TimeoutExpired as exc:
                 raise CatalogError("FSTEC download deadline exceeded") from exc
             status = result.stdout.decode("ascii", errors="replace").strip()
             size = output.stat().st_size if output.is_file() else 0
-            if size > MAX_ARCHIVE:
+            if size > max_size:
                 raise CatalogError("FSTEC upstream size outside limits")
             if not result.returncode and status == ("206" if resume else "200") and size > previous:
                 return output.read_bytes()
-            if not resumable or result.returncode not in (18, 28, 56) or attempt == 4:
+            if attempt + 1 == attempts:
                 break
+            if result.returncode in (6, 7, 18, 28, 52, 55, 56) or status in ("429", "500", "502", "503", "504"):
+                time.sleep(attempt + 1)
+                continue
+            break
         if result.returncode == 28:
             raise CatalogError("FSTEC download deadline exceeded")
         if result.returncode == 60:
@@ -190,12 +203,10 @@ def download(source, path, *, pages=1, page_size=1, recent=False):
         raise CatalogError("Page options apply only to NVD")
     setting = "AUDIT_" + source.upper().replace("-", "_") + "_CA_BUNDLE"
     ca = os.getenv(setting) or os.getenv("AUDIT_SOURCE_CA_BUNDLE")
-    if os.name == "nt" and not ca and source in ("bda", "bdu"):
-        curl = Path(os.environ["SystemRoot"]) / "System32/curl.exe"
-        if curl.is_file():
-            files = official_documents(source, lambda url: windows_fstec_document(curl, url))
-            write_package(path, source, "complete" if source == "bdu" else "selection", files)
-            return
+    if not ca and source in ("bda", "bdu") and (curl := windows_fstec_curl()):
+        files = official_documents(source, lambda url: windows_fstec_document(curl, url, resumable=source == "bdu"))
+        write_package(path, source, "complete" if source == "bdu" else "selection", files)
+        return
     if ca:
         tls = ssl.create_default_context()
         tls.load_verify_locations(cafile=ca)

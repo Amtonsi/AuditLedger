@@ -1,6 +1,5 @@
 """Read-side views over immutable catalog revisions and project evidence."""
 
-import json
 import re
 from urllib.parse import urlencode, urlsplit
 
@@ -250,6 +249,40 @@ def safe_link(value):
     return None
 
 
+def related_records(db, name, external_id, explicit):
+    active = {row["name"]: row["active_revision"] for row in db.execute("""
+        SELECT name, active_revision FROM catalog_sources
+        WHERE name IN ('bdu', 'bda', 'cve') AND active_revision IS NOT NULL
+    """).fetchall()}
+    lookups, args = [], []
+    if identifiers := sorted(explicit):
+        for source_name, revision_id in active.items():
+            lookups.append("""
+                SELECT %s::text AS source, revision_id, external_id, normalized->>'title' AS title
+                FROM catalog_records WHERE revision_id = %s AND external_id = ANY(%s::text[])
+            """)
+            args.extend((source_name, revision_id, identifiers))
+    if bda_revision := active.get("bda"):
+        lookups.append("""
+            SELECT 'bda'::text AS source, revision_id, external_id, normalized->>'title' AS title
+            FROM catalog_records WHERE revision_id = %s AND external_id <> %s
+            AND (normalized->'relationships' @> %s::jsonb OR normalized->'relationships' @> %s::jsonb)
+        """)
+        args.extend((bda_revision, external_id, Jsonb([{"from": external_id}]), Jsonb([{"to": external_id}])))
+    if name == "cve" and (bdu_revision := active.get("bdu")):
+        lookups.append("""
+            SELECT 'bdu'::text AS source, revision_id, external_id, normalized->>'title' AS title
+            FROM catalog_records WHERE revision_id = %s
+            AND jsonb_path_exists(normalized, %s::jsonpath, jsonb_build_object('ref', %s::text))
+        """)
+        args.extend((bdu_revision, bdu_field("identifiers") +
+                     '.children[*] ? (@.name == "identifier" && @.attributes.type == "CVE" && @.text == $ref)',
+                     external_id))
+    if not lookups:
+        return []
+    return db.execute(" UNION ".join(lookups) + " ORDER BY source, external_id LIMIT 100", args).fetchall()
+
+
 def detail(db, name, revision, external_id, user_id):
     source(db, name)
     info = revision_info(db, name, revision)
@@ -266,26 +299,7 @@ def detail(db, name, revision, external_id, user_id):
     if name == "bdu":
         explicit = set(bdu.recorded_cves(row["normalized"]))
     explicit.discard(external_id)
-    related = db.execute("""
-        SELECT v.source, r.revision_id, r.external_id, r.normalized->>'title' AS title
-        FROM catalog_records r JOIN catalog_sources s ON s.active_revision = r.revision_id
-        JOIN catalog_revisions v ON v.id = r.revision_id
-        WHERE v.source IN ('bdu', 'bda', 'cve') AND r.external_id = ANY(%s)
-        UNION
-        SELECT s.name, r.revision_id, r.external_id, r.normalized->>'title'
-        FROM catalog_sources s JOIN catalog_records r ON s.active_revision = r.revision_id
-        WHERE s.name = 'bda' AND r.external_id <> %s AND (
-            r.normalized->'relationships' @> %s::jsonb OR r.normalized->'relationships' @> %s::jsonb)
-        UNION
-        SELECT s.name, r.revision_id, r.external_id, r.normalized->>'title'
-        FROM catalog_sources s JOIN catalog_records r ON s.active_revision = r.revision_id
-        WHERE %s = 'cve' AND s.name = 'bdu' AND jsonb_path_exists(
-            r.normalized, %s::jsonpath, jsonb_build_object('ref', %s::text))
-        ORDER BY source, external_id LIMIT 100
-    """, (list(explicit), external_id,
-          json.dumps([{"from": external_id}]), json.dumps([{"to": external_id}]), name,
-          bdu_field("identifiers") + '.children[*] ? (@.name == "identifier" && @.attributes.type == "CVE" && @.text == $ref)',
-          external_id)).fetchall()
+    related = related_records(db, name, external_id, explicit)
     links = dict.fromkeys(filter(None, map(safe_link, [row["normalized"].get("url"), *references, row["upstream_url"]])))
     resolved = {item["external_id"] for item in related}
     return {"row": row, "revision": info, "fields": fields, "title": title(row), "links": list(links)[:25],

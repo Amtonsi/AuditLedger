@@ -5,7 +5,9 @@ import os
 import re
 import secrets
 import socket
+import ssl
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from threading import Thread
 from uuid import UUID
@@ -65,6 +67,7 @@ def export_contracts():
 
 def serve(address):
     import uvicorn
+    from . import endpoint_channel, server_certificates
 
     ip, port = http_settings.listener(address)
     cert, key = http_settings.certificate_files()
@@ -72,8 +75,53 @@ def serve(address):
         raise ValueError("Для сетевого адреса AuditLedger требуется сертификат TLS.")
     if cert and not all(Path(file).is_file() for file in (cert, key)):
         raise ValueError("Сертификат TLS или файл ключа не найден.")
+    agent_address = os.getenv("AUDIT_AGENT_HTTPS_ADDR")
+    fallback_port = http_settings.agent_fallback_port()
+    if agent_address:
+        root = server_certificates.directory()
+        if root is None:
+            raise ValueError("Для канала агентов настройте AUDIT_MANAGED_TLS_DIR.")
+        agent_ip, agent_port = http_settings.listener(agent_address)
+        if (agent_ip, agent_port) == (ip, port):
+            raise ValueError("Интерфейс и канал агентов должны слушать разные порты или адреса.")
+        if cert and (agent_ip, agent_port) == http_settings.worker_listener():
+            raise ValueError("Канал агентов и локальный API исполнителя должны слушать разные порты или адреса.")
+        if str(agent_ip) != server_certificates.status()["address"]:
+            raise ValueError("Адрес канала агентов должен совпадать с адресом сертификата.")
+        if fallback_port and ((agent_ip, fallback_port) in ((ip, port), (agent_ip, agent_port)) or
+                              (cert and (agent_ip, fallback_port) == http_settings.worker_listener())):
+            raise ValueError("Резервный канал агентов требует отдельный порт.")
+        agent_cert, agent_key = server_certificates.certificate_files(root)
+        config = uvicorn.Config("auditledger.app:agent_application", lifespan="off", proxy_headers=False,
+                                http=http_settings.ConnectionCleanupProtocol,
+                                ssl_certfile=agent_cert, ssl_keyfile=agent_key, server_header=False)
+        config.load()
+        config.ssl.minimum_version = ssl.TLSVersion.TLSv1_2
+        config.ssl.set_servername_callback(server_certificates.use_current_context)
+        with ExitStack() as stack:
+            connection = stack.enter_context(socket.socket(socket.AF_INET6 if agent_ip.version == 6 else socket.AF_INET))
+            connection.bind((str(agent_ip), agent_port))
+            if fallback_port:
+                endpoint_channel.serve_in_thread(stack, agent_ip, fallback_port, agent_cert, agent_key)
+            agent_server = uvicorn.Server(config)
+            agent_thread = Thread(target=agent_server.run, kwargs={"sockets": [connection]}, daemon=True)
+            agent_thread.start()
+            try:
+                serve_web(ip, port, cert, key, managed_tls=False)
+            finally:
+                agent_server.should_exit = True
+                agent_thread.join(timeout=5)
+        return
+    serve_web(ip, port, cert, key, managed_tls=server_certificates.directory() is not None)
+
+
+def serve_web(ip, port, cert, key, *, managed_tls):
+    import uvicorn
+    from . import server_certificates
+
     if not cert:
-        uvicorn.run("auditledger.app:application", host=str(ip), port=port, proxy_headers=False, server_header=False)
+        uvicorn.run("auditledger.app:application", host=str(ip), port=port, proxy_headers=False,
+                    http=http_settings.ConnectionCleanupProtocol, server_header=False)
         return
     worker_ip, worker_port = http_settings.worker_listener()
     if (ip, port) == (worker_ip, worker_port):
@@ -81,12 +129,19 @@ def serve(address):
     with socket.socket(socket.AF_INET6 if worker_ip.version == 6 else socket.AF_INET) as worker_socket:
         worker_socket.bind((str(worker_ip), worker_port))
         worker = uvicorn.Server(uvicorn.Config("auditledger.app:worker_application", proxy_headers=False,
+                                               http=http_settings.ConnectionCleanupProtocol,
                                                lifespan="off", access_log=False, server_header=False))
         worker_thread = Thread(target=worker.run, kwargs={"sockets": [worker_socket]}, daemon=True)
         worker_thread.start()
         try:
-            uvicorn.run("auditledger.app:application", host=str(ip), port=port, proxy_headers=False,
-                        ssl_certfile=cert, ssl_keyfile=key, server_header=False)
+            tls_config = uvicorn.Config("auditledger.app:application", host=str(ip), port=port, proxy_headers=False,
+                                        http=http_settings.ConnectionCleanupProtocol,
+                                        ssl_certfile=cert, ssl_keyfile=key, server_header=False)
+            tls_config.load()
+            if managed_tls:
+                tls_config.ssl.minimum_version = ssl.TLSVersion.TLSv1_2
+                tls_config.ssl.set_servername_callback(server_certificates.use_current_context)
+            uvicorn.Server(tls_config).run()
         finally:
             worker.should_exit = True
             worker_thread.join(timeout=5)
@@ -99,6 +154,9 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     for name in ("scheduler", "serve", "worker-token", "export-contracts"):
         commands.add_parser(name)
+    tls_init = commands.add_parser("init-managed-tls", help="Create an internal CA and HTTPS certificate")
+    tls_init.add_argument("directory", type=Path)
+    tls_init.add_argument("address")
     migration = commands.add_parser("migrate")
     migration.add_argument("--provision-runtime", action="store_true")
     storage_key = commands.add_parser("inventory-storage-key", help="Create a key for managed snapshot encryption")
@@ -157,6 +215,8 @@ def main():
     publisher.add_argument("--signing-key", type=Path)
     publisher.add_argument("--project", type=UUID)
     publisher.add_argument("--source-id")
+    publisher.add_argument("--expected-hostname", help="Verify a recent Windows snapshot against the bound host")
+    publisher.add_argument("--gzip", action="store_true", help="Publish a compressed, signed Windows snapshot")
     key = commands.add_parser("node-signing-key", help="Create a local Ed25519 key for report publication")
     key.add_argument("private_key", type=Path)
     key.add_argument("--name", required=True)
@@ -262,7 +322,8 @@ def main():
 
                 files = fleet_publish.publish(args.file, args.directory, args.platform, args.format,
                                               args.scope, args.address, signing_key=args.signing_key,
-                                              project=args.project, source_id=args.source_id)
+                                              project=args.project, source_id=args.source_id,
+                                              expected_hostname=args.expected_hostname, gzip_output=args.gzip)
                 for file in files:
                     print(file.name)
             case "node-signing-key":
@@ -299,6 +360,10 @@ def main():
                 print(secrets.token_urlsafe(32))
             case "export-contracts":
                 export_contracts()
+            case "init-managed-tls":
+                from . import server_certificates
+
+                server_certificates.initialize(args.directory, args.address)
             case "catalog-fetch":
                 catalog.download(args.source, args.package, pages=args.nvd_pages, page_size=args.nvd_page_size)
             case "catalog-fetch-bases":

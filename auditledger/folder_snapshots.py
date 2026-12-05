@@ -3,6 +3,8 @@
 from datetime import datetime
 from types import SimpleNamespace
 
+from psycopg.errors import LockNotAvailable, QueryCanceled
+
 from . import bdu_assessment, managed_inventory, node_identity, windows_audit, windows_legacy, windows_platform
 from .model import canonical
 from .sources.base import CatalogError, json_document
@@ -14,7 +16,7 @@ MAX_BYTES = 32 * 1024 * 1024
 MAX_BATCH = 32
 
 
-def parse(raw, asset, expected_hostname=None):
+def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk_previous=None):
     # Legacy WSH and modern PowerShell inputs differ in shape. Preserve their actual
     # coverage before handing both reports to the same Windows assessor.
     doc = json_document(raw)
@@ -23,6 +25,7 @@ def parse(raw, asset, expected_hostname=None):
     if doc.get("format") == windows_legacy.COLLECTOR:
         legacy = windows_legacy.parse_capture(raw)
         report = {**legacy, "warnings": [], "manager": "registry"}
+        role = legacy["role"]
         coverage = legacy["coverage"]
         sections = {"build": {"status": "partial", "value": {
             "version": report["release"], "build": report["build"], "service_pack": report["service_pack"]}},
@@ -51,13 +54,29 @@ def parse(raw, asset, expected_hostname=None):
         if not isinstance(facts, dict) or not isinstance(sections, dict):
             raise CatalogError("В снимке отсутствуют сведения об инвентаризации или разделах аудита.")
         try:
-            report = managed_inventory.windows_report(canonical(facts))
+            report = managed_inventory.windows_report(canonical(facts), file_walk_scope=file_walk_scope,
+                                                      file_walk_previous=file_walk_previous)
         except (TypeError, ValueError, AttributeError) as exc:
             raise CatalogError("Некорректные сведения об инвентаризации Windows.") from exc
-        if not windows_platform.from_report(report):
+        if doc.get("file_walk_only") is True:
+            files = report.get("software_coverage", {}).get("files", {})
+            if not file_walk_previous or not files.get("resumed"):
+                raise CatalogError("Файловый проход не связан с сохранённым снимком.")
+            sections = file_walk_previous["audit"]["sections"]
+            report["software"] = ([row for row in file_walk_previous["software"] if row["kind"] != "file"]
+                                  + report["software"])
+            report["software_coverage"] = {**file_walk_previous["software_coverage"], "files": files}
+            report["updates"] = file_walk_previous["updates"]
+            report["warnings"] = [warning for warning in file_walk_previous["warnings"]
+                                  if warning not in ("windows_software_incomplete", "windows_audit_incomplete")]
+            if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):
+                report["warnings"].append("windows_software_incomplete")
+        profile = windows_platform.from_report(report)
+        if not profile:
             raise CatalogError("Снимок не содержит согласованных сведений о версии Windows.")
+        role = profile.role
         report["collector"] = COLLECTOR
-        if timestamp := doc.get("captured_at"):
+        if (timestamp := doc.get("captured_at")) is not None:
             try:
                 captured = datetime.fromisoformat(timestamp)
                 if captured.tzinfo is None:
@@ -69,27 +88,30 @@ def parse(raw, asset, expected_hostname=None):
         raise CatalogError("Версия формата снимка Windows не поддерживается.")
     host = report["host"]
     identity = node_identity.snapshot_names(doc, host)
-    observed = [value for value in (host, identity["dns_name"], identity["netbios_name"]) if value]
-    if not host or (expected_hostname and expected_hostname.rstrip(".").casefold() not in
-                    {value.rstrip(".").casefold() for value in observed}):
+    if not host:
         raise CatalogError("Имя Windows в снимке не соответствует источнику.")
+    if expected_hostname:
+        observed = {node_identity.dns_name(value) or value.rstrip(".").casefold()
+                    for value in (host, identity["dns_name"], identity["netbios_name"]) if value}
+        expected = node_identity.dns_name(expected_hostname) or expected_hostname.rstrip(".").casefold()
+        if expected not in observed:
+            raise CatalogError("Имя Windows в снимке не соответствует источнику.")
     report["node_identity"] = identity
-    sections = windows_audit.normalize_sections(sections)
+    sections = windows_audit.normalize_sections(sections, role=role)
     # Missing evidence stays unavailable. Reading an offline export must never probe its address.
     sections = {key: sections.get(key, {"status": "unavailable"}) for key in windows_audit.SECTIONS}
-    if any(entry["status"] != "collected" for entry in sections.values()):
+    windows_audit.mark_inapplicable_sections(sections, windows_platform.from_report(report))
+    if any(entry["status"] in ("partial", "unavailable") for entry in sections.values()):
         report["warnings"].append("windows_audit_incomplete")
     report["audit"] = {"sections": sections, "ports": windows_audit.describe_ports(sections, asset, probe=False),
                        "findings": windows_audit.findings(sections)}
     return report
 
 
-def store(db, operation_id, project_id, source, report, evidence):
+def store(db, operation_id, project_id, source, report, evidence, *, catalog_revisions=None):
     # Persist signed provenance next to the assessed facts, including in an encrypted snapshot.
     report["input_signature"] = evidence
-    revisions = windows_audit.catalog_revisions(db)
-    cards = bdu_assessment.cards(db, revisions, bdu_assessment.selected_names(report))
-    records = windows_audit.published_catalog(db, revisions, windows_audit.catalog_names(report))
+    revisions, cards, records = read_catalogs(db, report, catalog_revisions)
     outcome = {"asset": source.asset, "hostname": report["host"], "platform": "windows",
                "transport": "offline", "status": "complete"}
     stored = {"outcomes": [], "received": 0}
@@ -97,3 +119,27 @@ def store(db, operation_id, project_id, source, report, evidence):
                                   [(outcome, report, SimpleNamespace(username=evidence["name"]))],
                                   (revisions, records), bdu_cards=cards)
     return outcome["report"]
+
+
+def read_catalogs(db, report, selected):
+    # A timed-out read aborts its savepoint. The snapshot and the other catalog
+    # can still be handled in the enclosing write transaction.
+    try:
+        with db.transaction():
+            revisions = windows_audit.catalog_revisions(db, selected=selected)
+    except (QueryCanceled, LockNotAvailable):
+        report["warnings"].extend(("windows_bdu_unavailable", "windows_cve_unavailable"))
+        return {}, [], []
+
+    cards, records = [], []
+    try:
+        with db.transaction():
+            cards = bdu_assessment.cards(db, revisions, bdu_assessment.selected_names(report))
+    except (QueryCanceled, LockNotAvailable):
+        report["warnings"].append("windows_bdu_unavailable")
+    try:
+        with db.transaction():
+            records = windows_audit.published_catalog(db, revisions, windows_audit.catalog_names(report))
+    except (QueryCanceled, LockNotAvailable):
+        report["warnings"].append("windows_cve_unavailable")
+    return revisions, cards, records

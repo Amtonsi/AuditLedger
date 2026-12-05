@@ -16,20 +16,28 @@ from types import SimpleNamespace
 from typing import Annotated, Literal
 from uuid import UUID
 
-from psycopg import Error
+from psycopg import Error, sql
 from psycopg.types.json import Jsonb
 from pydantic import Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo, model_validator
 
 from . import audit_accounts, auth, linux_cpe, managed_collectors, managed_linux_oval, managed_services, node_sources, snapshot_storage, windows_audit
-from . import file_inventory
+from . import file_inventory, smb_file_search, windows_platform
 from .db import connect
 from .model import StrictModel, canonical, sha256
 from .sources.base import CatalogError, json_document
 
 
 MAX_ADDRESSES = 1024
+CURRENT_SNAPSHOTS = sql.SQL("""
+    SELECT DISTINCT ON (asset) id, project_id, asset, hostname, platform, transport, captured_at, origin_snapshot_id
+    FROM managed_inventory_snapshots
+    WHERE project_id = %(project)s AND origin_snapshot_id IS NULL
+    ORDER BY asset, coalesce(facts_captured_at, captured_at) DESC, captured_at DESC, id DESC
+""")
 MAX_SOFTWARE = 12_000
 DNS_TIMEOUT = 75
+# The subprocess budget includes startup and both reverse and forward Windows lookups.
+RPC_NAME_TIMEOUT = 20
 WEB_WINRM = "web-winrm"
 WEB_RPC = "web-rpc"
 WEB_RPC_COMBINED = "web-rpc-combined"
@@ -51,7 +59,7 @@ WINDOWS_SOURCES = {
 }
 SOFTWARE_COVERAGE_LABELS = {
     "complete": "Собрано", "partial": "Частично", "unavailable": "Недоступно",
-    "not_configured": "Не настроено",
+    "not_configured": "Не настроено", "not_applicable": "Неприменимо",
 }
 WINDOWS_SOFTWARE_GROUPS = {
     "application": "Установленные программы",
@@ -82,6 +90,7 @@ class HostProfile(StrictModel):
     _rpc_profiles: dict[str, tuple[str, tuple[UUID, UUID, UUID]]] = PrivateAttr(default_factory=dict)
     _rpc_group_hashes: dict[str, str] = PrivateAttr(default_factory=dict)
     _rpc_ssh: dict[str, tuple[str, "HostProfile", bool]] = PrivateAttr(default_factory=dict)
+    _rpc_smb: dict[str, list[smb_file_search.Folder]] = PrivateAttr(default_factory=dict)
 
     @model_validator(mode="after")
     def validate_trust(self, info: ValidationInfo):
@@ -138,6 +147,7 @@ class Group(StrictModel):
     directory: managed_services.Directory | None = None
     services: list[managed_services.Service] = Field(default_factory=list, max_length=32)
     linux_oval: list[managed_linux_oval.Profile] = Field(default_factory=list, max_length=12)
+    agent_only: bool = False
 
     @model_validator(mode="after")
     def validate_networks(self):
@@ -149,7 +159,7 @@ class Group(StrictModel):
         selectors = {(profile.distribution_id, profile.distribution_version, profile.manager) for profile in self.linux_oval}
         if len(selectors) != len(self.linux_oval) or (self.linux_oval and not self.linux):
             raise ValueError("Linux OVAL requires one profile per installed distribution and package manager")
-        if not (self.windows or self.linux or self.services) or (self.linux and self.linux.transport != "ssh"):
+        if not (self.windows or self.linux or self.services or self.agent_only) or (self.linux and self.linux.transport != "ssh"):
             raise ValueError("Expected identity profiles or configured services")
         if self.directory and not (self.windows or self.linux):
             raise ValueError("Directory discovery requires a node identity profile")
@@ -193,6 +203,24 @@ class WindowsSshTarget(StrictModel):
         return self
 
 
+class WindowsSmbTarget(StrictModel):
+    project_id: UUID
+    asset: Annotated[str, StringConstraints(max_length=15)]
+    computer: Annotated[str, StringConstraints(max_length=15)]
+    folders: list[smb_file_search.Folder] = Field(min_length=1, max_length=6)
+
+    @model_validator(mode="after")
+    def validate_target(self):
+        address = ip_address(self.asset)
+        self.computer = self.computer.casefold()
+        if (address.version != 4 or not any(address in network for network in WEB_NETWORKS)
+                or not RPC_HOST.fullmatch(self.computer)):
+            raise ValueError("SMB search requires an approved workgroup identity")
+        if len({(folder.share.casefold(), folder.path.casefold()) for folder in self.folders}) != len(self.folders):
+            raise ValueError("Duplicate SMB folders")
+        return self
+
+
 class RpcSources(StrictModel):
     project_id: UUID
     group_id: GROUP_ID
@@ -209,6 +237,7 @@ class RpcSources(StrictModel):
 class Manifest(StrictModel):
     groups: list[Group] = Field(max_length=64)
     windows_ssh_targets: list[WindowsSshTarget] = Field(default_factory=list, max_length=256)
+    windows_smb_targets: list[WindowsSmbTarget] = Field(default_factory=list, max_length=256)
     rpc_sources: list[RpcSources] = Field(default_factory=list, max_length=64)
 
 
@@ -231,6 +260,8 @@ def configured_manifest():
             raise ValueError("Duplicate project inventory group")
         if len({(item.project_id, item.asset) for item in manifest.windows_ssh_targets}) != len(manifest.windows_ssh_targets):
             raise ValueError("Duplicate Windows SSH target")
+        if len({(item.project_id, item.asset) for item in manifest.windows_smb_targets}) != len(manifest.windows_smb_targets):
+            raise ValueError("Duplicate Windows SMB target")
         automatic = [item for item in manifest.windows_ssh_targets if item.learn_host_key]
         if automatic:
             profiles = [item.profile for item in manifest.windows_ssh_targets]
@@ -391,7 +422,10 @@ def groups_for(project, *, connection=None):
         saved = row["inventory_groups"] if row else []
         accounts = audit_accounts.listing(db, project) if saved else {}
         registries = rpc_registries(db, project) if any(group.get("rpc_registry") for group in saved) else {}
+        agent_group = registered_agent_group(db, project)
     groups = project_groups(configured, saved, accounts, project=project, registries=registries)
+    if agent_group:
+        groups[agent_group.id] = agent_group
     for source in manifest.rpc_sources:
         if source.project_id == project and (group := groups.get(source.group_id)) and group.windows and group.windows.transport == "rpc":
             groups[source.group_id] = group.model_copy(update={"directory": source.directory, "services": source.services})
@@ -402,7 +436,21 @@ def groups_for(project, *, connection=None):
                 group.windows._rpc_ssh = {asset: (item.hostname, item.profile, item.learn_host_key)
                                           for asset, computer in group.windows._rpc_targets.items()
                                           if (item := bindings.get(asset)) and item.computer == computer}
+    smb_bindings = {item.asset: item for item in manifest.windows_smb_targets if item.project_id == project}
+    if smb_bindings:
+        for group in groups.values():
+            if group.windows and group.windows.transport == "rpc":
+                group.windows._rpc_smb = {asset: item.folders for asset, computer in group.windows._rpc_targets.items()
+                                          if (item := smb_bindings.get(asset)) and item.computer == computer}
     return groups
+
+
+def registered_agent_group(db, project):
+    if db.execute("SELECT 1 FROM endpoint_collectors WHERE project_id = %s AND enabled LIMIT 1",
+                  (project,)).fetchone():
+        return Group(id="registered-agents", project_id=project, name="Зарегистрированные агенты",
+                     networks=[str(network) for network in WEB_NETWORKS if network.version == 4], agent_only=True)
+    return None
 
 
 def rpc_targets_in_scope(profile, first, last):
@@ -412,7 +460,7 @@ def rpc_targets_in_scope(profile, first, last):
 
 
 def validate_scope(group, scope, platform):
-    if not group.profiles(platform) and not (platform == "any" and group.services):
+    if not group.agent_only and not group.profiles(platform) and not (platform == "any" and group.services):
         raise CatalogError("Для выбранной платформы в группе требуется учётная запись.")
     if not scope:
         if group.windows and group.windows.transport == "rpc" and group.windows._rpc_targets:
@@ -456,6 +504,8 @@ def group_fingerprint(group):
         if service["kind"] != "snmpv3":
             service.pop("snmp_user", None)
             service.pop("snmp_config_dir", None)
+        if service["snmp_community_file"] is None:
+            del service["snmp_community_file"]
     if account := getattr(group.windows, "_audit_account", None):
         data["audit_account"] = [str(value) for value in account]
     if targets := getattr(group.windows, "_rpc_targets", None):
@@ -467,6 +517,9 @@ def group_fingerprint(group):
                            for asset, (name, profile, _) in ssh_targets.items()}
         if enrolled := sorted(asset for asset, (_, _, automatic) in ssh_targets.items() if automatic):
             data["rpc_ssh_enrollment"] = enrolled
+    if smb_targets := getattr(group.windows, "_rpc_smb", None):
+        data["rpc_smb"] = {asset: [folder.model_dump(mode="json") for folder in folders]
+                           for asset, folders in smb_targets.items()}
     return sha256(canonical(data))
 
 
@@ -538,7 +591,7 @@ def discover(first, last, profiles, *, names_only=False):
 def rpc_computer(asset):
     try:
         proc = subprocess.run([sys.executable, "-m", "auditledger.managed_inventory"],
-                              input=canonical({"rpc": asset}), capture_output=True, timeout=5,
+                              input=canonical({"rpc": asset}), capture_output=True, timeout=RPC_NAME_TIMEOUT,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
         computer = json.loads(proc.stdout) if proc.returncode == 0 else ""
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -592,7 +645,7 @@ def text(value, limit=320):
     return "".join(char if char.isprintable() else " " for char in value).strip()[:limit]
 
 
-def windows_coverage(raw):
+def windows_coverage(raw, platform=None):
     if not isinstance(raw, dict):
         raw = {}
     coverage = {}
@@ -601,25 +654,45 @@ def windows_coverage(raw):
         if not isinstance(item, dict):
             item = {}
         status = item.get("status")
-        if not isinstance(status, str) or status not in SOFTWARE_COVERAGE_LABELS:
+        # Windows editions before 8 / Server 2012 cannot have AppX registrations.
+        if source == "appx" and platform and platform.build[:2] < (6, 2) and not item.get("records"):
+            coverage[source] = {"status": "not_applicable", "records": 0}
+            continue
+        if (not isinstance(status, str) or status not in SOFTWARE_COVERAGE_LABELS
+                or status == "not_applicable"):
             status = "unavailable"
         if status == "not_configured" and source != "files":
             status = "unavailable"
         section = {"status": status, "records": 0}
-        for field in ("records", "errors", "profiles", "profiles_unloaded"):
+        for field in ("records", "errors", "profiles", "profiles_unloaded", "profiles_offline_read"):
             value = item.get(field)
-            if type(value) is int and 0 <= value <= MAX_SOFTWARE:
+            maximum = 2**63 - 1 if source == "files" and field in ("records", "errors") else MAX_SOFTWARE
+            if type(value) is int and 0 <= value <= maximum:
                 section[field] = value
         if item.get("limited") is True:
             section["limited"] = True
         if source == "files" and isinstance(item.get("roots"), list):
             section["roots"] = [path for value in item["roots"][:26] if (path := text(value, 235))]
+            if item.get("scope") == "drive_roots":
+                section["scope"] = "drive_roots"
+            if item.get("scope") == "wmi_directories" and isinstance(item.get("directories"), list):
+                section["scope"] = "wmi_directories"
+                section["directories"] = [
+                    {"path": directory["path"], "status": directory["status"], "records": directory["records"]}
+                    for directory in item["directories"][:2] if isinstance(directory, dict)
+                    and file_inventory.local_path(directory.get("path"))
+                    and directory.get("status") in ("collected", "partial", "unavailable", "skipped")
+                    and type(directory.get("records")) is int and directory["records"] >= 0
+                ]
             if item.get("all_local_disks") is True:
                 section["all_local_disks"] = True
                 for field in ("files_seen", "directories_seen", "binaries_seen", "reparse_skipped"):
                     count = item.get(field)
                     if type(count) is int and count >= 0:
                         section[field] = count
+            denied = item.get("access_denied")
+            if type(denied) is int and 0 <= denied <= section.get("errors", 0):
+                section["access_denied"] = denied
         coverage[source] = section
     return coverage
 
@@ -722,7 +795,8 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
     with_sources = "software_coverage" in data
     report["software"] = windows_software(data.get("software", []), with_sources)
     if with_sources:
-        report["software_coverage"] = windows_coverage(data["software_coverage"])
+        platform = windows_platform.from_report(report)
+        report["software_coverage"] = windows_coverage(data["software_coverage"], platform)
         if file_walk_scope is not None:
             file_inventory.apply_pass(report, data.get("file_walk_progress"), file_walk_previous, file_walk_scope)
         if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):
@@ -735,7 +809,8 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
             sections.update(windows_audit.normalize_sections(observed))
         if data.get("protocol") == managed_collectors.INVENTORY_PROTOCOL:
             sections["system_files"] = rpc_file_evidence(sections)
-        if any(row["status"] != "collected" for row in sections.values()):
+        windows_audit.mark_inapplicable_sections(sections, windows_platform.from_report(report))
+        if any(row["status"] in ("partial", "unavailable") for row in sections.values()):
             report["warnings"].append("windows_audit_incomplete")
         report["audit"] = {"sections": sections, "ports": [], "findings": windows_audit.findings(sections)}
     return report
@@ -776,17 +851,41 @@ def linux_report(raw):
     return report
 
 
+def assess_linux(report, profiles):
+    if not profiles:
+        return
+    from .maintenance import root
+
+    selector = (report.get("distribution_id"), report.get("distribution_version"), report["manager"])
+    rule_set = next((rule for rule in profiles if (rule.distribution_id, rule.distribution_version, rule.manager) == selector), None)
+    if rule_set is None:
+        report["warnings"].append("linux_oval_no_profile")
+        return
+    try:
+        report["linux_oval"] = managed_linux_oval.evaluate(report, rule_set, root())
+        counts = report["linux_oval"]["counts"]
+        if any(counts.get(status, 0) for status in ("unknown", "error", "not evaluated")):
+            report["warnings"].append("linux_oval_incomplete")
+    except (CatalogError, node_sources.SourceError, OSError):
+        report["warnings"].append("linux_oval_unavailable")
+
+
 def inventory_receipt(report, transport):
-    warnings = set(report["warnings"])
+    warnings = set(report.get("warnings", []))
     sections = {"system": "collected"}
     if "software_coverage" in report:
         sections.update({f"software.{name}": "collected" if row["status"] == "complete" else row["status"]
                          for name, row in report["software_coverage"].items()})
-    else:
+    elif "software" in report:
         sections["software"] = ("unavailable" if "software_unavailable" in warnings else
                                 "partial" if "software_truncated" in warnings else "collected")
     audit = report.get("audit", {}).get("sections", {})
     sections.update({name: row["status"] for name, row in audit.items()})
+    if smb := report.get("smb_file_search"):
+        sections["files.smb"] = ({"complete": "collected", "partial": "partial"}
+                                 .get(smb["status"], smb["status"]))
+    if registry := report.get("wmi_registry"):
+        sections["registry.wmi"] = {"complete": "collected"}.get(registry["status"], registry["status"])
     if "updates" in report and report.get("os_source"):
         sections["updates"] = ("unavailable" if "updates_unavailable" in warnings else
                                 "partial" if "updates_truncated" in warnings or report.get("update_scope") == "wmi_qfe"
@@ -797,6 +896,51 @@ def inventory_receipt(report, transport):
         files = sample["files"]
         receipt["system_files"] = {"requested": len(files), "outcomes": dict(Counter(row["status"] for row in files))}
     return receipt
+
+
+def supplement_wmi_registry(report, profile, candidate):
+    sources = report.get("software_coverage")
+    if not sources or sources["registry"]["status"] == "complete":
+        return
+    original = sources["registry"]["status"]
+    result = report["wmi_registry"] = {"status": "unavailable", "original": original, "used": False}
+    try:
+        status, raw = managed_collectors.read_rpc(profile, candidate, registry_only=True)
+        if status != "collected" or not raw:
+            result["status"] = status
+            return
+        registry = windows_report(raw)
+        from . import node_identity, snapshot_supplement
+
+        registry["node_identity"] = node_identity.snapshot_names({}, registry["host"])
+        if not snapshot_supplement.same_host(report, registry, candidate["computer"]):
+            result["status"] = "untrusted"
+            return
+        coverage = registry["software_coverage"]["registry"]
+        records = [row for row in registry["software"] if row["kind"] == "application"
+                   and all(item["source"] == "registry" for item in row["evidence"])]
+    except subprocess.TimeoutExpired:
+        result["status"] = "timeout"
+        return
+    except (CatalogError, Error, KeyError, TypeError, ValueError, OSError):
+        result["status"] = "failed"
+        return
+    result.update(status=coverage["status"], records=len(records))
+    if original != "unavailable" or coverage["status"] not in ("partial", "complete"):
+        return
+    # Keep existing application observations and attach independent registry evidence.
+    packages = {(row["name"].casefold(), row["version"].casefold(), row["vendor"].casefold()): row
+                for row in report["software"] if row["kind"] == "application"}
+    for row in records:
+        identity = row["name"].casefold(), row["version"].casefold(), row["vendor"].casefold()
+        if current := packages.get(identity):
+            current["evidence"].extend(item for item in row["evidence"] if item not in current["evidence"])
+        else:
+            report["software"].append(row)
+    sources["registry"] = coverage
+    result["used"] = True
+    if all(entry["status"] not in ("partial", "unavailable") for entry in sources.values()):
+        report["warnings"] = [warning for warning in report["warnings"] if warning != "windows_software_incomplete"]
 
 
 def collector_address(candidate):
@@ -823,6 +967,7 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
     for platform, profile in matched.items():
         outcome.update(platform=platform, transport=profile.transport)
         rpc_route = profile.transport == "rpc"
+        rpc_profile = None
         target = candidate
         local_https = False
         if platform == "windows" and not profile.file_roots and file_walk_scope is not None:
@@ -851,6 +996,7 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
                     username, account = binding
                     profile = profile.model_copy(update={"username": username})
                     profile._audit_account = account
+                rpc_profile = profile
                 ssh_binding = profile._rpc_ssh.get(candidate["asset"])
                 if ssh_binding and ssh_binding[2]:
                     ssh_name, ssh_profile, _ = ssh_binding
@@ -896,6 +1042,14 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
             if outcome["transport"] == "rpc":
                 report["audit"]["ports"] = windows_audit.describe_ports(report["audit"]["sections"],
                                                                        candidate["asset"], probe=False)
+            if rpc_profile and (folders := rpc_profile._rpc_smb.get(candidate["asset"])):
+                try:
+                    report["smb_file_search"] = managed_collectors.read_smb_file_search(
+                        rpc_profile, candidate["asset"], candidate["computer"], folders)
+                except (Error, CatalogError, OSError):
+                    report["smb_file_search"] = {"status": "failed", "folders": []}
+                if outcome["transport"] != "rpc":
+                    supplement_wmi_registry(report, rpc_profile, candidate)
             if platform == "windows" and outcome["transport"] != "rpc" and "software_coverage" in report:
                 if local_https or outcome["transport"] == "winrm-http":
                     def read_facts(script):
@@ -906,7 +1060,9 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
                                                                      probe_ports=not local_https)
                 else:
                     report["audit"] = windows_audit.collect(profile, target, report["host"])
-                if any(item["status"] != "collected" for item in report["audit"]["sections"].values()):
+                audit_sections = report["audit"]["sections"]
+                windows_audit.mark_inapplicable_sections(audit_sections, windows_platform.from_report(report))
+                if any(item["status"] in ("partial", "unavailable") for item in audit_sections.values()):
                     report["warnings"].append("windows_audit_incomplete")
             if len(report["software"]) > MAX_SOFTWARE:
                 report["software"] = report["software"][:MAX_SOFTWARE]
@@ -915,22 +1071,8 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
                     files = report["software_coverage"]["files"]
                     files.update(status="partial", limited=True, records_limited=True,
                                  records=sum(len(row["evidence"]) for row in report["software"] if row["kind"] == "file"))
-            if platform == "linux" and linux_profiles:
-                from .maintenance import root
-
-                rule_set = next((rule for rule in linux_profiles if (
-                    rule.distribution_id, rule.distribution_version, rule.manager) == (
-                    report.get("distribution_id"), report.get("distribution_version"), report["manager"])), None)
-                if rule_set is None:
-                    report["warnings"].append("linux_oval_no_profile")
-                else:
-                    try:
-                        report["linux_oval"] = managed_linux_oval.evaluate(report, rule_set, root())
-                        counts = report["linux_oval"]["counts"]
-                        if any(counts.get(status, 0) for status in ("unknown", "error", "not evaluated")):
-                            report["warnings"].append("linux_oval_incomplete")
-                    except (CatalogError, node_sources.SourceError, OSError):
-                        report["warnings"].append("linux_oval_unavailable")
+            if platform == "linux":
+                assess_linux(report, linux_profiles)
             report["collection"] = inventory_receipt(report, outcome["transport"])
             outcome["status"] = "partial" if report["warnings"] else "complete"
             if source := collector_address(candidate):
@@ -1067,13 +1209,20 @@ def store_batch(db, operation, result, batch, catalog=None, topology=None, bdu_c
             saved = db.execute("""
                 INSERT INTO managed_inventory_snapshots
                     (project_id, operation_id, asset, hostname, platform, transport, identity, report, sha256,
-                     origin_snapshot_id, device_role, dns_name, netbios_name)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+                     origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
             """, (operation["project_id"], operation["id"], outcome["asset"], outcome["hostname"], outcome["platform"],
                   outcome["transport"], profile.username, Jsonb(stored), digest, origin,
                   role if role in ("workstation", "server") else None,
                   report.get("node_identity", {}).get("dns_name") or None,
-                  report.get("node_identity", {}).get("netbios_name") or None)).fetchone()
+                  report.get("node_identity", {}).get("netbios_name") or None,
+                  report.get("facts_captured_at"))).fetchone()
+            # Only an initial agent collection owns a receipt for this operation.
+            if outcome["transport"] == "agent" and origin is None:
+                db.execute("""
+                    UPDATE endpoint_collection_requests SET status = 'consumed', snapshot = NULL, snapshot_sha256 = NULL
+                    WHERE id = %s AND project_id = %s AND operation_id = %s AND status = 'ready'
+                """, (profile.agent_request, operation["project_id"], operation["id"]))
             outcome["report"] = str(saved["id"])
             result["received"] += 1
         result["outcomes"].append(outcome)
@@ -1084,8 +1233,42 @@ def checkpoint(db, operation, result):
                (Jsonb({"managed_inventory": result}), operation["id"]))
 
 
+def collect_with_agent(operation, candidate, profiles, networks, linux_profiles, *, agent_only=False, **options):
+    from . import endpoint_agents
+
+    agent_status = None
+    eligible = [candidate["platform"]] if agent_only else []
+    if all(any(ip_address(address) in network for network in networks) for address in candidate["addresses"]):
+        for platform, profile in profiles.items():
+            allowed = (not profile._rpc_targets or profile._rpc_targets.get(candidate["asset"]) == candidate.get("computer")
+                       if profile.transport == "rpc" else profile.covers(candidate["hostname"]))
+            if allowed and profile.file_roots:
+                agent_status = "file_scope"
+            elif allowed:
+                eligible.append(platform)
+    if eligible:
+        try:
+            agent_status, result = endpoint_agents.collect(operation, candidate, eligible)
+            if result is not None:
+                outcome, report, _ = result
+                if outcome["platform"] == "linux":
+                    assess_linux(report, linux_profiles)
+                    if report["warnings"]:
+                        outcome["status"] = "partial"
+                return result
+        except (Error, CatalogError):
+            agent_status = "offline"
+    if agent_only:
+        return ({**candidate, "status": "unavailable", "transport": "agent",
+                 "agent_status": agent_status or "offline"}, None, None)
+    outcome, report, profile = collect_host(candidate, profiles, networks, linux_profiles, **options)
+    if agent_status and outcome.get("platform") in profiles:
+        outcome["agent_status"] = agent_status
+    return outcome, report, profile
+
+
 def project_result(operation, actor, task):
-    from . import bdu_assessment
+    from . import bdu_assessment, snapshot_supplement
 
     project = operation["project_id"]
     group = groups_for(project).get(task.get("inventory_group"))
@@ -1142,7 +1325,18 @@ def project_result(operation, actor, task):
         with connect() as db:
             if not check_job(db, operation, actor):
                 return {"managed_inventory": {**result, "phase": "done", "window_closed": True}}
-    if rpc:
+    if group.agent_only:
+        with connect() as db:
+            rows = db.execute("""
+                SELECT host(asset) AS asset, hostname, platform FROM endpoint_collectors
+                WHERE project_id = %s AND asset BETWEEN %s AND %s AND enabled
+                  AND (%s = 'any' OR platform = %s)
+                ORDER BY asset
+            """, (project, first, last, task["platform"], task["platform"])).fetchall()
+        found = {"checked": len(rows), "scheduled": len(rows),
+                 "hosts": [{**row, "addresses": [row["asset"]]} for row in rows]}
+        result["discovery"] = "Зарегистрированные агенты"
+    elif rpc:
         if windows_profile._rpc_targets:
             targets = rpc_targets_in_scope(windows_profile, first, last)
         else:
@@ -1161,7 +1355,9 @@ def project_result(operation, actor, task):
     for host in found.pop("hosts"):
         if not rpc and directory is not None and host["hostname"] not in directory:
             continue
-        candidates.setdefault(host["asset"] if rpc else host["hostname"], host)
+        # Agent registrations and RPC targets distinguish nodes by address.
+        key = host["asset"] if rpc or group.agent_only else host["hostname"]
+        candidates.setdefault(key, host)
     hosts = list(candidates.values())
     observed = [] if rpc else [{"asset": host["asset"], "hostname": host["hostname"]} for host in hosts]
     result.update(found, phase="collecting", discovered=len(observed), hosts=observed)
@@ -1185,15 +1381,26 @@ def project_result(operation, actor, task):
                     break
                 prior = {host["asset"]: file_inventory.previous_pass(db, operation, host, group_scope)
                          for host in targets if windows_profile and not windows_profile.file_roots
-                         and windows_profile.covers(host["hostname"])}
+                         and (rpc or windows_profile.covers(host["hostname"]))}
             if rpc and windows_profile._rpc_targets:
                 current = groups_for(project).get(group.id)
                 if not current or group_fingerprint(current) != group_scope:
                     raise CatalogError("Допуск RPC изменился во время аудита. Сохраните группу и запустите задание заново.")
-            futures = [pool.submit(collect_host, host, profiles, networks, group.linux_oval,
+            futures = [pool.submit(collect_with_agent, operation, host, profiles, networks, group.linux_oval,
+                                   agent_only=group.agent_only,
                                    file_walk_scope=group_scope if host["asset"] in prior else None,
                                    file_walk_previous=prior.get(host["asset"])) for host in targets]
             batch = [future.result() for future in futures]
+            for (outcome, report, _), target in zip(batch, targets, strict=True):
+                if not report or outcome["platform"] != "windows" or not snapshot_supplement.missing_sections(report):
+                    continue
+                try:
+                    with connect() as db:
+                        sources = snapshot_supplement.stored_sources(db, project, outcome["asset"])
+                except Error:
+                    snapshot_supplement.fill(report, outcome, target["hostname"], (), read_warning=True)
+                else:
+                    snapshot_supplement.fill(report, outcome, target["hostname"], sources)
             if rpc:
                 result["checked"] += len(batch)
                 for outcome, report, _ in batch:
@@ -1228,8 +1435,8 @@ def project_result(operation, actor, task):
                             if report and "audit" in report:
                                 report["warnings"].append("windows_cve_unavailable")
                 store_batch(db, operation, result, batch, (revisions or {}, records.values()), topology, bdu_cards.values())
-                if offset == 0 or offset // 16 != (offset + workers) // 16:
-                    checkpoint(db, operation, result)
+                # Commit the progress and its snapshot links with the snapshots themselves.
+                checkpoint(db, operation, result)
     for service in group.services:
         if result["window_closed"]:
             break

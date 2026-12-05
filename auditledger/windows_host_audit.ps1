@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $result = @{host=$env:COMPUTERNAME}
+$legacyNetwork = [Environment]::OSVersion.Version -lt [Version]'6.2'
 function Read-Section($Name, [scriptblock]$Read) {
     try { $result[$Name]=@{status='collected';value=(& $Read)} }
     catch { $result[$Name]=@{status='unavailable'} }
@@ -14,8 +15,21 @@ Read-Section 'build' {
       revision=$v.UBR; kernel=$kernel.VersionInfo.FileVersion; boot=$os.LastBootUpTime.ToString('o')}
 }
 Read-Section 'servicing' {
-    $packages=@(Get-WindowsPackage -Online | Where-Object {$_.PackageState -in 'Installed','InstallPending'} |
-        ForEach-Object {@{name=$_.PackageName; state=[string]$_.PackageState; type=[string]$_.ReleaseType}})
+    if ($legacyNetwork) {
+        # Windows 7 has DISM but does not ship the Dism PowerShell module.
+        $lines=@(& "$env:windir\System32\dism.exe" /English /Online /Get-Packages /Format:Table)
+        if ($LASTEXITCODE -ne 0 -or -not ($lines -match '^\s*Package Identity\s*\|\s*State\s*\|')) {
+            throw 'DISM package table is unavailable.'
+        }
+        $packages=@(foreach ($line in $lines) {
+            if ($line -match '^\s*([^|]+?)\s*\|\s*(Installed|Install Pending)\s*\|\s*([^|]+?)\s*\|') {
+                @{name=$Matches[1]; state=$Matches[2].Replace(' ',''); type=$Matches[3]}
+            }
+        })
+    } else {
+        $packages=@(Get-WindowsPackage -Online | Where-Object {$_.PackageState -in 'Installed','InstallPending'} |
+            ForEach-Object {@{name=$_.PackageName; state=[string]$_.PackageState; type=[string]$_.ReleaseType}})
+    }
     $licensed=@(Get-CimInstance SoftwareLicensingProduct -Filter "Name LIKE '%ESU%' OR Description LIKE '%ESU%'" |
         Where-Object {$_.LicenseStatus -eq 1}).Count
     $pending='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending'
@@ -96,20 +110,47 @@ if ($result.password_policy.status -eq 'collected' -and $result.password_policy.
     $result.password_policy.status='partial'
 }
 Read-Section 'firewall' {
+    if ($legacyNetwork) {
+        $policy=New-Object -ComObject HNetCfg.FwPolicy2
+        $profiles=@{Domain=1; Private=2; Public=4}
+        return @{profiles=@(foreach ($name in 'Domain','Private','Public') {
+            $id=$profiles[$name]
+            $action=$policy.DefaultInboundAction($id)
+            @{name=$name; enabled=[bool]$policy.FirewallEnabled($id);
+              inbound=$(switch ($action) {0 {'Block'} 1 {'Allow'} default {'Unknown'}})}
+        })}
+    }
     @{profiles=@(Get-NetFirewallProfile -PolicyStore ActiveStore | ForEach-Object {
         @{name=$_.Name; enabled=([string]$_.Enabled -eq 'True'); inbound=[string]$_.DefaultInboundAction}
     })}
 }
 Read-Section 'smb' {
+    if ($legacyNetwork -and [Environment]::OSVersion.Version.Major -eq 6) {
+        $base='HKLM:\SYSTEM\CurrentControlSet\Services'
+        $server=Get-ItemProperty -LiteralPath "$base\LanmanServer\Parameters"
+        $client=Get-ItemProperty -LiteralPath "$base\LanmanWorkstation\Parameters"
+        return @{smb1=($null -eq $server.SMB1 -or $server.SMB1 -eq 1);
+          server_sign=$(if ($null -ne $server.RequireSecuritySignature) {$server.RequireSecuritySignature -eq 1});
+          client_sign=$(if ($null -ne $client.RequireSecuritySignature) {$client.RequireSecuritySignature -eq 1});
+          source='LanmanServer and LanmanWorkstation registry parameters'}
+    }
     $s=Get-SmbServerConfiguration
     $c=Get-SmbClientConfiguration
     @{smb1=$s.EnableSMB1Protocol; server_sign=$s.RequireSecuritySignature;
       client_sign=$c.RequireSecuritySignature; guest=$c.EnableInsecureGuestLogons}
 }
 Read-Section 'defender' {
+    if ($legacyNetwork -and !(Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+        $service=Get-CimInstance Win32_Service -Filter "Name='WinDefend'"
+        return @{installed=[bool]$service; service_state=$service.State; start_mode=$service.StartMode;
+          source='Win32_Service'}
+    }
     $d=Get-MpComputerStatus
     @{antivirus=$d.AntivirusEnabled; realtime=$d.RealTimeProtectionEnabled;
       signatures=$d.AntivirusSignatureVersion; age=$d.AntivirusSignatureAge}
+}
+if ($result.defender.value.source -eq 'Win32_Service' -and $result.defender.value.installed) {
+    $result.defender.status='partial'
 }
 Read-Section 'remote_desktop' {
     $key='HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server'
@@ -118,10 +159,33 @@ Read-Section 'remote_desktop' {
 }
 Read-Section 'secure_boot' { @{enabled=(Confirm-SecureBootUEFI)} }
 Read-Section 'disk_protection' {
+    if ($legacyNetwork) {
+        $errors=0
+        $volumes=@(foreach ($volume in Get-WmiObject -Namespace 'root\CIMV2\Security\MicrosoftVolumeEncryption' -Class Win32_EncryptableVolume) {
+            $conversion=$null
+            try {
+                $state=Invoke-WmiMethod -InputObject $volume -Name GetConversionStatus
+                if ($state.ReturnValue -ne 0) { throw 'BitLocker conversion status is unavailable.' }
+                if ($null -eq $state.ConversionStatus -or $state.ConversionStatus -notin 0,1,2,3,4,5) {
+                    throw 'BitLocker did not return a known conversion status.'
+                }
+                $conversion=$state.ConversionStatus
+            } catch { $errors++ }
+            $protection=switch ($volume.ProtectionStatus) {0 {'Off'} 1 {'On'} default {'Unknown'}}
+            if ($protection -eq 'Unknown') { $errors++ }
+            @{volume=$volume.DriveLetter; protection=$protection;
+              state=$(switch ($conversion) {
+                  0 {'FullyDecrypted'} 1 {'FullyEncrypted'} 2 {'EncryptionInProgress'} 3 {'DecryptionInProgress'}
+                  4 {'EncryptionPaused'} 5 {'DecryptionPaused'} default {'Unknown'}
+              })}
+        })
+        return @{volumes=$volumes; errors=$errors}
+    }
     @{volumes=@(Get-BitLockerVolume | ForEach-Object {
         @{volume=$_.MountPoint; protection=[string]$_.ProtectionStatus; state=[string]$_.VolumeStatus}
     })}
 }
+if ($result.disk_protection.value.errors -gt 0) { $result.disk_protection.status='partial' }
 Read-Section 'uac' {
     $p=Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
     @{enabled=($p.EnableLUA -eq 1); secure_desktop=($p.PromptOnSecureDesktop -eq 1); prompt=[int]$p.ConsentPromptBehaviorAdmin}
@@ -162,11 +226,32 @@ function Port-Record($Protocol,$Endpoint) {
     @{protocol=$Protocol; ip=$Endpoint.LocalAddress; port=[int]$Endpoint.LocalPort;
       pid=[int]$Endpoint.OwningProcess; process=$processes[$id]; services=@($byProcess[$id] | Where-Object {$_})}
 }
+function Read-LegacyEndpoints([string]$Protocol) {
+    if ($legacySocketStatus -ne 0) { throw 'netstat failed.' }
+    foreach ($line in $legacySockets) {
+        if ($line -notmatch '^\s*(TCP|UDP)\s+(\S+)\s+(\S+)\s+(?:\S+\s+)?(\d+)\s*$' -or $Matches[1] -ne $Protocol) { continue }
+        $local=$Matches[2]
+        $remote=$Matches[3]
+        $owner=[int]$Matches[4]
+        # A numeric TCP listener has an unspecified peer and foreign port zero.
+        if ($Protocol -eq 'TCP' -and $remote -notin '0.0.0.0:0','[::]:0') { continue }
+        if ($local -match '^(.+):(\d+)$') {
+            $address=$Matches[1].Trim('[',']')
+            Port-Record $Protocol @{LocalAddress=$address; LocalPort=[int]$Matches[2]; OwningProcess=$owner}
+        }
+    }
+}
+if ($legacyNetwork) {
+    $legacySockets=@(& "$env:windir\System32\netstat.exe" -ano)
+    $legacySocketStatus=$LASTEXITCODE
+}
 Read-Section 'tcp' {
+    if ($legacyNetwork) { return @{entries=@(Read-LegacyEndpoints 'TCP' | Sort-Object port,ip)} }
     @{entries=@(Get-NetTCPConnection -State Listen | Sort-Object LocalPort,LocalAddress |
         ForEach-Object {Port-Record 'TCP' $_})}
 }
 Read-Section 'udp' {
+    if ($legacyNetwork) { return @{entries=@(Read-LegacyEndpoints 'UDP' | Sort-Object port,ip)} }
     @{entries=@(Get-NetUDPEndpoint | Sort-Object LocalPort,LocalAddress | ForEach-Object {Port-Record 'UDP' $_})}
 }
 Read-Section 'processes' {

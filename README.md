@@ -6,18 +6,18 @@ AuditLedger собирает факты об утверждённых объек
 
 ## Установка и руководство
 
-1. Скачиваем Windows x64 Setup и файл SHA‑256 из [релиза 0.1.2](https://github.com/Amtonsi/AuditLedger/releases/tag/v0.1.2).
-2. Сверяем хеш через `Get-FileHash -Algorithm SHA256 -LiteralPath .\AuditLedger-0.1.2-Windows-x64-Setup.exe`. Запускаем мастер, читаем условия применения и MIT и выбираем компоненты.
+1. Скачиваем установщик сервера для Windows x64, установщики агентов для Windows и Linux, руководство и контрольные суммы. [Комплект 0.1.6](https://github.com/Amtonsi/AuditLedger/releases/tag/v0.1.6).
+2. Сверяем хеш через `Get-FileHash -Algorithm SHA256 -LiteralPath .\AuditLedger-0.1.6-Windows-x64-Setup.exe`. Запускаем мастер, читаем условия применения и MIT и выбираем компоненты.
 3. После экрана «Готово» проверяем `http://127.0.0.1:8080/readyz`. Открываем интерфейс на ноутбуке и меняем начальный пароль при первом входе.
-4. Открываем встроенное руководство из меню «Пуск» или скачиваем автономный `manual.html` из релиза. В комплекте также лежат исходный снимок, контрольные суммы и обезличенные подтверждения испытаний.
+4. Открываем встроенное руководство из меню «Пуск» или скачиваем автономный `AuditLedger-Guide.html`. Для регистрации узлов используем раздел «Агенты сбора» и [инструкцию по установке агентов](installer/agents/README.md).
 
 ## Что проверено
 
-В 0.1.2 сервер применяет нативный расчёт диапазонов сборок Windows, ускоряет поиск по БДУ индексом PostgreSQL и восстанавливает сбор AppX через Windows PackageManager при ошибке основной команды. Проверили серверное задание на подписанных снимках Windows XP, 7 и 10. В топологии совпавший снимок дополняет карточку ранее обнаруженного узла именами DNS и NetBIOS. Даты встроенных баз и границы испытаний приведены в [руководстве и материалах выпуска](https://github.com/Amtonsi/AuditLedger/releases/tag/v0.1.2).
+На ноутбуке с Windows 11 прошли чистая установка сервера, импорт встроенных каталогов и восстановление БД из резервной копии. На Windows 10 Test проверили сбор через агент и выгрузку отчётов. Полноту онлайн-обновления БДУ, CVE и Windows OVAL в этом цикле ещё предстоит подтвердить. Windows XP использует подписанные снимки. [Протокол приёмки](docs/acceptance/clean-install-20261205.md).
 
 ## Путь данных
 
-![Сбор сведений на Windows, подписанная папка проекта, движок оценки и отчёт](docs/manuals/edition/snapshot-flow.svg)
+Агенты Windows и Linux передают снимки по защищённому каналу. Сервер сохраняет их в PostgreSQL, применяет каталоги уязвимостей и формирует отчёт. На узлах без агента используются настроенные протоколы. Для изолированных сегментов предусмотрена отдельная оценка подписанных выгрузок. [Сбор и хранение снимков](docs/manuals/edition/04-snapshots.md).
 
 ![Браузер, веб-сервер, планировщик, исполнитель и PostgreSQL](docs/manuals/edition/server-architecture.svg)
 
@@ -29,12 +29,13 @@ AuditLedger собирает факты об утверждённых объек
 |---|---|
 | [Вход](docs/manuals/edition/login.png) | Сверхновая, форма входа и поле MFA |
 | [Загрузка](docs/manuals/edition/screenshots/loading.jpg) | Появление рабочей области после входа |
+| [Обзор проекта](docs/manuals/edition/screenshots/workspace-dashboard.png) | Навигация, показатели, карта сети и обследования |
 | [Задания](docs/manuals/edition/screenshots/tasks.jpg) | Настройка запуска, расписание и история |
 | [Топология](docs/manuals/edition/screenshots/topology.jpg) | Подсети, типы устройств и наблюдавшиеся связи |
-| [Снимки из папки](docs/manuals/edition/screenshots/snapshot-folder.jpg) | Выбор подписанных файлов и ссылки на отчёты |
+| [Агенты сбора](docs/manuals/edition/screenshots/endpoint-agents.png) | Установочный комплект, последний запрос и отзыв доступа |
 | [Настройки сервера](docs/manuals/edition/screenshots/settings.jpg) | Каталоги, правила и обновления |
 
-![Снимки из папки и три отчёта на демонстрационном проекте](docs/manuals/edition/screenshots/snapshot-folder.jpg)
+![Обзор проекта AuditLedger](docs/manuals/edition/screenshots/workspace-dashboard.png)
 
 <details>
 <summary>Показать экран загрузки и настройки сервера</summary>

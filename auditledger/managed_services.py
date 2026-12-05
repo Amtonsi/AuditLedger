@@ -1,5 +1,6 @@
 """Read-only directory discovery and explicitly configured service metadata."""
 
+import asyncio
 import json
 import re
 import shutil
@@ -21,6 +22,8 @@ DNS_NAME = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+
 DIRECTORY_LIMIT = 20_000
 SNMP_FIELDS = {".1.3.6.1.2.1.1.1.0": "description", ".1.3.6.1.2.1.1.2.0": "object_id",
                ".1.3.6.1.2.1.1.3.0": "uptime", ".1.3.6.1.2.1.1.5.0": "name"}
+SNMP_COMMUNITY_MODELS = {"snmpv1": 0, "snmpv2c": 1}
+SERVICE_TIMEOUT_EXIT = 2
 DSN = Annotated[str, StringConstraints(min_length=1, max_length=32, pattern=r"^[a-zA-Z0-9_. -]+$")]
 DirectoryHost = Annotated[str, StringConstraints(to_lower=True, max_length=253)]
 
@@ -45,13 +48,14 @@ class Directory(StrictModel):
 
 
 class Service(StrictModel):
-    kind: Literal["telnet", "odbc", "snmpv3"]
+    kind: Literal["telnet", "odbc", "snmpv1", "snmpv2c", "snmpv3"]
     asset: IPvAnyAddress
     port: int | None = Field(default=None, ge=1, le=65535)
     dsn: DSN | None = None
     fallback_dsns: list[DSN] = Field(default_factory=list, max_length=2)
     snmp_user: Annotated[str, StringConstraints(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_.-]+$")] | None = None
     snmp_config_dir: node_sources.LocalPath | None = None
+    snmp_community_file: node_sources.LocalPath | None = None
 
     @model_validator(mode="after")
     def validate_target(self):
@@ -66,6 +70,14 @@ class Service(StrictModel):
                 raise ValueError("SNMPv3 requires a username and an absolute restricted configuration directory")
         elif self.snmp_user or self.snmp_config_dir:
             raise ValueError("SNMP credentials belong only to an SNMPv3 service")
+        if self.kind in SNMP_COMMUNITY_MODELS:
+            if not self.snmp_community_file:
+                raise ValueError("SNMPv1/v2c requires a community file")
+            path = Path(self.snmp_community_file)
+            if not path.is_absolute() or path.drive.startswith("\\"):
+                raise ValueError("SNMPv1/v2c requires an absolute local community file")
+        elif self.snmp_community_file:
+            raise ValueError("Community files belong only to SNMPv1/v2c services")
         if self.asset.is_multicast or self.asset.is_unspecified or self.asset.is_link_local:
             raise ValueError("Expected a unicast service address")
         return self
@@ -154,6 +166,54 @@ def snmp_metadata(config):
     return {"port": port, "facts": facts, "status": "complete" if len(facts) == len(SNMP_FIELDS) else "partial"}
 
 
+def snmp_community_metadata(config):
+    with Path(config.snmp_community_file).open("rb") as stream:
+        community = stream.read(258).rstrip(b"\r\n")
+    if not 0 < len(community) <= 255 or any(char in community for char in (b"\x00", b"\r", b"\n")):
+        raise CatalogError("Файл community SNMP должен содержать одну строку.")
+    return asyncio.run(read_snmp_system(config, community))
+
+
+async def read_snmp_system(config, community):
+    from pysnmp.hlapi.v3arch.asyncio import (
+        CommunityData, ContextData, ObjectIdentity, ObjectType, SnmpEngine,
+        Udp6TransportTarget, UdpTransportTarget, get_cmd,
+    )
+    from pysnmp.proto import errind, rfc1905
+
+    model = SNMP_COMMUNITY_MODELS[config.kind]
+    port = config.port or 161
+    transport = UdpTransportTarget if config.asset.version == 4 else Udp6TransportTarget
+    target = await transport.create((str(config.asset), port), timeout=2, retries=1)
+    auth = CommunityData(community, mpModel=model)
+    # In v1 one unknown OID rejects the entire GET, so request each scalar separately.
+    requests = [(oid,) for oid in SNMP_FIELDS] if model == 0 else [tuple(SNMP_FIELDS)]
+    with SnmpEngine() as engine:
+        responses = await asyncio.gather(*(get_cmd(
+            engine, auth, target, ContextData(), *(ObjectType(ObjectIdentity(oid[1:])) for oid in oids),
+            lookupMib=False,
+        ) for oids in requests))
+
+    facts = {}
+    timeouts = 0
+    for requested, (error, status, _, bindings) in zip(requests, responses, strict=True):
+        if isinstance(error, errind.RequestTimedOut):
+            timeouts += 1
+        if error or status:
+            continue
+        for oid, value in bindings:
+            name = "." + oid.prettyPrint().lstrip(".")
+            if name in requested and not isinstance(value, (rfc1905.NoSuchObject, rfc1905.NoSuchInstance, rfc1905.EndOfMibView)):
+                text = "".join(char for char in value.prettyPrint() if char.isprintable()).strip()
+                if text:
+                    facts[SNMP_FIELDS[name]] = text[:512]
+    if not facts:
+        if timeouts == len(requests):
+            raise TimeoutError("Истекло время ожидания ответа SNMP.")
+        raise CatalogError("Ответ SNMP не содержит системных метаданных.")
+    return {"port": port, "facts": facts, "status": "complete" if len(facts) == len(SNMP_FIELDS) else "partial"}
+
+
 def read(action, config, *, attempts=None):
     proc = [sys.executable, "-m", "auditledger.managed_services", action]
     field = "hostname" if action == "directory" else "dsn"
@@ -171,7 +231,11 @@ def read(action, config, *, attempts=None):
             if status == 0:
                 result = json.loads(output)
                 record["status"] = "complete"
+                if action == "service" and result.get("status") == "partial":
+                    record["status"] = "partial"
                 return result
+            if status == SERVICE_TIMEOUT_EXIT:
+                record["status"] = "timeout"
         except subprocess.TimeoutExpired:
             record["status"] = "timeout"
         except (CatalogError, OSError, ValueError):
@@ -193,8 +257,12 @@ if __name__ == "__main__":
             result = directory_hosts(Directory.model_validate(json.load(sys.stdin)))
         else:
             config = Service.model_validate(json.load(sys.stdin))
-            result = {"telnet": telnet_metadata, "odbc": odbc_metadata, "snmpv3": snmp_metadata}[config.kind](config)
+            collectors = {"telnet": telnet_metadata, "odbc": odbc_metadata, "snmpv3": snmp_metadata,
+                          "snmpv1": snmp_community_metadata, "snmpv2c": snmp_community_metadata}
+            result = collectors[config.kind](config)
         sys.stdout.buffer.write(canonical(result))
+    except TimeoutError:
+        sys.exit(SERVICE_TIMEOUT_EXIT)
     except Exception:
         # Driver diagnostics can contain connection strings. Return a generic failure to the worker.
         sys.exit(1)

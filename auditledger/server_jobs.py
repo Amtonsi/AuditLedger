@@ -9,7 +9,7 @@ from psycopg import Error
 from psycopg.types.json import Jsonb
 
 from . import auth, coverage, folder_snapshots, managed_inventory, node_sources
-from .db import connect
+from .db import DatabaseUnavailable, connect
 from .sources.base import CatalogError
 
 
@@ -57,14 +57,15 @@ def enqueue(db, kind, user_id, *, project_id=None, task_id=None, payload=None):
 
 
 def queue_due(db):
+    # Later repeating runs may coalesce with an active run. An explicit first run stays due.
     due = db.execute("""
-        SELECT t.id, t.project_id, t.scheduled_by, t.interval_minutes,
+        SELECT t.id, t.project_id, t.scheduled_by, t.interval_minutes, t.scheduled_start,
                m.role = 'administrator' AND u.disabled_at IS NULL AND NOT u.must_change_password AS allowed
         FROM project_tasks t
         JOIN users u ON u.id = t.scheduled_by
         LEFT JOIN memberships m ON m.project_id = t.project_id AND m.user_id = t.scheduled_by
         WHERE t.next_at <= now() AND t.deleted_at IS NULL
-          AND (t.interval_minutes > 0 OR NOT EXISTS (
+          AND ((t.interval_minutes > 0 AND t.scheduled_start IS NULL) OR NOT EXISTS (
               SELECT 1 FROM server_operations o WHERE o.task_id = t.id AND o.status IN ('queued', 'running')
           ))
         ORDER BY t.next_at, t.id LIMIT 40 FOR UPDATE OF t SKIP LOCKED
@@ -72,7 +73,7 @@ def queue_due(db):
     for task in due:
         if task["allowed"]:
             inserted = enqueue(db, "task", task["scheduled_by"], project_id=task["project_id"], task_id=task["id"])
-            if not inserted and not task["interval_minutes"]:
+            if not inserted and (not task["interval_minutes"] or task["scheduled_start"] is not None):
                 continue
         db.execute("""
             UPDATE project_tasks SET scheduled_start = CASE WHEN %s THEN NULL ELSE scheduled_start END,
@@ -89,8 +90,21 @@ def pipeline_stages(outcomes, expected):
             "reports": received, "failed": len(outcomes) - received}
 
 
+def pin_catalog_revisions(operation_id, progress):
+    from .app import active_catalog_revisions
+
+    with connect() as db:
+        revisions = active_catalog_revisions(db)
+        updated = db.execute("""
+            UPDATE server_operations SET result = %s WHERE id = %s AND status = 'running'
+        """, (Jsonb({**progress, "catalogs": revisions}), operation_id)).rowcount
+        if not updated:
+            raise CatalogError("Этот запуск уже завершён.")
+    return revisions
+
+
 def project_result(operation, actor):
-    from .app import active_catalog_revisions, collect_node_reports
+    from .app import collect_node_reports
 
     project_id = operation["project_id"]
     with connect() as db:
@@ -136,13 +150,7 @@ def project_result(operation, actor):
             if not sources:
                 raise CatalogError("Для оценки снимков Windows выберите «Оценка подписанных выгрузок».")
         if pipeline:
-            with connect() as db:
-                revisions = active_catalog_revisions(db)
-                updated = db.execute("""
-                    UPDATE server_operations SET result = %s WHERE id = %s AND status = 'running'
-                """, (Jsonb({"expected": len(sources), "catalogs": revisions}), pipeline)).rowcount
-                if not updated:
-                    raise CatalogError("Этот запуск уже завершён.")
+            revisions = pin_catalog_revisions(pipeline, {"expected": len(sources)})
         outcomes = collect_node_reports(project_id, actor, sources, administrator_only=True,
                                         parallelism=task["parallelism"], operation_id=pipeline,
                                         catalog_revisions=revisions)
@@ -185,7 +193,7 @@ def execute(operation):
     if operation["kind"] == "task":
         return project_result(operation, actor)
     if operation["kind"] == "snapshot-folder":
-        from .app import active_catalog_revisions, collect_node_reports, node_report_access
+        from .app import collect_node_reports, node_report_access
 
         # Recheck the requester and collection at execution time. A queued request
         # only keeps IDs, so revoked access or trust cannot leak into a later run.
@@ -194,7 +202,6 @@ def execute(operation):
         with connect() as db:
             node_report_access(db, actor, project)
             auth.access(db, actor, project, ("administrator",))
-            revisions = active_catalog_revisions(db)
         manifest = node_sources.read_manifest()
         if not any(group.project_id == project and group.id == selection["folder"] and group.collector_keys
                    for group in manifest.collections):
@@ -207,9 +214,12 @@ def execute(operation):
             raise CatalogError(warnings[0] if warnings else "В папке нет подходящих снимков.")
         if len(sources) > folder_snapshots.MAX_BATCH:
             raise CatalogError(f"За один запуск доступно до {folder_snapshots.MAX_BATCH} файлов. Выберите один снимок.")
+        progress = {"outcomes": [], "warnings": warnings, "stages": pipeline_stages([], len(sources))}
+        revisions = pin_catalog_revisions(operation["id"], progress)
         outcomes = collect_node_reports(project, actor, sources, administrator_only=True,
                                         operation_id=operation["id"], catalog_revisions=revisions)
-        return {"outcomes": outcomes, "warnings": warnings, "stages": pipeline_stages(outcomes, len(sources))}
+        return {"outcomes": outcomes, "warnings": warnings, "stages": pipeline_stages(outcomes, len(sources)),
+                "catalogs": revisions}
     if not actor["server_admin"]:
         raise CatalogError("Для обновления требуется администратор сервера.")
     from .maintenance import apply_operation
@@ -318,10 +328,19 @@ def process_next(*, maintenance=False):
 
 
 def serve(*, maintenance=False):
+    disconnected = False
     while True:
         try:
-            if process_next(maintenance=maintenance):
+            processed = process_next(maintenance=maintenance)
+            if disconnected:
+                LOG.info("Server operation queue connected to PostgreSQL again")
+                disconnected = False
+            if processed:
                 continue
+        except DatabaseUnavailable:
+            if not disconnected:
+                LOG.warning("Server operation queue is waiting for PostgreSQL")
+                disconnected = True
         except (Error, OSError):
             LOG.exception("Server operation queue unavailable")
         time.sleep(2)

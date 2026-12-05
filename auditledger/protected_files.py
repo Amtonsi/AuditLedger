@@ -14,6 +14,7 @@ from .sources.base import CatalogError
 
 
 EXPORT_SETTING = "AUDIT_EXPORT_RECIPIENTS_FILE"
+EXPORT_REQUIRED = "AUDIT_EXPORT_ENCRYPTION_REQUIRED"
 BACKUP_SETTING = "AUDIT_BACKUP_RECIPIENTS_FILE"
 RECIPIENT = re.compile(r"age1[023456789acdefghjklmnpqrstuvwxyz]{58}")
 
@@ -43,7 +44,7 @@ def encryption_command(setting):
 
 
 def export_command():
-    required = os.getenv("AUDIT_EXPORT_ENCRYPTION_REQUIRED", "0")
+    required = os.getenv(EXPORT_REQUIRED, "0")
     if required not in ("0", "1"):
         raise CatalogError("Укажите 0 или 1 для AUDIT_EXPORT_ENCRYPTION_REQUIRED.")
     return encryption_command(EXPORT_SETTING) if required == "1" or os.getenv(EXPORT_SETTING) else None
@@ -78,13 +79,17 @@ def report_encryption_available():
     return bool(os.getenv(EXPORT_SETTING))
 
 
+def report_encryption_required():
+    return os.getenv(EXPORT_REQUIRED) == "1"
+
+
 def download_report(request, data, mime, name, *, encrypted=False):
     from .auth import local_setup
 
     if mime == "application/pdf" and (not isinstance(data, bytes) or not data.startswith(b"%PDF-")):
         raise HTTPException(503, "Сервер не сформировал корректный PDF.")
-    if encrypted:
-        data, mime, name = prepare_export(data, mime, name, force=True)
+    if encrypted or os.getenv(EXPORT_REQUIRED, "0") != "0":
+        data, mime, name = prepare_export(data, mime, name, force=encrypted)
     elif request.url.scheme != "https" and not local_setup(request):
         raise HTTPException(403, "Для скачивания отчёта откройте AuditLedger по HTTPS или напрямую на сервере.")
     return Response(data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{name}"'})

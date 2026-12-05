@@ -1,9 +1,11 @@
 import io
 import struct
 import unittest
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from types import SimpleNamespace
 
-from auditledger import nmap_diagnostics, packet_capture
+from auditledger import coverage, nmap_diagnostics, packet_capture
 from auditledger.network import MAX_REPORT, ReportError, parse_report
 from auditledger.topology import build, layout_zones
 
@@ -60,6 +62,36 @@ NMAP_TYPED = b"""<nmaprun scanner="nmap">
 
 
 class NetworkReportTests(unittest.TestCase):
+    def test_timestamp_outside_utc_range_does_not_stop_coverage(self):
+        now = datetime.now(timezone.utc)
+        outside_range = datetime.min.replace(tzinfo=timezone(timedelta(hours=1)))
+        self.assertIsNone(coverage.valid_time(outside_range.isoformat(), now))
+        self.assertEqual(coverage.valid_time(now.isoformat(), now), now)
+
+    def test_older_source_failure_does_not_hide_newer_audit(self):
+        now = datetime.now(timezone.utc)
+        asset = "192.0.2.10"
+        source = SimpleNamespace(id="fixture", asset=asset, name="Контрольный источник",
+                                 collector_keys=(), collection_id=None)
+        report = {"checked_at": now.isoformat(), "created_at": now, "complete": True}
+        attempt = {"asset": asset, "source_key": source.id, "status": 503, "attempted_at": now - timedelta(minutes=1)}
+        rows, _, _ = coverage.evaluate(coverage.DEFAULTS, {}, [], [source], [attempt], {asset: report}, now=now)
+        self.assertEqual(rows[0]["status"], "checked")
+        self.assertFalse(rows[0]["errors"][0]["active"])
+        later = {**attempt, "attempted_at": now + timedelta(seconds=1)}
+        rows, _, _ = coverage.evaluate(coverage.DEFAULTS, {}, [], [source], [later], {asset: report}, now=now)
+        self.assertEqual(rows[0]["status"], "error")
+
+    def test_topology_node_links_keep_the_same_address_when_nodes_disappear(self):
+        observations = [
+            {"source": "nmap", "summary": {"hosts": [{"addresses": [address], "ports": []}]}}
+            for address in ("192.0.2.10", "192.0.2.11", "2001:db8::12")
+        ]
+        before = {node["address"]: node["id"] for node in build(observations)["nodes"]}
+        after = {node["address"]: node["id"] for node in build(observations[1:])["nodes"]}
+        self.assertEqual(after, {address: before[address] for address in ("192.0.2.11", "2001:db8::12")})
+        self.assertNotIn(before["192.0.2.10"], after.values())
+
     def test_typed_nodes_and_zeek_counters(self):
         reports = [{"source": source, "summary": parse_report(source, data)} for source, data in (
             ("osquery", OSQUERY_JSON), ("zeek-conn", ZEEK_JSONL),
@@ -115,6 +147,20 @@ class NetworkReportTests(unittest.TestCase):
         self.assertEqual(len(zones["edges"]), len(graph["edges"]))
         self.assertTrue(all(edge["path"].startswith("M ") for edge in zones["edges"]))
         self.assertIsNone(layout_zones(build([]), []))
+
+    def test_zone_map_routes_links_around_unrelated_nodes_in_the_same_row(self):
+        data = b"""Address A,Address B,Packets
+192.0.2.1,192.0.2.2,1
+192.0.2.1,192.0.2.20,1
+"""
+        summary = parse_report("wireshark-ipv4", data)
+        graph = build([{"source": "wireshark-ipv4", "summary": summary}])
+        zones = layout_zones(graph, ["192.0.2.0/28", "192.0.2.16/28"])
+        nodes = {node["address"]: node for node in zones["nodes"]}
+        self.assertEqual(nodes["192.0.2.2"]["y"], nodes["192.0.2.20"]["y"])
+        adjacent, across = zones["edges"]
+        self.assertNotIn(" H ", adjacent["path"])
+        self.assertIn(" H ", across["path"])
 
     def test_conversations_make_ordered_groups_with_open_ports(self):
         summaries = [

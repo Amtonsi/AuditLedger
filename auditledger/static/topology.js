@@ -147,23 +147,31 @@ if (map) {
 }
 
 if (workbench?.dataset.statusUrl) {
+  const roleFields = Array.from(workbench.querySelectorAll(".device-role-form select"),
+    (field) => ({field, savedValue: field.value}));
+  const editingRole = () => workbench.querySelector(".device-role-form:focus-within") ||
+    roleFields.some(({field, savedValue}) => field.value !== savedValue);
   let pending = false;
   const refresh = async () => {
-    if (pending || document.hidden || workbench.querySelector("form:focus-within")) return;
+    if (pending || document.hidden || editingRole()) return;
     pending = true;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
     try {
-      const response = await fetch(workbench.dataset.statusUrl, {cache: "no-store"});
+      const response = await fetch(workbench.dataset.statusUrl, {cache: "no-store", signal: controller.signal});
       if (response.status === 401 || response.status === 403) clearInterval(poll);
       if (!response.ok) return;
       const {revision} = await response.json();
-      if (revision === workbench.dataset.revision || workbench.querySelector("form:focus-within")) return;
+      if (revision === workbench.dataset.revision || editingRole()) return;
       try { sessionStorage.setItem(stateKey, JSON.stringify(viewState())); } catch { /* Optional browser storage. */ }
       const target = new URL(location.href);
       target.searchParams.set("refresh", "1");
-      location.replace(target);
+      if (target.href === location.href) location.reload();
+      else location.replace(target);
     } catch {
       // The last observed map stays visible during a temporary server outage.
     } finally {
+      clearTimeout(timer);
       pending = false;
     }
   };

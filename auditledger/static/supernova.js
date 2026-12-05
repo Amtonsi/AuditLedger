@@ -12,6 +12,7 @@ let collapse;
 let frame;
 let lastFrame;
 let elapsed = 0;
+let inView = true;
 
 function draw(timestamp) {
   const delta = lastFrame === undefined ? 0 : (timestamp - lastFrame) / 1000;
@@ -46,14 +47,23 @@ function draw(timestamp) {
 export async function collapseStar() {
   page.classList.add("login-success");
   collapse = remnant.getAnimations?.().find((animation) => animation.animationName === "supernova-collapse");
-  await collapse?.finished.catch(() => {});
+  if (!collapse) return;
+  let timer;
+  try {
+    await Promise.race([
+      collapse.finished.catch(() => {}),
+      new Promise((resolve) => { timer = setTimeout(resolve, 1000); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function syncMotion() {
   cancelAnimationFrame(frame);
   lastFrame = undefined;
   if (reducedMotion.matches) star.classList.remove("is-live", "is-rendered");
-  if (engine && !document.hidden && !reducedMotion.matches) {
+  if (engine && inView && !document.hidden && !reducedMotion.matches) {
     if (!triedRenderer) {
       triedRenderer = true;
       try {
@@ -94,4 +104,10 @@ canvas.addEventListener("webglcontextrestored", () => {
   syncMotion();
 });
 new ResizeObserver(() => renderer?.resize()).observe(remnant);
+if (star.closest(".workspace-sky")) {
+  new IntersectionObserver(([entry]) => {
+    inView = entry.isIntersecting;
+    syncMotion();
+  }).observe(star);
+}
 loadEngine();

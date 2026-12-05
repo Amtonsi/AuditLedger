@@ -12,7 +12,7 @@ from psycopg.errors import UniqueViolation
 from psycopg.types.json import Jsonb
 
 from . import audit_accounts, auth, coverage, managed_collectors, managed_inventory, node_sources, protected_files, retention, server_jobs, snapshot_storage
-from . import mfa, report_templates, task_windows
+from . import endpoint_agents, mfa, report_templates, task_windows
 from .db import connect
 from .sources.base import CatalogError
 
@@ -44,9 +44,11 @@ def task_page(request: Request, project_id: UUID, user: User, operation: UUID | 
 
 def render_tasks(request, project_id, user, *, operation=None, error=None, draft=None, edit=None,
                  deleted=False, action_error=None, account_deleted=False, group_error=None,
-                 group_draft=None, group_saved=False, group_deleted=False, saved=False, open_groups=False):
+                 group_draft=None, group_saved=False, group_deleted=False, saved=False, open_groups=False,
+                 subnet_draft=None, subnet_error=None):
     from .app import context
     from .exchange_ui import templates_for
+    from .managed_run_report import SERVICE_KIND_LABELS
 
     web_winrm = (user["server_admin"] and bool(managed_collectors.powershell()) and
                  (request.url.scheme == "https" or auth.local_setup(request)))
@@ -57,7 +59,7 @@ def render_tasks(request, project_id, user, *, operation=None, error=None, draft
         tasks = db.execute("""
             SELECT t.*, t.next_at AT TIME ZONE (t.window_policy->>'timezone') AS next_local,
                    last.status, last.id AS last_id, last.waiting_window, last.waiting_dependency,
-                   last.waiting_exclusive,
+                   last.waiting_exclusive, last.empty_collection,
                    predecessor.name AS predecessor_name, p.name AS profile_name, rt.name AS report_template_name,
                    coalesce(p.mode, t.mode) AS effective_mode, coalesce(p.platform, t.platform) AS effective_platform,
                    coalesce(p.parallelism, t.parallelism) AS effective_parallelism
@@ -66,6 +68,8 @@ def render_tasks(request, project_id, user, *, operation=None, error=None, draft
             LEFT JOIN project_tasks predecessor ON predecessor.id = t.after_task_id
             LEFT JOIN LATERAL (
                 SELECT id, status,
+                    result @> '{"managed_inventory":{"received":0}}'::jsonb
+                    AND NOT result @> '{"managed_inventory":{"discovery_only":true}}'::jsonb AS empty_collection,
                     NOT audit_task_dependency_ready(t.project_id, payload->>'after_task_id') AS waiting_dependency,
                     EXISTS (SELECT FROM server_operations active
                         WHERE active.kind IN ('task', 'snapshot-folder') AND active.status = 'running'
@@ -77,7 +81,9 @@ def render_tasks(request, project_id, user, *, operation=None, error=None, draft
             ) last ON true WHERE t.project_id = %s AND t.deleted_at IS NULL ORDER BY t.created_at DESC, t.id
         """, (project_id,)).fetchall()
         runs = db.execute("""
-            SELECT o.id, o.status, o.created_at, o.finished_at, coalesce(o.payload->>'name', t.name) AS name
+            SELECT o.id, o.status, o.created_at, o.finished_at, coalesce(o.payload->>'name', t.name) AS name,
+                   o.result @> '{"managed_inventory":{"received":0}}'::jsonb
+                   AND NOT o.result @> '{"managed_inventory":{"discovery_only":true}}'::jsonb AS empty_collection
             FROM server_operations o JOIN project_tasks t ON t.id = o.task_id
             WHERE o.project_id = %s ORDER BY o.created_at DESC, o.id DESC LIMIT 30
         """, (project_id,)).fetchall()
@@ -117,6 +123,8 @@ def render_tasks(request, project_id, user, *, operation=None, error=None, draft
                 configured = managed_inventory.configured_groups_for(project_id)
                 groups = managed_inventory.project_groups(configured, project["inventory_groups"], accounts,
                                                          project=project_id, registries=registries)
+                if agent_group := managed_inventory.registered_agent_group(db, project_id):
+                    groups[agent_group.id] = agent_group
                 inventory_options = managed_inventory.group_options(configured)
             except CatalogError as exc:
                 inventory_error = str(exc)
@@ -133,15 +141,18 @@ def render_tasks(request, project_id, user, *, operation=None, error=None, draft
                        inventory_groups=groups, inventory_options=inventory_options, inventory_error=inventory_error,
                        audit_accounts=accounts, account_deleted=account_deleted,
                        group_error=group_error, group_draft=group_draft, group_saved=group_saved,
+                       subnet_draft=subnet_draft, subnet_error=subnet_error,
                        group_deleted=group_deleted, open_groups=open_groups,
                        web_winrm=web_winrm, rpc_registries=registries,
                        rpc_member_groups={key: group.name for key, group in groups.items()
                                           if group.windows and group.windows.transport == "rpc"
                                           and group.windows._rpc_targets and group.windows._audit_account},
-                       inventory_labels=managed_inventory.LABELS, pdf_html_templates=pdf_html_templates)
+                       inventory_labels=managed_inventory.LABELS, inventory_service_labels=SERVICE_KIND_LABELS,
+                       agent_states=endpoint_agents.STATES,
+                       pdf_html_templates=pdf_html_templates)
     if action_error:
         response.status_code = 409
-    elif error or group_error:
+    elif error or group_error or subnet_error:
         response.status_code = 422
     return response
 
@@ -180,10 +191,12 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
                              (project_id,)).fetchone()
         current = None
         if task_id:
+            # The scheduler clears scheduled_start when it queues the first run.
+            # next_at can differ from it after a pause and resume.
             current = db.execute("""
                 SELECT scheduled_start, scheduled_start AT TIME ZONE (window_policy->>'timezone') AS local_start,
                        window_policy->>'timezone' AS timezone, interval_minutes,
-                       next_at = scheduled_start AND next_at > now() AS pending_first_start
+                       scheduled_start IS NOT NULL AND next_at IS NOT NULL AS pending_first_start
                 FROM project_tasks WHERE project_id = %s AND id = %s AND deleted_at IS NULL FOR UPDATE
             """, (project_id, task_id)).fetchone()
             if not current:
@@ -333,16 +346,17 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
 def save_task_subnets(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
                       subnets: Annotated[str, Form(max_length=4096)] = ""):
     auth.csrf_check(user, csrf)
-    with connect() as db:
-        auth.access(db, user, project_id, ("administrator",))
-        try:
+    try:
+        with connect() as db:
+            auth.access(db, user, project_id, ("administrator",))
             networks = [str(ip_network(line.strip(), strict=True)) for line in subnets.splitlines() if line.strip()]
             if len(networks) > 32:
                 raise ValueError
-        except ValueError:
-            return render_tasks(request, project_id, user, error="Укажите до 32 подсетей в формате CIDR, по одной в строке.")
-        db.execute("UPDATE projects SET subnet_presets = %s WHERE id = %s",
-                   (list(dict.fromkeys(networks)), project_id))
+            db.execute("UPDATE projects SET subnet_presets = %s WHERE id = %s",
+                       (list(dict.fromkeys(networks)), project_id))
+    except ValueError:
+        return render_tasks(request, project_id, user, subnet_draft=subnets,
+                            subnet_error="Укажите до 32 подсетей в формате CIDR, по одной в строке.")
     return RedirectResponse(f"/projects/{project_id}/tasks#task-subnets", 303)
 
 
@@ -663,9 +677,11 @@ def audit_setup_error(task, groups, platform):
 @router.post("/projects/{project_id}/tasks/{task_id}/{action}")
 def action_task(request: Request, project_id: UUID, task_id: UUID,
                 action: Literal["start", "pause", "resume", "cancel", "delete"],
-                user: User, csrf: Annotated[str, Form()], confirmed: Annotated[bool, Form()] = False):
+                user: User, csrf: Annotated[str, Form()], confirmed: Annotated[bool, Form()] = False,
+                operation_id: Annotated[UUID | None, Form()] = None):
     auth.csrf_check(user, csrf)
     url = f"/projects/{project_id}/tasks"
+    cancel_error = None
     with connect() as db:
         auth.access(db, user, project_id, ("administrator",))
         if action == "delete":
@@ -707,10 +723,13 @@ def action_task(request: Request, project_id: UUID, task_id: UUID,
             if result:
                 url += f"?operation={result['id']}"
         elif action == "cancel":
-            db.execute("""
+            if operation_id is None:
+                cancel_error = "Обновите страницу заданий и повторите отмену нужного запуска."
+            elif not db.execute("""
                 UPDATE server_operations SET status = 'cancelled', finished_at = now()
-                WHERE project_id = %s AND task_id = %s AND status = 'queued'
-            """, (project_id, task_id))
+                WHERE id = %s AND project_id = %s AND task_id = %s AND status = 'queued'
+            """, (operation_id, project_id, task_id)).rowcount:
+                cancel_error = "Запуск больше не находится в очереди. Проверьте актуальный статус."
         else:
             if action == "resume" and not (task["interval_minutes"] or task["scheduled_start"]):
                 raise HTTPException(422, "Это задание запускается вручную.")
@@ -721,6 +740,8 @@ def action_task(request: Request, project_id: UUID, task_id: UUID,
                     scheduled_by = coalesce(%s, scheduled_by) WHERE id = %s
             """, (action == "resume",
                   user["id"] if action == "resume" else None, task_id))
+    if cancel_error:
+        return render_tasks(request, project_id, user, action_error=cancel_error)
     if action == "delete" and (active or dependent):
         message = ("Снимите задание с очереди или дождитесь завершения запуска." if active else
                    "Уберите зависимость от этого задания в настройках других заданий.")
@@ -768,7 +789,8 @@ def export_task_report(request: Request, project_id: UUID, operation: UUID, user
 @router.get("/projects/{project_id}/network/managed-inventory")
 def inventory_page(request: Request, project_id: UUID, user: User, report: UUID | None = None,
                    before: UUID | None = None, q: Annotated[str, Query(max_length=253, pattern=r"^[^\x00]*$")] = "",
-                   subnet: Annotated[str, Query(max_length=64)] = "", sort: SnapshotOrder = "recent"):
+                   subnet: Annotated[str, Query(max_length=64)] = "", sort: SnapshotOrder = "recent",
+                   history: bool = False):
     from .app import context
     from . import managed_audit_report, windows_audit
 
@@ -785,17 +807,22 @@ def inventory_page(request: Request, project_id: UUID, user: User, report: UUID 
         search_address = str(ip_address(q)) if "%" not in q else None
     except ValueError:
         search_address = None
-    filters = urlencode({key: value for key, value in (("q", q), ("subnet", subnet), ("sort", sort))
-                         if value and (key != "sort" or value != "recent")})
+    filter_values = {key: value for key, value in (("q", q), ("subnet", subnet), ("sort", sort))
+                     if value and (key != "sort" or value != "recent")}
+    archive_filter = urlencode({**filter_values, "history": "1"})
+    filters = archive_filter if history else urlencode(filter_values)
 
     with connect() as db:
         role = auth.access(db, user, project_id)
         rows = []
         if not filter_error:
             row_key, cursor_key, direction, order = SNAPSHOT_ORDER[sort]
+            rows_source = (sql.SQL("SELECT * FROM managed_inventory_snapshots WHERE project_id = %(project)s")
+                           if history else managed_inventory.CURRENT_SNAPSHOTS)
             query = sql.SQL("""
+                WITH snapshots AS ({rows_source})
                 SELECT s.id, host(s.asset) AS asset, s.hostname, s.platform, s.transport, s.captured_at, s.origin_snapshot_id
-                FROM managed_inventory_snapshots s
+                FROM snapshots s
                 LEFT JOIN managed_inventory_snapshots anchor ON anchor.project_id = s.project_id AND anchor.id = %(before)s
                 WHERE s.project_id = %(project)s
                   AND (%(subnet)s::cidr IS NULL OR s.asset <<= %(subnet)s::cidr)
@@ -804,7 +831,7 @@ def inventory_page(request: Request, project_id: UUID, user: User, report: UUID 
                             ELSE s.asset = %(address)s::inet END)
                   AND (%(before)s::uuid IS NULL OR {row_key} {direction} {cursor_key})
                 ORDER BY {order} LIMIT 51
-            """).format(row_key=sql.SQL(row_key), direction=sql.SQL(direction), cursor_key=sql.SQL(cursor_key),
+            """).format(rows_source=rows_source, row_key=sql.SQL(row_key), direction=sql.SQL(direction), cursor_key=sql.SQL(cursor_key),
                         order=sql.SQL(order))
             rows = db.execute(query, {"project": project_id, "before": before, "subnet": network,
                                       "search": q, "address": search_address}).fetchall()
@@ -813,8 +840,10 @@ def inventory_page(request: Request, project_id: UUID, user: User, report: UUID 
         can_reassess = False
         if report is not None:
             selected = db.execute("""
-                SELECT s.*, host(s.asset) AS address, o.kind AS operation_kind
+                SELECT s.*, host(s.asset) AS address, o.kind AS operation_kind,
+                       t.id IS NOT NULL AS source_task_available
                 FROM managed_inventory_snapshots s JOIN server_operations o ON o.id = s.operation_id
+                LEFT JOIN project_tasks t ON t.id = o.task_id AND t.deleted_at IS NULL
                 WHERE s.project_id = %s AND s.id = %s
             """, (project_id, report)).fetchone()
             if selected is None:
@@ -829,22 +858,86 @@ def inventory_page(request: Request, project_id: UUID, user: User, report: UUID 
                 WHERE project_id = %s AND origin_snapshot_id = %s
                 ORDER BY captured_at DESC, id DESC LIMIT 30
             """, (project_id, origin)).fetchall()
-            if role == "administrator" and selected["platform"] == "windows":
+            if role == "administrator" and selected["platform"] == "windows" and selected["source_task_available"]:
                 training = db.execute("SELECT training FROM projects WHERE id = %s", (project_id,)).fetchone()["training"]
                 can_reassess = not training and bool(selected["report"].get("audit", {}).get("sections"))
+    from . import snapshot_supplement
+
+    selected_report = selected["report"] if selected else {}
+    coverage_rows = (snapshot_supplement.coverage_rows(selected_report, selected["transport"])
+                     if selected_report.get("audit", {}).get("sections") else [])
     return context(request, "managed_inventory.html", user=user, rows=rows[:50], selected=selected,
-                   can_reassess=can_reassess, reassessments=reassessments,
+                   can_reassess=can_reassess, reassessments=reassessments, can_manage_agents=role == "administrator",
                    snapshot_query=q, snapshot_subnet=subnet, snapshot_sort=sort, snapshot_filters=filters,
-                   snapshot_filter_error=filter_error,
+                   snapshot_filter_error=filter_error, snapshot_history=history,
+                   snapshot_view_filters=urlencode(filter_values) if history else archive_filter,
                    software_sources=managed_inventory.WINDOWS_SOURCES,
                    software_coverage_labels=managed_inventory.SOFTWARE_COVERAGE_LABELS,
                    software_groups=managed_inventory.WINDOWS_SOFTWARE_GROUPS,
                    audit_port_states=managed_audit_report.PORT_STATE, audit_levels=windows_audit.SEVERITY,
                    file_collection_states=windows_audit.FILE_COLLECTION_STATES,
-                   audit_sections=windows_audit.SECTIONS, audit_section_states=windows_audit.SECTION_STATUS,
-                   audit_section_reasons=windows_audit.SECTION_REASON,
+                   audit_coverage_rows=coverage_rows, snapshot_rejection_labels=snapshot_supplement.REJECTION_LABELS,
                    password_fields=windows_audit.PASSWORD_FIELDS,
                    next_page=rows[49]["id"] if len(rows) > 50 else None)
+
+
+def endpoint_agents_page(request, project_id, user, error=None):
+    from .app import context
+
+    with connect() as db:
+        auth.access(db, user, project_id, ("administrator",))
+        agents = db.execute("""
+            SELECT id, host(asset) AS asset, hostname, platform, windows_version, detected_os, enabled, last_seen
+            FROM endpoint_collectors WHERE project_id = %s ORDER BY asset
+        """, (project_id,)).fetchall()
+    return context(request, "endpoint_agents.html", user=user, agents=agents, error=error)
+
+
+@router.get("/projects/{project_id}/network/endpoint-agents")
+def project_endpoint_agents(request: Request, project_id: UUID, user: User):
+    return endpoint_agents_page(request, project_id, user)
+
+
+@router.post("/projects/{project_id}/network/endpoint-agents")
+def package_endpoint_agent(request: Request, project_id: UUID, user: User,
+                           csrf: Annotated[str, Form()], asset: Annotated[str, Form(max_length=16)],
+                           hostname: Annotated[str, Form(max_length=253)],
+                           platform: Annotated[Literal["windows", "linux"], Form()] = "windows"):
+    auth.csrf_check(user, csrf)
+    if request.url.scheme != "https" and request.url.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise HTTPException(400, "Для получения комплекта агента откройте AuditLedger через HTTPS.")
+    try:
+        with connect() as db:
+            auth.access(db, user, project_id, ("administrator",))
+            project = db.execute("SELECT training FROM projects WHERE id = %s", (project_id,)).fetchone()
+            if project["training"]:
+                raise HTTPException(422, "Выберите рабочий проект.")
+            agent_id, credential = endpoint_agents.enroll(db, project_id, asset, hostname, platform)
+            archive = endpoint_agents.bundle(agent_id, credential, hostname.strip().rstrip("."), platform)
+        return Response(archive, media_type="application/zip", headers={
+            "Content-Disposition": f'attachment; filename="AuditLedger-Agent-{platform.capitalize()}.zip"',
+        })
+    except (CatalogError, ValueError) as exc:
+        response = endpoint_agents_page(request, project_id, user, str(exc))
+        response.status_code = 422
+        return response
+
+
+@router.post("/projects/{project_id}/network/endpoint-agents/{agent_id}/disable")
+def disable_endpoint_agent(project_id: UUID, agent_id: UUID, user: User, csrf: Annotated[str, Form()]):
+    auth.csrf_check(user, csrf)
+    with connect() as db:
+        auth.access(db, user, project_id, ("administrator",))
+        if not db.execute("""
+            UPDATE endpoint_collectors SET enabled = false
+            WHERE project_id = %s AND id = %s RETURNING id
+        """, (project_id, agent_id)).fetchone():
+            raise HTTPException(404, "Агент не найден.")
+        db.execute("""
+            UPDATE endpoint_collection_requests SET status = 'expired', snapshot = NULL, snapshot_sha256 = NULL
+            WHERE project_id = %s AND collector_id = %s AND status IN ('pending', 'leased', 'ready')
+        """, (project_id, agent_id))
+    return RedirectResponse(f"/projects/{project_id}/network/endpoint-agents", 303)
 
 
 @router.post("/projects/{project_id}/network/managed-inventory/{report}/reassess")
@@ -882,7 +975,11 @@ def inventory_reassess(project_id: UUID, report: UUID, user: User, csrf: Annotat
                      "window_policy": {"timezone": "UTC", "allow": [], "deny": []}},
         )
         if queued is None:
-            raise HTTPException(409, "Для задания уже выполняется запуск.")
+            available = db.execute("""
+                SELECT 1 FROM project_tasks WHERE project_id = %s AND id = %s AND deleted_at IS NULL
+            """, (project_id, source["task_id"])).fetchone()
+            message = "Для задания уже выполняется запуск." if available else "Исходное задание недоступно."
+            raise HTTPException(409, message)
     return RedirectResponse(f"/projects/{project_id}/tasks?operation={queued['id']}#task-result", status_code=303)
 
 
@@ -1000,8 +1097,8 @@ def settings_view(request: Request, user: User):
     return render_settings(request, user)
 
 
-def render_settings(request, user, *, mirror_error=None):
-    from . import maintenance
+def render_settings(request, user, *, mirror_error=None, tls_error=None):
+    from . import maintenance, server_certificates
     from .app import context
     from .sources import bda, bdu
 
@@ -1021,12 +1118,33 @@ def render_settings(request, user, *, mirror_error=None):
             FROM catalog_sources s JOIN catalog_records r ON r.revision_id = s.active_revision
             WHERE s.name = 'bda' GROUP BY r.kind
         """).fetchall()}
+        agent_histogram = endpoint_agents.connection_histogram(db)
+    tls = server_certificates.status()
     bda_kinds = {key: item[0] for key, item in bda.KINDS.items()} | {"vulnerabilities-software": bda.SOFTWARE_KIND}
     bda_sections = [(label, bda_counts.get(bda_kinds[key], 0)) for key, label in bda.SECTION_LABELS.items()]
     return context(request, "settings.html", user=user, catalogs=catalogs, operations=operations,
                    operation_labels=server_jobs.LABELS, state=maintenance.state(),
                    official_pages={"bdu": bdu.PAGE, "bda": bda.PAGE}, bdu_download=bdu.URL,
-                   bda_sections=bda_sections, mirror_error=mirror_error)
+                   bda_sections=bda_sections, mirror_error=mirror_error, agent_histogram=agent_histogram,
+                   managed_tls=tls, tls_error=tls_error)
+
+
+@router.post("/settings/certificates/renew")
+def renew_server_certificate(request: Request, user: User, csrf: Annotated[str, Form()]):
+    from . import server_certificates
+
+    require_server_admin(user)
+    auth.csrf_check(user, csrf)
+    path = server_certificates.directory()
+    if path is None:
+        raise HTTPException(409, "Сервер использует внешний сертификат.")
+    try:
+        server_certificates.rotate(path)
+    except (OSError, ValueError) as exc:
+        response = render_settings(request, user, tls_error=str(exc) if isinstance(exc, ValueError) else "Ошибка записи сертификата.")
+        response.status_code = 422
+        return response
+    return RedirectResponse("/settings#agent-certificates", 303)
 
 
 @router.post("/settings/mirror/prepare")

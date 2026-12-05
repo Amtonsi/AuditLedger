@@ -29,6 +29,25 @@
 <nav class="operations-tabs" aria-label="Разделы настроек">
   <a href="/settings/security">Безопасность</a><a href="/settings/users">Пользователи</a><a href="#catalogs">Базы уязвимостей</a><a href="#oval">Правила OVAL</a><a href="#software">Обновление ПО</a><a href="#mirror">Зеркало</a><a href="#update-history">История</a><a href="/settings/storage">Хранение данных</a>
 </nav>
+<section id="agent-certificates" class="panel" aria-labelledby="agent-certificates-title">
+  <h2 id="agent-certificates-title">Агенты и сертификат сервера</h2>
+  {% for row in agent_histogram %}
+  <p><label for="agent-chart-{{ loop.index }}">{{ row.label }} · {{ row.connected }} из {{ row.total }} подключены</label>
+    <meter id="agent-chart-{{ loop.index }}" min="0" max="{{ row.total or 1 }}" value="{{ row.connected }}">{{ row.connected }}</meter></p>
+  {% endfor %}
+  {% if tls_error %}<p class="alert" role="alert">{{ tls_error }}</p>{% endif %}
+  {% if managed_tls %}
+  <dl class="operations-data">
+    <div><dt>Адрес</dt><dd>{{ managed_tls.address }}</dd></div>
+    <div><dt>Действует до</dt><dd><time datetime="{{ managed_tls.expires.isoformat() }}">{{ managed_tls.expires.strftime('%d.%m.%Y') }}</time></dd></div>
+    <div><dt>Серийный номер</dt><dd><code>{{ managed_tls.serial }}</code></dd></div>
+  </dl>
+  <form method="post" action="/settings/certificates/renew">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <button type="submit">Перевыпустить на 10 лет</button>
+  </form>
+  {% else %}<p>Для внешнего TLS сертификат обновляется в системе, которая его выдаёт.</p>{% endif %}
+</section>
 {% if not state.inbox %}<p class="operations-note">Для работы с локальными пакетами задайте каталог AUDIT_UPDATE_INBOX на сервере.</p>{% endif %}
 <section class="operations-group" id="catalogs" aria-labelledby="catalog-title">
   <header class="operations-section-title"><h2 id="catalog-title">Базы уязвимостей</h2></header>

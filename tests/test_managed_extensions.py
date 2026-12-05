@@ -1,7 +1,9 @@
 import base64
+import http.client
 import json
 import socket
 import ssl
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -13,10 +15,291 @@ from uuid import uuid4
 from xml.etree.ElementTree import fromstring
 
 from auditledger import managed_audit_report, managed_collectors, managed_inventory, managed_linux_oval, managed_services
-from auditledger import oval_evaluator, topology, windows_audit
+from auditledger import endpoint_agent_linux, oval_evaluator, topology, windows_audit
+from auditledger import smb_file_search
 
 
 class ManagedExtensionsTests(unittest.TestCase):
+    def test_linux_tls_response_shares_one_deadline(self):
+        context = MagicMock()
+        secured = context.wrap_socket.return_value.__enter__.return_value
+        payload = json.dumps({"status": 200, "reply": {"request": None}}).encode()
+        secured.recv.side_effect = [len(payload).to_bytes(4, "big"), payload]
+        with (
+            patch.object(endpoint_agent_linux.socket, "create_connection"),
+            patch.object(endpoint_agent_linux.time, "monotonic", side_effect=[10, 11, 56]),
+            self.assertRaises(TimeoutError),
+        ):
+            endpoint_agent_linux.tls_request("192.0.2.10", 8443, context, {"Authorization": "Fixture"}, "poll", None)
+        self.assertEqual(secured.recv.call_count, 1)
+
+    def test_agent_uses_https_retry_after_for_an_overloaded_server(self):
+        context = MagicMock()
+        connection = MagicMock()
+        overloaded = MagicMock(status=503)
+        overloaded.getheader.return_value = " 5 "
+        success = MagicMock(status=200, length=0)
+        success.read.return_value = b'{"saved":true}'
+        connection.getresponse.side_effect = [overloaded, success]
+        with (
+            patch.object(endpoint_agent_linux.http.client, "HTTPSConnection", return_value=connection),
+            patch.object(endpoint_agent_linux.time, "sleep") as sleep,
+        ):
+            acknowledgment = endpoint_agent_linux.upload_snapshot("192.0.2.10", context, {}, str(uuid4()), b"fixture")
+        self.assertEqual(acknowledgment, {"saved": True})
+        sleep.assert_called_once_with(5)
+
+    def test_linux_legacy_socket_timeout_switches_channel(self):
+        class LegacySocketTimeout(OSError):
+            pass
+
+        with (
+            patch.object(endpoint_agent_linux.socket, "timeout", LegacySocketTimeout),
+            patch.object(endpoint_agent_linux, "https_request", side_effect=LegacySocketTimeout),
+            patch.object(endpoint_agent_linux, "tls_request", return_value={"request": None}) as fallback,
+        ):
+            self.assertEqual(endpoint_agent_linux.request("192.0.2.10", None, {}, "poll", fallback_port=8443),
+                             {"request": None})
+        fallback.assert_called_once_with("192.0.2.10", 8443, None, {}, "poll", None)
+
+    def test_linux_upload_retries_temporary_routing_error(self):
+        from errno import EHOSTUNREACH
+
+        with (
+            patch.object(endpoint_agent_linux, "request", side_effect=[OSError(EHOSTUNREACH, "temporary route"),
+                                                                       {"saved": True}]) as request,
+            patch.object(endpoint_agent_linux.time, "sleep") as sleep,
+        ):
+            self.assertEqual(endpoint_agent_linux.upload_snapshot("192.0.2.10", None, {}, str(uuid4()), b"fixture"),
+                             {"saved": True})
+        self.assertEqual(request.call_args_list[0], request.call_args_list[1])
+        sleep.assert_called_once_with(2)
+
+    def test_linux_upload_requires_explicit_saved_acknowledgment(self):
+        receipt = str(uuid4())
+        with (
+            patch.object(endpoint_agent_linux, "request", side_effect=[{"saved": False}, {"saved": True}]) as request,
+            patch.object(endpoint_agent_linux.time, "sleep") as sleep,
+        ):
+            reply = endpoint_agent_linux.upload_snapshot("192.0.2.10", None, {}, receipt, b"fixture")
+        self.assertEqual(reply, {"saved": True})
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_args_list[0], request.call_args_list[1])
+        sleep.assert_called_once_with(2)
+
+    def test_linux_upload_retries_when_fallback_tls_returns_service_unavailable(self):
+        def response(status):
+            body = json.dumps({"status": status, "reply": {"saved": True}}).encode()
+            return [len(body).to_bytes(4, "big"), body]
+
+        context = MagicMock()
+        secured = context.wrap_socket.return_value.__enter__.return_value
+        secured.recv.side_effect = [*response(503), *response(200)]
+        with (
+            patch.object(endpoint_agent_linux, "https_request", side_effect=ConnectionResetError),
+            patch.object(endpoint_agent_linux.socket, "create_connection"),
+            patch.object(endpoint_agent_linux.time, "sleep"),
+        ):
+            reply = endpoint_agent_linux.upload_snapshot("192.0.2.10", context, {"Authorization": "Fixture"},
+                                                        str(uuid4()), b"fixture", fallback_port=8443)
+        self.assertEqual(reply, {"saved": True})
+        self.assertEqual(secured.sendall.call_count, 4)
+
+    def test_linux_https_reports_an_incomplete_response_as_transport_error(self):
+        from io import BytesIO
+
+        connection = MagicMock()
+        connection.makefile.return_value = BytesIO(b'HTTP/1.1 200 OK\r\nContent-Length: 24\r\n\r\n{"saved":')
+        with (
+            http.client.HTTPResponse(connection) as response,
+            patch.object(endpoint_agent_linux.http.client, "HTTPSConnection") as client,
+        ):
+            response.begin()
+            client.return_value.getresponse.return_value = response
+            with self.assertRaises(http.client.IncompleteRead):
+                endpoint_agent_linux.https_request("192.0.2.10", None, {}, "poll", None)
+
+    def test_linux_agent_survives_invalid_request_id(self):
+        class EndPoll(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "agent.json").write_text(json.dumps({
+                "platform": "linux", "id": str(uuid4()), "credential": "fixture",
+            }), encoding="utf-8")
+            with (
+                patch("sys.argv", ["endpoint_agent_linux.py", "192.0.2.10", "--state", directory]),
+                patch.object(endpoint_agent_linux.platform, "system", return_value="Linux"),
+                patch.object(endpoint_agent_linux.ssl, "create_default_context", return_value=MagicMock()),
+                patch.object(endpoint_agent_linux, "request", return_value={"request": 123}),
+                patch.object(endpoint_agent_linux.subprocess, "check_output") as collect,
+                patch.object(endpoint_agent_linux.time, "sleep", side_effect=EndPoll),
+                self.assertRaises(EndPoll),
+            ):
+                endpoint_agent_linux.main()
+            collect.assert_not_called()
+
+    def test_linux_agent_retries_upload_without_rescanning(self):
+        class EndPoll(Exception):
+            pass
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            receipt = str(uuid4())
+            (state / "agent.json").write_text(json.dumps({
+                "platform": "linux", "id": str(uuid4()), "credential": "fixture",
+            }), encoding="utf-8")
+
+            def delay(seconds):
+                if seconds == 12:
+                    raise EndPoll
+
+            with (
+                patch("sys.argv", ["endpoint_agent_linux.py", "192.0.2.10", "--state", directory]),
+                patch.object(endpoint_agent_linux.platform, "system", return_value="Linux"),
+                patch.object(endpoint_agent_linux.ssl, "create_default_context", return_value=MagicMock()),
+                patch.object(endpoint_agent_linux.subprocess, "check_output", return_value=b"fixture") as collect,
+                patch.object(endpoint_agent_linux, "request", side_effect=[
+                    {"request": receipt}, ConnectionResetError(), {"saved": True},
+                ]) as request,
+                patch.object(endpoint_agent_linux.time, "sleep", side_effect=delay),
+                self.assertRaises(EndPoll),
+            ):
+                endpoint_agent_linux.main()
+            collect.assert_called_once()
+            self.assertEqual(request.call_count, 3)
+            self.assertEqual(request.call_args_list[1], request.call_args_list[2])
+            self.assertEqual(request.call_args_list[-1].args[3], f"result/{receipt}")
+
+    def test_smb_file_search_matches_extensions_and_skips_reparse_points(self):
+        attributes = smb_file_search.FileAttributes
+
+        def entry(name, flags=0, size=12):
+            return {"file_name": MagicMock(get_value=lambda: name.encode("utf-16-le")),
+                    "file_attributes": MagicMock(get_value=lambda: flags),
+                    "end_of_file": MagicMock(get_value=lambda: size)}
+
+        tree = {"": [entry("bin", attributes.FILE_ATTRIBUTE_DIRECTORY),
+                     entry("junction", attributes.FILE_ATTRIBUTE_DIRECTORY | attributes.FILE_ATTRIBUTE_REPARSE_POINT),
+                     entry("note.txt"), entry("..\\outside.exe")],
+                "bin": [entry("tool.EXE"), entry("store.msi"), entry("readme.txt")]}
+        folder = smb_file_search.Folder(share="audit-files", extensions=["exe"])
+        with patch.object(smb_file_search, "directory_entries", side_effect=lambda _, path: iter(tree[path])) as entries:
+            result = smb_file_search.search_folder(tree, folder, float("inf"), 10)
+        self.assertEqual(result["files"], [{"path": r"bin\tool.EXE", "size": 12}])
+        self.assertEqual((result["status"], result["reparse_skipped"], result["errors"]), ("partial", 1, 1))
+        self.assertEqual([call.args[1] for call in entries.call_args_list], ["", "bin"])
+
+    def test_smb_unreachable_does_not_read_saved_password(self):
+        profile = MagicMock(_audit_account=("approved",))
+        folders = [smb_file_search.Folder(share="audit-files")]
+        with (patch.object(managed_collectors.socket, "create_connection", side_effect=TimeoutError),
+              patch.object(managed_collectors.audit_accounts, "password") as password):
+            result = managed_collectors.read_smb_file_search(profile, "192.168.152.50", "VM", folders)
+        self.assertEqual(result, {"status": "unavailable", "folders": []})
+        password.assert_not_called()
+        for data in ({"share": "C$"}, {"share": "audit-files", "path": r"bin\..\private"}):
+            with self.assertRaises(ValueError):
+                smb_file_search.Folder(**data)
+
+    def test_smb_directory_is_opened_read_only(self):
+        with patch.object(smb_file_search, "Open") as open_file:
+            handle = open_file.return_value
+            handle.file_attributes = 0
+            handle.query_directory.return_value = []
+            self.assertEqual(list(smb_file_search.directory_entries("tree", "bin")), [])
+        access = smb_file_search.DirectoryAccessMask
+        options = smb_file_search.CreateOptions
+        arguments = handle.create.call_args.args
+        self.assertEqual(arguments[1], access.FILE_LIST_DIRECTORY | access.FILE_READ_ATTRIBUTES)
+        self.assertEqual(arguments[4], smb_file_search.CreateDisposition.FILE_OPEN)
+        self.assertEqual(arguments[5], options.FILE_DIRECTORY_FILE | options.FILE_OPEN_REPARSE_POINT)
+        handle.close.assert_called_once_with()
+
+    def test_registered_rpc_snapshot_includes_smb_search(self):
+        address, computer = "192.168.152.10", "node"
+        profile = managed_inventory.HostProfile.model_validate({"username": "Audit", "transport": "rpc",
+            "dns_suffixes": []}, context={"web_rpc": True})
+        profile._rpc_targets = {address: computer}
+        profile._audit_account = (uuid4(), uuid4(), uuid4())
+        folders = [smb_file_search.Folder(share="audit-files")]
+        profile._rpc_smb = {address: folders}
+        candidate = {"asset": address, "hostname": computer, "computer": computer, "addresses": [address]}
+        raw = json.dumps({"platform": "windows", "os": "Windows", "host": "NODE", "software": []}).encode()
+        search = {"status": "complete", "folders": []}
+        with (patch.object(managed_collectors, "read_winrm", return_value=("unavailable", None)),
+              patch.object(managed_collectors, "read_rpc", return_value=("collected", raw)),
+              patch.object(managed_collectors, "read_smb_file_search", return_value=search) as read_smb):
+            _, report, _ = managed_inventory.collect_host(candidate, {"windows": profile},
+                [ip_network("192.168.152.0/24")])
+        read_smb.assert_called_once_with(profile, address, computer, folders)
+        self.assertEqual(report["smb_file_search"], search)
+        self.assertEqual(report["collection"]["sections"]["files.smb"], "collected")
+
+    def test_workgroup_winrm_keeps_separate_smb_and_wmi_registry_evidence(self):
+        address, computer = "192.168.152.10", "NODE"
+        profile = managed_inventory.HostProfile.model_validate({"username": "Audit", "transport": "rpc",
+            "dns_suffixes": []}, context={"web_rpc": True})
+        profile._rpc_targets = {address: computer}
+        profile._audit_account = (uuid4(), uuid4(), uuid4())
+        folders = [smb_file_search.Folder(share="audit-files")]
+        profile._rpc_smb = {address: folders}
+        node = {"asset": address, "hostname": computer, "computer": computer, "addresses": [address]}
+        facts = {"platform": "windows", "os": "Microsoft Windows 10 Pro", "host": computer,
+                 "release": "10.0.19045", "build": "19045", "architecture": "64-bit", "role": "workstation",
+                 "product_type": 1}
+        primary = {**facts, "software": [], "software_coverage": {"registry": {"status": "unavailable"}}}
+        for build, expected in (("19045", "collected"), ("19044", "untrusted")):
+            with self.subTest(build=build):
+                registry = {**facts, "build": build, "release": f"10.0.{build}",
+                            "software": [{"name": "Test program", "version": "1.1", "source": "registry"}],
+                            "software_coverage": {"registry": {"status": "complete"}}}
+                with (patch.object(managed_collectors, "read_winrm", return_value=("collected", json.dumps(primary).encode())),
+                      patch.object(managed_collectors, "read_rpc",
+                                   return_value=("collected", json.dumps(registry).encode())) as read_rpc,
+                      patch.object(managed_collectors, "read_smb_file_search",
+                                   return_value={"status": "complete", "folders": []}) as read_smb,
+                      patch.object(managed_inventory.windows_audit, "collect_sections",
+                                   return_value={"sections": {}, "ports": []})):
+                    _, report, _ = managed_inventory.collect_host(node, {"windows": profile},
+                                                                  [ip_network("192.168.152.0/24")])
+                read_smb.assert_called_once_with(profile, address, computer, folders)
+                read_rpc.assert_called_once_with(profile, node, registry_only=True)
+                self.assertEqual(report["collection"]["sections"]["files.smb"], "collected")
+                self.assertEqual(report["collection"]["sections"]["registry.wmi"], expected)
+                self.assertEqual([row["name"] for row in report["software"]],
+                                 ["Test program"] if expected == "collected" else [])
+
+    def test_rpc_directory_evidence_preserves_partial_status_and_scope(self):
+        response = {"platform": "windows", "host": "NODE", "os": "Windows", "windows_directory": r"C:\WINDOWS",
+                    "software": [], "software_coverage": {}}
+        frame = {"directories": [{"path": r"C:\WINDOWS\System32\drivers", "status": "collected"},
+                                 {"path": r"C:\WINDOWS\System32", "status": "partial"}],
+                 "software": [{"source": "files", "reference": r"C:\WINDOWS\System32\drivers\sample.sys",
+                               "name": "sample.sys", "version": "1.1"}]}
+        managed_collectors.merge_rpc_directory_files(response, frame)
+        report = managed_inventory.windows_report(json.dumps(response).encode(), rpc=True)
+        files = report["software_coverage"]["files"]
+        self.assertEqual((files["scope"], files["status"]), ("wmi_directories", "partial"))
+        self.assertEqual([item["records"] for item in files["directories"]], [1, 0])
+        self.assertEqual(report["software"][0]["version"], "1.1")
+        frame["software"][0]["reference"] = r"C:\WINDOWS\System32\drivers\outside\sample.sys"
+        with self.assertRaisesRegex(managed_collectors.CatalogError, "за пределами"):
+            managed_collectors.merge_rpc_directory_files(response, frame)
+
+    def test_rpc_marks_only_known_pre_vista_sections_inapplicable(self):
+        payload = {"platform": "windows", "host": "lab", "os": "Microsoft Windows XP Professional",
+                   "release": "5.1.2600", "build": "2600", "architecture": "x86", "role": "workstation",
+                   "product_type": 1, "rpc_sections": {"services": {"status": "unavailable", "reason": "access_denied"}}}
+        for build, expected in (("2600", "not_applicable"), ("1234", "unavailable")):
+            with self.subTest(build=build):
+                report = managed_inventory.windows_report(json.dumps({**payload, "build": build}).encode(), rpc=True)
+                sections = report["audit"]["sections"]
+                self.assertEqual(sections["servicing"]["status"], expected)
+                self.assertEqual(sections["uac"]["status"], expected)
+                self.assertEqual(sections["services"], {"status": "unavailable", "reason": "access_denied"})
+                self.assertIn("windows_audit_incomplete", report["warnings"])
+
     def test_new_nodes_keep_previous_zone_positions_and_links(self):
         start = datetime(2026, 12, 1, tzinfo=timezone.utc)
         later = start + timedelta(hours=1)
@@ -232,6 +515,24 @@ class ManagedExtensionsTests(unittest.TestCase):
         self.assertEqual(report["audit"]["sections"]["tcp"], {"status": "unavailable"})
         self.assertEqual(managed_inventory.inventory_receipt(report, "rpc")["sections"]["updates"], "partial")
 
+    def test_appx_is_inapplicable_only_for_verified_older_windows(self):
+        cases = (
+            ("Windows XP Professional", "5.1.2600", "2600", "x86", "not_applicable"),
+            ("Windows 7 Professional", "6.1.7601", "7601", "x64", "not_applicable"),
+            ("Windows 10 Pro", "10.0.19045", "19045", "x64", "unavailable"),
+            ("Windows 10 Pro", "6.1.7601", "7601", "x64", "unavailable"),
+        )
+        for caption, release, build, architecture, expected in cases:
+            with self.subTest(caption=caption, release=release):
+                report = managed_inventory.windows_report(json.dumps({
+                    "platform": "windows", "host": "lab", "os": caption, "release": release,
+                    "build": build, "architecture": architecture, "role": "workstation",
+                    "software_coverage": {"appx": {"status": "not_applicable"}},
+                }).encode(), rpc=True)
+                self.assertEqual(report["software_coverage"]["appx"]["status"], expected)
+                self.assertIn("windows_software_incomplete", report["warnings"])
+                self.assertEqual(report["software_coverage"]["files"]["status"], "unavailable")
+
     def test_combined_rpc_group_preserves_host_bound_accounts_and_range(self):
         project = uuid4()
         group_ids = ["lab-xp", "lab-seven", "lab-ten"]
@@ -302,8 +603,9 @@ class ManagedExtensionsTests(unittest.TestCase):
         )
         profile._audit_account = ("test", "project", "account")
 
-        def collect(command, payload, *, timeout):
+        def collect(command, payload, *, timeout, keep_timeout_output):
             request = json.loads(payload)
+            self.assertTrue(keep_timeout_output)
             self.assertEqual(request["protocol"], managed_collectors.INVENTORY_PROTOCOL)
             self.assertEqual(request["system_file_plan"], list(managed_collectors.RPC_SYSTEM_FILES))
             return 0, json.dumps({"protocol": request["protocol"], "address": request["address"],
@@ -315,6 +617,86 @@ class ManagedExtensionsTests(unittest.TestCase):
              patch.object(managed_collectors, "bounded_command", side_effect=collect):
             with self.assertRaisesRegex(ValueError, "не соответствует текущему запросу"):
                 managed_collectors.read_rpc(profile, {"asset": "192.0.2.10"})
+
+    def test_rpc_keeps_verified_inventory_if_defender_times_out(self):
+        profile = managed_inventory.HostProfile.model_validate(
+            {"transport": "rpc", "username": "Audit", "dns_suffixes": []}, context={"web_rpc": True}
+        )
+        profile._audit_account = ("test", "project", "account")
+        asset = {"asset": "192.0.2.10"}
+
+        def collect(command, payload, *, timeout, keep_timeout_output):
+            request = json.loads(payload)
+            snapshot = json.dumps({
+                "protocol": request["protocol"], "address": request["address"],
+                "request_id": request["request_id"], "platform": "windows", "host": "Тестовый ПК", "os": "Windows 10",
+                "software": [], "software_coverage": {},
+                "rpc_sections": {
+                    "services": ({"status": "unavailable", "reason": "access_denied"} if scenario == "services" else
+                                 {"status": "collected", "value": {"entries": []}}),
+                    "defender": {"status": "unavailable", "reason": "timeout"},
+                },
+            }, ensure_ascii=False).encode()
+            output = b"AUDIT_RPC_CHECKPOINT " + snapshot + b"\r\n"
+            if scenario == "truncated":
+                raise subprocess.TimeoutExpired(command, timeout, output=output.rstrip())
+            extra = {
+                "software": [{"name": "Example MSI", "source": "msi"}],
+                "coverage": {"msi": {"status": "partial", "records": 1},
+                             "user_registry": {"status": "complete", "records": 0}},
+            }
+            output += b"AUDIT_RPC_SOFTWARE " + json.dumps(extra).encode() + b"\r\n"
+            if scenario == "timeout":
+                raise subprocess.TimeoutExpired(command, timeout, output=output + b"AUDIT_RPC_DEF")
+            output += b'AUDIT_RPC_DEFENDER {"status":"partial","value":{"realtime":true}}\r\n'
+            if scenario == "services":
+                fallback = {"status": "complete", "value": {"scope": "registry_configuration",
+                            "entries": [{"name": "CataloguedService", "startup": "Auto"}]}}
+                return 0, output + b"AUDIT_RPC_SERVICES " + json.dumps(fallback).encode() + b"\r\n", b""
+            files = {
+                "software": [{"name": "portable.exe", "version": "1.2", "source": "files",
+                              "reference": r"C:\portable.exe" if scenario == "finished" else r"C:\other\portable.exe"}],
+                "coverage": {"status": "complete", "roots": ["C:\\"], "records": 99, "errors": 0},
+            }
+            return 0, output + b"AUDIT_RPC_ROOT_FILES " + json.dumps(files).encode() + b"\r\n", b""
+
+        with patch.object(managed_collectors, "powershell", return_value="powershell.exe"), \
+             patch.object(managed_collectors.socket, "create_connection"), \
+             patch.object(managed_collectors.audit_accounts, "password", return_value="local-fixture"), \
+             patch.object(managed_collectors, "bounded_command", side_effect=collect):
+            for scenario in ("timeout", "finished", "truncated", "outside", "services"):
+                with self.subTest(scenario=scenario):
+                    if scenario == "truncated":
+                        with self.assertRaises(subprocess.TimeoutExpired):
+                            managed_collectors.read_rpc(profile, asset)
+                        continue
+                    if scenario == "outside":
+                        with self.assertRaisesRegex(ValueError, "вне проверенного корня"):
+                            managed_collectors.read_rpc(profile, asset)
+                        continue
+                    status, raw = managed_collectors.read_rpc(profile, asset)
+                    self.assertEqual(status, "collected")
+                    result = json.loads(raw)
+                    self.assertEqual(result["host"], "Тестовый ПК")
+                    if scenario == "services":
+                        section = result["rpc_sections"]["services"]
+                        self.assertEqual(section["status"], "partial")
+                        self.assertEqual(section["reason"], "access_denied")
+                        self.assertEqual(section["value"]["entries"][0]["name"], "CataloguedService")
+                        continue
+                    self.assertEqual(result["rpc_sections"]["services"]["status"], "collected")
+                    self.assertEqual(result["software"][0]["source"], "msi")
+                    self.assertEqual(result["software_coverage"]["user_registry"]["status"], "complete")
+                    defender = result["rpc_sections"]["defender"]
+                    if scenario == "timeout":
+                        self.assertEqual(defender, {"status": "unavailable", "reason": "timeout"})
+                    else:
+                        self.assertEqual(defender["value"], {"realtime": True})
+                        report = managed_inventory.windows_report(raw, rpc=True)
+                        self.assertEqual(report["software_coverage"]["files"], {
+                            "status": "partial", "roots": ["C:\\"], "records": 1, "errors": 0, "scope": "drive_roots",
+                        })
+                        self.assertEqual(report["software"][1]["evidence"][0]["reference"], r"C:\portable.exe")
 
     def test_rpc_unreachable_endpoint_does_not_decrypt_credentials(self):
         profile = managed_inventory.HostProfile.model_validate(

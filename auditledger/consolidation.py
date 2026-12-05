@@ -1,5 +1,6 @@
 """Signed, portable summaries of completed project assessments."""
 
+from itertools import chain
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -9,7 +10,7 @@ from fastapi import HTTPException
 from psycopg.types.json import Jsonb
 from pydantic import AwareDatetime, Field, StringConstraints, ValidationError, model_validator
 
-from . import export_signature, oval
+from . import export_signature, folder_snapshots, snapshot_storage
 from .model import StrictModel, canonical, sha256
 from .oval_export import INVALID_XML
 from .sources.base import CatalogError, json_document
@@ -17,6 +18,8 @@ from .sources.base import CatalogError, json_document
 
 MAX_PACKAGE = 8 * 1024**2
 MAX_FINDINGS = 24_000
+WINDOWS_FINDINGS = ("vulnerability_matches", "bdu_only", "applicability_review")
+WINDOWS_STATUS = {"confirmed": "affected", "not_applicable": "not applicable"}
 SHORT = Annotated[str, StringConstraints(max_length=160, pattern=r"^[^\x00-\x1f\x7f\uFFFE\uFFFF]*$")]
 DETAIL = Annotated[str, StringConstraints(max_length=640, pattern=r"^[^\x00-\x08\x0b\x0c\x0e-\x1f\uFFFE\uFFFF]*$")]
 Kind = Literal["inventory", "oval-results", "oval-syschar"]
@@ -98,6 +101,19 @@ def clean(text, single_line=False):
 
 
 def finding_rows(row, kind):
+    if kind == folder_snapshots.FORMAT:
+        audit = row["report"]["audit"]
+        findings = []
+        for item in chain.from_iterable(audit.get(key, ()) for key in WINDOWS_FINDINGS):
+            assessment = item.get("applicability", item)
+            identifier = item["id"]
+            primary = (item.get("primary_bdu") or {}).get("id")
+            references = list(dict.fromkeys(key for key in (primary, identifier) if key))
+            findings.append(Finding(identifier=identifier, status=WINDOWS_STATUS.get(assessment.get("status"), "unknown"),
+                                    kind="vulnerability", title=clean(item.get("title") or item.get("product")),
+                                    references=references, detail=clean(assessment.get("reason")),
+                                    version=clean(str(item.get("version") or ""), True)))
+        return findings
     if kind == "inventory":
         return [Finding(identifier=result["reference"], status=result["status"], kind="applicability",
                         references=[result["reference"]], detail=clean(result["reason"]))
@@ -109,6 +125,25 @@ def finding_rows(row, kind):
             for entry in (*report["results"], *report.get("policy_results", ()))]
 
 
+def report_reference(project_id, entry):
+    kind = entry["origin"]
+    if kind == folder_snapshots.FORMAT:
+        route, key, group = "managed-inventory", "report", "windows"
+    elif kind == "inventory":
+        route, key, group = "applicability", "report_id", "inventory"
+    else:
+        route, key, group = "node-reports", "report_id", "oval"
+    if not entry["link"]:
+        return group, None
+    prefix = f"/projects/{project_id}/network/{route}?{key}="
+    try:
+        if not entry["link"].startswith(prefix):
+            raise ValueError("Unexpected report link")
+        return group, UUID(entry["link"].removeprefix(prefix))
+    except ValueError as exc:
+        raise CatalogError("Ссылка на сохранённую оценку узла недействительна.") from exc
+
+
 def local_report(db, project_id, run_id):
     saved = db.execute("""
         SELECT id, payload, result, started_at, finished_at FROM server_operations
@@ -117,11 +152,11 @@ def local_report(db, project_id, run_id):
     if saved is None:
         raise HTTPException(404, "Сводный отчёт запуска не найден.")
     outcomes = saved["result"]["outcomes"]
-    ids = {"inventory": [], "oval": []}
-    for entry in outcomes:
-        if entry["link"]:
-            ids["inventory" if entry["origin"] == "inventory" else "oval"].append(
-                UUID(entry["link"].rsplit("report_id=", 1)[1]))
+    references = [report_reference(project_id, entry) for entry in outcomes]
+    ids = {"inventory": [], "oval": [], "windows": []}
+    for group, identifier in references:
+        if identifier is not None:
+            ids[group].append(identifier)
     inventories = db.execute("""
         SELECT id, asset, input_sha256, results, inventory #>> '{import_source,platform}' AS platform
         FROM applicability_reports
@@ -131,29 +166,40 @@ def local_report(db, project_id, run_id):
         SELECT id, asset, input_sha256, report, platform FROM oval_reports
         WHERE project_id = %s AND id = ANY(%s)
     """, (project_id, ids["oval"])).fetchall()
-    reports = {row["id"]: row for row in (*inventories, *ovals)}
+    snapshots = db.execute("""
+        SELECT id, project_id, operation_id, host(asset) AS asset, report, sha256, sha256 AS input_sha256, platform
+        FROM managed_inventory_snapshots WHERE project_id = %s AND operation_id = %s AND id = ANY(%s)
+    """, (project_id, run_id, ids["windows"])).fetchall() if ids["windows"] else []
+    reports = {row["id"]: row for row in (*inventories, *ovals, *snapshots)}
     nodes = []
     count = 0
-    for entry in outcomes:
-        report_id = UUID(entry["link"].rsplit("report_id=", 1)[1]) if entry["link"] else None
+    for entry, (_, report_id) in zip(outcomes, references, strict=True):
         row = reports.get(report_id)
         if report_id and (row is None or row["asset"] != entry["asset"]):
             raise CatalogError("Сохранённая оценка узла недоступна для экспорта.")
         if row:
-            if entry["origin"] == "inventory":
+            if entry["origin"] == folder_snapshots.FORMAT:
+                row = snapshot_storage.open_snapshot(row)
+                count += sum(len(row["report"]["audit"].get(key, ())) for key in WINDOWS_FINDINGS)
+            elif entry["origin"] == "inventory":
                 count += len(row["results"])
             else:
                 count += len(row["report"]["results"]) + len(row["report"].get("policy_results", ()))
         if count > MAX_FINDINGS:
             raise CatalogError("Отчёт превышает лимит результатов. Сузьте область задания.")
+        # A Windows snapshot is exported as assessed inventory in the v1 exchange schema.
+        kind = "inventory" if entry["origin"] == folder_snapshots.FORMAT else entry["origin"]
         nodes.append(Node(asset=clean(entry["asset"], True), source=clean(entry["source"], True),
                           source_key=clean(entry["source_key"], True), platform=row["platform"] if row else None,
-                          kind=entry["origin"], status=entry["status"], imported=entry["imported"],
+                          kind=kind, status=entry["status"], imported=entry["imported"],
                           evaluated=entry["evaluated"], report_id=report_id,
                           input_sha256=row["input_sha256"] if row else None, message=clean(entry["message"]),
                           findings=finding_rows(row, entry["origin"]) if row else []))
-    return Report(origin_project=project_id, run=run_id, title=clean(saved["payload"]["name"], True),
-                  scope=clean(saved["payload"].get("scope", ""), True), started=saved["started_at"],
+    payload = saved["payload"]
+    folder = payload.get("folder")
+    scope = payload.get("scope") or (f"Папка «{folder}»" if folder else "")
+    return Report(origin_project=project_id, run=run_id, title=clean(payload.get("name") or "Снимки из папки", True),
+                  scope=clean(scope, True), started=saved["started_at"],
                   finished=saved["finished_at"], catalogs=saved["result"].get("catalogs", {}), nodes=nodes)
 
 

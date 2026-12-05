@@ -18,7 +18,7 @@ from reportlab.graphics.shapes import Drawing, Line, Rect, String
 from reportlab.platypus import CondPageBreak, LongTable, PageBreak, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 from reportlab.platypus.tableofcontents import TableOfContents
 
-from . import managed_inventory, oval_export, report_theme, windows_audit
+from . import managed_inventory, oval_export, report_theme, snapshot_supplement, windows_audit
 from .model import canonical
 from .oval_export import pdf_font
 from .sources.base import json_document
@@ -334,12 +334,15 @@ def render_html(snapshot):
     groups = product_risks(matches)
     assessment_for = inventory_assessment(audit)
     tables = audit_tables(report, order, assessment_for)
+    coverage = (snapshot_supplement.coverage_rows(report, snapshot.get("transport", "offline"))
+                if audit.get("sections") else [])
     return env.get_template("managed_audit_export.html").render(
         snapshot=snapshot, report=report, audit=audit, groups=groups, chart=chart,
         chart_max=max(chart.values(), default=1), matches=matches, severity=windows_audit.SEVERITY,
         application_state=APPLICATION_STATE, process_state=PROCESS_STATE,
         **tables, port_state=PORT_STATE, assessment_for=assessment_for, windows_items=filter(windows_finding, matches),
         coverage_labels=managed_inventory.SOFTWARE_COVERAGE_LABELS,
+        audit_coverage_rows=coverage,
         anchor=order.anchor, source_codes=source_codes, source_url=source_url,
         assignment_label=assignment_label, process_labels=process_labels, card_heading=card_heading,
         report_remediation=report_remediation,
@@ -478,6 +481,9 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
     if signature := report.get("input_signature"):
         provenance.extend([("Издатель снимка", signature["name"]), ("Время подписи", signature["signed_at"]),
                            ("SHA-256 входного файла", signature["sha256"])])
+        if signature.get("encoding") == "gzip":
+            provenance.append(("Сжатый снимок gzip", f"{num(signature['file_bytes'])} байт при передаче / "
+                                                      f"{num(signature['payload_bytes'])} байт после распаковки"))
     identity = report.get("node_identity", {})
     provenance.extend((label, identity[key]) for key, label in (("dns_name", "Имя DNS"), ("netbios_name", "NetBIOS"))
                       if identity.get(key))
@@ -541,23 +547,28 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
          item["evidence"] + (" Устранение · " + item["remediation"] if item.get("remediation") else ""))
         for item in findings
     ], (100, 179, 226))
-    table(["Источник", "Результат"], [
-        (windows_audit.SECTIONS[name], " · ".join(filter(None, (
-            windows_audit.SECTION_STATUS.get(data["status"], "Недоступно"),
-            windows_audit.SECTION_REASON.get(data.get("reason")),
-        ))))
-        for name, data in sections.items()
-    ], (235, 274), compact=True)
+    supplement = report.get("collection", {}).get("supplement", {})
+    if supplement.get("adopted"):
+        brief("Недостающие разделы дополнены подписанным снимком от " + supplement["captured_at"] + ".")
+    if sections:
+        sub("Покрытие аудита по источникам")
+        table(["Раздел", "Источники и статусы", "Результат"], [
+            (row["label"], " / ".join(row["observations"]),
+             " · ".join(filter(None, (row["status"], "из снимка" if row["adopted"] else "", row["note"]))))
+            for row in snapshot_supplement.coverage_rows(report, snapshot.get("transport", "offline"))
+        ], (147, 212, 150), compact=True)
     policy = value("password_policy")
     sub("Результирующая политика безопасности")
     if policy:
-        brief(f"Источник · {policy['source']}. Член домена · " + ("да." if policy["domain_joined"] else "нет."))
+        brief(f"Источник · {policy.get('source', '—')}. Член домена · " +
+              {True: "да.", False: "нет."}.get(policy.get("domain_joined"), "нет сведений."))
+        policy_values = policy.get("values", {})
         if policy.get("missing"):
             brief("Параметры без доступных данных · " + ", ".join(policy["missing"]) + ".")
         table(["Параметр", "Фактическое значение"], [
-            (label, policy["values"].get(name)) for name, label in windows_audit.PASSWORD_FIELDS.items()
+            (label, policy_values.get(name)) for name, label in windows_audit.PASSWORD_FIELDS.items()
         ], (352, 157))
-        if policy["values"].get("LockoutBadCount") == 0:
+        if policy_values.get("LockoutBadCount") == 0:
             brief("Блокировка отключена. Длительность блокировки и окно сброса не действуют при нулевом пороге.")
     servicing = value("servicing")
     sub("Обновления и защита")
@@ -573,7 +584,7 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
         ("RDP, включён / NLA", f"{value('remote_desktop').get('enabled')} / {value('remote_desktop').get('nla')}"),
         ("Secure Boot", value("secure_boot").get("enabled")),
     ]
-    configuration.extend((f"Брандмауэр {p['name']}", f"{p['enabled']} / {p['inbound']}")
+    configuration.extend((f"Брандмауэр {p['name']}", f"{p.get('enabled')} / {p.get('inbound', '—')}")
                          for p in value("firewall").get("profiles", []))
     configuration.extend((f"BitLocker {v['volume']}", f"{v['protection']} / {v['state']}")
                          for v in value("disk_protection").get("volumes", []))
@@ -586,8 +597,9 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
         sub("Оборудование и адреса")
         table(["Объект", "Наблюдение"], [
             ("Модель", f"{hardware.get('manufacturer')} / {hardware.get('model')}"),
-            ("BIOS", hardware.get("bios")), ("Оперативная память", f"{hardware['memory']/1024**3:.1f} ГиБ"),
-            *[("Процессор", f"{item['name']} / ядер {item['cores']} / потоков {item['threads']}")
+            ("BIOS", hardware.get("bios")), ("Оперативная память",
+                f"{memory/1024**3:.1f} ГиБ" if isinstance(memory := hardware.get("memory"), (int, float)) else "—"),
+            *[("Процессор", f"{item['name']} / ядер {item.get('cores', '—')} / потоков {item.get('threads', '—')}")
               for item in hardware.get("processors", [])],
             *[("Диск", f"{item['model']} / {item['size']/1024**3:.1f} ГиБ") for item in hardware.get("disks", [])],
             *[("Адаптер", f"{item['description']} / {', '.join(item['addresses'])}")
@@ -656,15 +668,32 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
         brief(f"Обход фиксированных дисков · {', '.join(file_scope.get('roots', [])) or '—'} · {status}. "
               f"Файлов {num(file_scope.get('files_seen', 0))}, каталогов {num(file_scope.get('directories_seen', 0))}, "
               f"ошибок чтения {num(file_scope.get('errors', 0))}.")
+        if file_scope.get("access_denied"):
+            brief(f"Windows отказала в доступе при {num(file_scope['access_denied'])} операциях чтения.")
         if file_scope.get("passes"):
             brief(f"Проходов {num(file_scope['passes'])} · факты собраны с {file_scope['started_at']} "
                   f"по {file_scope['observed_at']}.")
         if file_scope.get("continuation_pending"):
-            brief(f"Следующий запуск продолжит обход с {file_scope['continuation_directory']}.")
+            brief(f"Последняя точка обхода {file_scope['continuation_directory']}.")
+    elif file_scope.get("scope") == "wmi_directories":
+        brief("Метаданные отдельных системных каталогов WMI.")
+        for directory in file_scope.get("directories", []):
+            status = windows_audit.SECTION_STATUS.get(directory["status"], "Пропущен")
+            brief(f"{directory['path']} · {status} · записей {num(directory['records'])}.")
+    elif file_scope.get("roots") and file_scope.get("scope") == "drive_roots":
+        brief("Проверены только корни дисков · " + ", ".join(file_scope["roots"]) + ".")
     elif file_scope.get("roots"):
         brief("Область файлового сбора · " + ", ".join(file_scope["roots"]) + ".")
     else:
         brief("В снимке отсутствует подтверждение обхода фиксированных дисков.")
+    if smb := report.get("smb_file_search"):
+        sub("Поиск файлов через SMB")
+        brief(managed_inventory.LABELS.get(smb["status"], "Недоступно"))
+        table(["Общий ресурс", "Каталог", "Получено путей", "Статус"], [
+            (folder["share"], folder["path"] or "Корень", num(len(folder["files"])),
+             managed_inventory.LABELS.get(folder["status"], "Пропущено"))
+            for folder in smb["folders"]
+        ], (125, 185, 92, 106), compact=True)
     sub("Уязвимости по найденным файлам")
     table(["Продукт", "Версия", "Путь обнаружения", "БДУ / CVE"], [
         (row["name"], row["version"], evidence["reference"], codes)

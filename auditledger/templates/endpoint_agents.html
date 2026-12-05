@@ -1,0 +1,40 @@
+{% extends "workspace.html" %}
+{% block title %}Агенты сбора · {{ project.name }} · AuditLedger{% endblock %}
+{% block workspace %}
+{% set path = "/projects/" ~ project.id ~ "/network/endpoint-agents" %}
+<header class="workspace-heading"><h1>Агенты сбора</h1></header>
+<section class="panel">
+  <h2>Подготовить установку</h2>
+  <p>Сохраните архив и запустите установщик на указанном узле. Если выпустить новый архив для того же адреса, прежний доступ агента отключится.</p>
+  <p>Windows принимает IP сервера через <code>-ServerAddress</code>, Linux — аргументом команды запуска из README. Агент сам определяет версию ОС и подключается по HTTPS на порту 443.</p>
+  {% if error %}<p class="alert" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="{{ path }}" class="stack">
+    <input type="hidden" name="csrf" value="{{ user.csrf }}">
+    <label>Тип пакета<select name="platform"><option value="windows">Windows</option><option value="linux">Linux</option></select></label>
+    <label>IPv4 узла<input name="asset" maxlength="16" required></label>
+    <label>Имя узла<input name="hostname" maxlength="253" required></label>
+    <button>Скачать установочный комплект</button>
+  </form>
+</section>
+<section class="panel">
+  <h2>Зарегистрированные агенты</h2>
+  {% if agents %}
+  <div class="scroll"><table>
+    <thead><tr><th scope="col">Узел</th><th scope="col">Платформа</th><th scope="col">Последний запрос</th><th scope="col">Доступ</th></tr></thead>
+    <tbody>{% for agent in agents %}
+    <tr>
+      <td>{{ agent.hostname }} <code>{{ agent.asset }}</code></td>
+      <td>{{ agent.detected_os or ('Linux' if agent.platform == 'linux' else ('Windows ' ~ agent.windows_version if agent.windows_version else 'Windows')) }}</td>
+      <td>{{ agent.last_seen.strftime('%d.%m.%Y %H:%M %Z') if agent.last_seen else 'Ещё не подключался' }}</td>
+      <td>{% if agent.enabled %}
+        <form method="post" action="{{ path }}/{{ agent.id }}/disable">
+          <input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary">Отключить</button>
+        </form>
+        {% else %}Отключён{% endif %}
+      </td>
+    </tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% else %}<p>Агентов пока нет.</p>{% endif %}
+</section>
+{% endblock %}

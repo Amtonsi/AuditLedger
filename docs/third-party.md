@@ -8,6 +8,7 @@
 |---|---|
 | FastAPI, jsonschema, truststore, serde и serde_json | MIT для первых трёх, MIT OR Apache-2.0 для serde и serde_json |
 | Uvicorn, Jinja2 и httpx | BSD-3-Clause |
+| PySNMP | BSD-2-Clause |
 | psycopg и psycopg-binary | LGPL-3.0-only |
 | cryptography | Apache-2.0 OR BSD-3-Clause |
 | python-multipart | Apache-2.0 |

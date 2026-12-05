@@ -43,6 +43,16 @@ OVAL_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 
 
 class OvalTests(unittest.TestCase):
+    def test_comparison_does_not_mark_a_fix_when_definitions_changed(self):
+        before = oval.parse(OVAL_XML)
+        after = oval.parse(OVAL_XML.replace(b'version="3" result="true"', b'version="3" result="false"'))
+        before["evaluation"] = {"definitions_sha256": "a" * 64}
+        after["evaluation"] = {"definitions_sha256": "b" * 64}
+        rows, counts = oval_compare.compare(before, after)
+        finding = next(row for row in rows if row["id"] == "oval:example:def:1")
+        self.assertEqual((finding["status"], finding["reason"]), ("inconclusive", "catalogs"))
+        self.assertEqual(counts["resolved"], 0)
+
     def test_comparison_preserves_rule_versions_instances_and_unknowns(self):
         before = oval.parse(OVAL_XML)
         rows = before["results"]
@@ -75,6 +85,21 @@ class OvalTests(unittest.TestCase):
         self.assertEqual(first["version"], "3")
         self.assertEqual(first["references"], ["CVE-2099-0001"])
         self.assertEqual(first["tests"], [{"id": "oval:example:tst:1", "result": "true"}])
+
+    def test_comparison_uses_fact_times_for_reassessed_snapshots(self):
+        baseline = oval.parse(OVAL_XML)
+        current = oval.parse(OVAL_XML.replace(b'version="3" result="true"', b'version="3" result="false"'))
+        baseline.update(completed_at="2025-01-02T00:00:00Z",
+                        evaluation={"facts_at": "2025-01-01T10:00:00+08:00", "facts_sha256": "a" * 64})
+        current.update(completed_at="2025-01-03T00:00:00Z",
+                       evaluation={"facts_at": "2025-01-01T01:00:00Z", "facts_sha256": "b" * 64})
+        rows, counts = oval_compare.compare(baseline, current)
+        self.assertEqual(counts["resolved"], 0)
+        first = next(item for item in rows if item["id"] == "oval:example:def:1")
+        self.assertEqual((first["status"], first["reason"]), ("inconclusive", "chronology"))
+        current["evaluation"]["facts_at"] = "2025-01-01T03:00:00Z"
+        _, counts = oval_compare.compare(baseline, current)
+        self.assertEqual(counts["resolved"], 1)
 
     def test_rejects_invalid_or_ambiguous_xml(self):
         for data in (
@@ -203,6 +228,19 @@ class FleetOvalTests(unittest.TestCase):
             with self.assertRaises(node_sources.SourceError) as missing:
                 oval_evaluator.evaluate(SYSCHAR, RULES)
             self.assertEqual(missing.exception.status, 503)
+
+
+    def test_offline_evaluator_reports_unavailable_workspace(self):
+        from errno import ENOSPC
+        from auditledger import oval_evaluator
+
+        with (
+            patch.object(oval_evaluator.shutil, "which", return_value="/usr/bin/oscap"),
+            patch.object(oval_evaluator.tempfile, "TemporaryDirectory", side_effect=OSError(ENOSPC, "disk full")),
+            self.assertRaises(node_sources.SourceError) as unavailable,
+        ):
+            oval_evaluator.evaluate(SYSCHAR, RULES)
+        self.assertEqual(unavailable.exception.status, 503)
 
 
 class SignedOvalTests(unittest.TestCase):

@@ -1,5 +1,8 @@
 {% extends "base.html" %}
-{% block styles %}<link rel="stylesheet" href="{{ url_for('static', path='/workspace.css') }}">{% endblock %}
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', path='/workspace.css') }}">
+{% if project %}<script type="module" src="{{ url_for('static', path='/supernova.js') }}"></script>{% endif %}
+{% endblock %}
 {% block body_attributes %} class="workspace"{% endblock %}
 {% set role_names = {"administrator": "Администратор", "operator": "Оператор", "analyst": "Аналитик", "observer": "Наблюдатель"} %}
 {% macro project_navigation(groups, active) %}
@@ -17,6 +20,7 @@
 {% block workspace_intro %}{% endblock %}
 <div class="workspace-layout{% if not project %} workspace-layout-home{% endif %}">
   {% if project %}
+  <div class="workspace-sky" aria-hidden="true">{% include "_supernova.html" %}</div>
   {% set project_root = "/projects/" ~ project.id %}
   {% set net = project_root ~ "/network" %}
   {% set current = request.url.path %}
@@ -28,7 +32,6 @@
       ("Узлы", [(net ~ "/managed-inventory", "Инвентаризация", "boxes"), (net ~ "/monitor", "Контроль узлов", "monitor"),
                 (net ~ "/coverage", "Покрытие", "scan-line")]),
       ("Результаты", [(net ~ "/node-reports", "Отчёты узлов", "file-text"),
-                      (net ~ "/snapshot-folder", "Снимки из папки", "database"),
                       (net ~ "/applicability", "Применимость", "shield-check"),
                       (net ~ "/remediation", "Контроль устранения", "list-checks")])
     ] %}
@@ -50,8 +53,12 @@
     {% endfor %}
   {% endfor %}
   {% if current.startswith(project_root ~ "/runs/") %}{% set section.path = project_root ~ "#project-runs" %}{% endif %}
+  {% if current == net ~ "/endpoint-agents" %}{% set section.path = net ~ "/managed-inventory" %}{% set section.label = "Агенты сбора" %}{% endif %}
   <aside class="workspace-rail workspace-rail-desktop">
-    <p class="workspace-rail-label">{{ project.name }}</p>
+    <p class="workspace-rail-label">
+      <span class="workspace-rail-mark nav-glyph icon-boxes" aria-hidden="true"></span>
+      <span>{{ project.name }}</span>
+    </p>
     {{ project_navigation(groups, section.path) }}
   </aside>
   <details class="workspace-rail workspace-rail-mobile">

@@ -144,9 +144,10 @@ def publish(directory, kind, source, extra=None):
         if signature is None:
             raise CatalogError("Для публикации требуется AUDIT_MIRROR_SIGNING_KEY.")
         content = destination.with_name(manifest["sha256"] + ".bin")
-        if content.is_file():
+        try:
             check_file(content, manifest)
-        else:
+        except (FileNotFoundError, CatalogError):
+            # A verified copy can restore a missing or damaged content-addressed file.
             stage.replace(content)
         manifest_file = Path(temp) / "latest.json"
         manifest_file.write_bytes(canonical({"manifest": manifest, "signature": json_document(signature)}))

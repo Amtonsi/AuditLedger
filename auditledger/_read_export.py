@@ -41,7 +41,7 @@ def list_exports(path, limit):
                 if index >= limit:
                     return 4
                 if entry.name.endswith((".oval-results.xml", ".oval-syschar.xml", ".inventory.json",
-                                        ".windows-snapshot.json")):
+                                        ".windows-snapshot.json", ".windows-snapshot.json.gz")):
                     names.append(entry.name)
         sys.stdout.buffer.write(json.dumps(sorted(names), ensure_ascii=True).encode("ascii"))
         return 0
@@ -51,6 +51,25 @@ def list_exports(path, limit):
         return 3
 
 
+def check_folder(path, _limit):
+    # Reject links or Windows junctions anywhere in a UI-configured path.
+    try:
+        original = path
+        while True:
+            if not regular(os.lstat(path), stat.S_ISDIR):
+                return 3
+            parent = os.path.dirname(path)
+            if path == parent:
+                break
+            path = parent
+        with os.scandir(original):
+            return 0
+    except PermissionError:
+        return 2
+    except OSError:
+        return 3
+
+
 if __name__ == "__main__":
-    procedure = {"read": read_export, "list": list_exports}[sys.argv[1]]
+    procedure = {"read": read_export, "list": list_exports, "check-folder": check_folder}[sys.argv[1]]
     raise SystemExit(procedure(sys.argv[3], int(sys.argv[2])))

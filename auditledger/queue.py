@@ -169,6 +169,24 @@ def finish(db, run_id, token, status, state, result_hash=None):
         """, (state, result_hash, run_id, token))
 
 
+def expected_result_reason(rule, platform, fact, disabled):
+    if rule["id"] in disabled:
+        return "rule_disabled"
+    if platform not in rule["platforms"]:
+        return "platform_mismatch"
+    if fact is None:
+        return "missing_fact"
+    if fact["state"] == "denied":
+        return "fact_denied"
+    if fact["state"] == "unavailable":
+        return "fact_unavailable"
+    if fact["state"] != "observed" or type(fact["value"]) is not type(rule["expected"]):
+        return "collection_error"
+    equal = fact["value"] == rule["expected"]
+    matched = equal if rule["operator"] == "equal" else not equal
+    return "condition_met" if matched else "condition_not_met"
+
+
 def complete(db, run_id, call):
     row = locked_run(db, run_id)
     check_owner(row, call)
@@ -179,6 +197,7 @@ def complete(db, run_id, call):
     active_lease(row)
     snapshot, pack = row["snapshot"], row["rule_pack"]
     rules = {rule["id"]: rule for rule in pack["rules"]}
+    disabled = set(pack["disabled"])
     ids = {result["rule_id"] for result in evaluations}
     cancelling = row["status"] == "cancel_requested"
     if len(ids) != len(evaluations) or not ids <= rules.keys() or (not cancelling and ids != rules.keys()):
@@ -190,9 +209,9 @@ def complete(db, run_id, call):
         rule_id = result["rule_id"]
         rule = rules[rule_id]
         fact = snapshot["facts"].get(rule["fact"])
+        if reason != expected_result_reason(rule, snapshot["platform"], fact, disabled):
+            raise HTTPException(422, "Результат исполнителя расходится с сохранёнными фактами или правилом.")
         evidenced = status in ("detected", "not_detected")
-        if evidenced and (not fact or fact["state"] != "observed" or rule_id in pack["disabled"]):
-            raise HTTPException(422, "Доказательство для результата отсутствует")
         actual = fact["value"] if evidenced else None
         confidence = None
         if evidenced:

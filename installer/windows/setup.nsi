@@ -8,6 +8,16 @@ SetCompress off
 !include "x64.nsh"
 !include "WinVer.nsh"
 
+; Use native PowerShell so task registration and registry access use the x64 view.
+!define AUDIT_NATIVE_SYSTEM_DIR "$WINDIR\Sysnative"
+!ifdef NSIS_PTR_SIZE
+  !if ${NSIS_PTR_SIZE} == 8
+    !undef AUDIT_NATIVE_SYSTEM_DIR
+    !define AUDIT_NATIVE_SYSTEM_DIR "$WINDIR\System32"
+  !endif
+!endif
+!define AUDIT_POWERSHELL "${AUDIT_NATIVE_SYSTEM_DIR}\WindowsPowerShell\v1.0\powershell.exe"
+
 Name "AuditLedger ${VERSION}"
 OutFile "${OUTPUT}"
 InstallDir "$PROGRAMFILES64\AuditLedger"
@@ -16,7 +26,7 @@ ShowInstDetails show
 ShowUninstDetails show
 
 !define MUI_ABORTWARNING
-!define MUI_CUSTOMFUNCTION_ABORT RollbackSetup
+!define MUI_CUSTOMFUNCTION_ABORT RequestSetupCancellation
 !define MUI_ICON "${PAYLOAD}\AuditLedger.ico"
 !define MUI_UNICON "${PAYLOAD}\AuditLedger.ico"
 !define MUI_WELCOMEPAGE_TITLE "Установка сервера AuditLedger"
@@ -47,12 +57,31 @@ ShowUninstDetails show
 Var RefreshOption
 Var AttemptReserved
 Var DesktopShortcut
+Var Configuring
+
+Function RequestSetupCancellation
+  ${If} $Configuring == 1
+    ; Let bootstrap stop its own process before removing the attempt.
+    ClearErrors
+    FileOpen $9 "$PLUGINSDIR\cancel-requested" w
+    ${If} ${Errors}
+      MessageBox MB_ICONEXCLAMATION "Не удалось передать запрос на отмену. Повторите попытку."
+      Abort
+    ${EndIf}
+    FileClose $9
+    GetDlgItem $9 $HWNDPARENT 2
+    EnableWindow $9 0
+    DetailPrint "Запрошена отмена установки. Останавливается настройка."
+    Abort
+  ${EndIf}
+  Call RollbackSetup
+FunctionEnd
 
 Function RollbackSetup
   ${If} $AttemptReserved == 1
     SetOutPath "$PLUGINSDIR"
     DetailPrint "Удаляются файлы и компоненты текущей попытки."
-    nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\rollback.ps1" -Mode Rollback -Attempt "$PLUGINSDIR"'
+    nsExec::ExecToLog '"${AUDIT_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\rollback.ps1" -Mode Rollback -Attempt "$PLUGINSDIR"'
     Pop $1
     ${If} $1 == 0
       StrCpy $AttemptReserved 0
@@ -86,7 +115,7 @@ Function .onInit
     Abort
 FunctionEnd
 
-Section "Обновить базы во время установки" Online
+Section "Обновить базы после первого входа" Online
   StrCpy $RefreshOption "-Online"
 SectionEnd
 
@@ -100,14 +129,20 @@ Section "Сервер, PostgreSQL и стартовые базы" Core
   SetOutPath "$PLUGINSDIR"
   File "${PAYLOAD}\bootstrap.ps1"
   File "${PAYLOAD}\rollback.ps1"
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\bootstrap.ps1" -CheckOnly'
+  nsExec::ExecToLog '"${AUDIT_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\bootstrap.ps1" -CheckOnly'
   Pop $0
+  ${If} $0 == "error"
+    DetailPrint "Не удалось запустить PowerShell: ${AUDIT_POWERSHELL}"
+    SetErrorLevel 1
+    MessageBox MB_ICONSTOP "Не удалось запустить PowerShell для предварительной проверки. Путь к нему указан в окне мастера."
+    Abort
+  ${EndIf}
   ${If} $0 != 0
     SetErrorLevel 1
     MessageBox MB_ICONSTOP "Прежде чем продолжить, проверьте наличие существующей установки и доступность портов 8080 и 55436. Подробности указаны в окне мастера."
     Abort
   ${EndIf}
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\rollback.ps1" -Mode Reserve -Attempt "$PLUGINSDIR"'
+  nsExec::ExecToLog '"${AUDIT_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\rollback.ps1" -Mode Reserve -Attempt "$PLUGINSDIR"'
   Pop $0
   ${If} $0 != 0
     SetErrorLevel 1
@@ -119,8 +154,25 @@ Section "Сервер, PostgreSQL и стартовые базы" Core
   File /r "${PAYLOAD}\*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   DetailPrint "Настраивается PostgreSQL, загружаются каталоги и запускаются компоненты. Импорт полной базы CVE занимает несколько минут."
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\bootstrap.ps1" -Wizard -Attempt "$PLUGINSDIR" $RefreshOption'
+  StrCpy $Configuring 1
+  GetDlgItem $9 $HWNDPARENT 2
+  EnableWindow $9 1
+  nsExec::ExecToLog '"${AUDIT_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\bootstrap.ps1" -Wizard -Attempt "$PLUGINSDIR" $RefreshOption'
   Pop $0
+  GetDlgItem $9 $HWNDPARENT 2
+  EnableWindow $9 0
+  StrCpy $Configuring 0
+  ${If} ${FileExists} "$PLUGINSDIR\cancel-requested"
+    Call RollbackSetup
+    ${If} $AttemptReserved == 0
+      SetErrorLevel 2
+      MessageBox MB_ICONINFORMATION "Установка отменена. Файлы текущей попытки удалены, журналы сохранены."
+    ${Else}
+      SetErrorLevel 1
+      MessageBox MB_ICONSTOP "Установка отменена, автоматическая очистка не завершилась. Проверьте журнал мастера."
+    ${EndIf}
+    Abort
+  ${EndIf}
   ${If} $0 != 0
     SetErrorLevel 1
     Call RollbackSetup
@@ -168,7 +220,7 @@ SectionEnd
 !ifdef NPCAP_OEM
 Section "Npcap OEM для захвата пакетов" NpcapOem
   DetailPrint "Проверяется и устанавливается драйвер Npcap OEM."
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\npcap\install.ps1"'
+  nsExec::ExecToLog '"${AUDIT_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\npcap\install.ps1"'
   Pop $0
   ${If} $0 == 10
     SetRebootFlag true
@@ -179,7 +231,7 @@ SectionEnd
 !endif
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${Online} "Получить текущие БДУ, БДА, CVE и поддерживаемые профили OVAL. Если источник недоступен, мастер использует стартовый пакет."
+  !insertmacro MUI_DESCRIPTION_TEXT ${Online} "После смены начального пароля поставить БДУ, БДА, CVE и Windows OVAL в очередь обновлений. Мастер импортирует стартовые базы."
   !insertmacro MUI_DESCRIPTION_TEXT ${Desktop} "Добавить на рабочий стол ярлык со сверхновой для открытия AuditLedger."
   !insertmacro MUI_DESCRIPTION_TEXT ${Core} "Установить приложение, выделенный PostgreSQL, исполнитель, планировщик, зависимости, стартовые данные и руководство."
   !ifdef NPCAP_OEM
@@ -198,7 +250,7 @@ Function un.onInit
 FunctionEnd
 
 Section "Uninstall"
-  nsExec::ExecToLog '"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\bootstrap.ps1" -RemoveServices'
+  nsExec::ExecToLog '"${AUDIT_POWERSHELL}" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\bootstrap.ps1" -RemoveServices'
   Pop $0
   ${If} $0 != 0
     SetErrorLevel 1

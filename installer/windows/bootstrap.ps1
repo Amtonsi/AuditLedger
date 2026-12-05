@@ -5,6 +5,7 @@ $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $wizardOutput = if ($Wizard) { [Console]::OpenStandardOutput() }
+$cancelSignal = if ($Wizard -and $Attempt) { Join-Path $Attempt 'cancel-requested' }
 $Data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'AuditLedger'
 $Python = Join-Path $PSScriptRoot 'python\python.exe'
 $Runtime = Join-Path $PSScriptRoot 'runtime.py'
@@ -78,6 +79,23 @@ function Protect-AuditDirectory([string]$Path, [string[]]$ServicePermissions = @
     if ($LASTEXITCODE -ne 0) { throw "Could not protect $Path" }
 }
 
+function Set-AuditAgentCertificatePermissions {
+    $tls = Join-Path $Data 'app\agent-tls'
+    $root = Get-Item -LiteralPath $tls -Force
+    if (!$root.PSIsContainer -or ($root.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Unexpected agent certificate directory.'
+    }
+    if (Get-ChildItem -LiteralPath $tls -Force -Recurse | Where-Object {
+        $_.Attributes -band [IO.FileAttributes]::ReparsePoint
+    }) {
+        throw 'Unexpected link in the agent certificate directory.'
+    }
+    # Python creates mode 0700 directories with explicit Windows ACLs.
+    # Inherit the protected app ACL so Local Service can read and renew the certificates.
+    & "$env:SystemRoot\System32\icacls.exe" $tls /reset /T /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw 'Could not set agent certificate permissions.' }
+}
+
 function Register-AuditTask([string]$Component, [string]$Sid) {
     $script = Join-Path $PSScriptRoot 'service.ps1'
     $arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -Component {1} -Data "{2}"' -f $script,$Component,$Data
@@ -106,7 +124,62 @@ function Write-AuditProgress([string]$Message) {
     }
 }
 
+function Confirm-AuditSetupRunning {
+    if ($cancelSignal -and (Test-Path -LiteralPath $cancelSignal -PathType Leaf)) {
+        throw [OperationCanceledException]::new('The operator cancelled this setup attempt.')
+    }
+}
+
+function Invoke-AuditCatalogRuntime([string[]]$Arguments, [string]$Log) {
+    Confirm-AuditSetupRunning
+    $start = [Diagnostics.ProcessStartInfo]::new($Python)
+    # These arguments are installer-owned paths and fixed option names.
+    $start.Arguments = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $start.StandardErrorEncoding = [Text.Encoding]::UTF8
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $streams = @($process.StandardOutput, $process.StandardError)
+        $reads = @($streams[0].ReadLineAsync(), $streams[1].ReadLineAsync())
+        while ($reads[0] -or $reads[1]) {
+            Confirm-AuditSetupRunning
+            for ($index = 0; $index -lt $reads.Count; $index++) {
+                if ($reads[$index] -and $reads[$index].IsCompleted) {
+                    $line = $reads[$index].GetAwaiter().GetResult()
+                    if ($null -eq $line) {
+                        $reads[$index] = $null
+                    } else {
+                        Add-Content -LiteralPath $Log -Value $line -Encoding UTF8
+                        Write-AuditProgress $line
+                        $reads[$index] = $streams[$index].ReadLineAsync()
+                    }
+                }
+            }
+            if (!$reads[0].IsCompleted -and !$reads[1].IsCompleted) { Start-Sleep -Milliseconds 100 }
+        }
+        while (!$process.WaitForExit(200)) { Confirm-AuditSetupRunning }
+        Confirm-AuditSetupRunning
+        if ($process.ExitCode -ne 0) {
+            throw "Runtime step '$($Arguments[1])' failed with exit code '$($process.ExitCode)'. See $Log."
+        }
+    } finally {
+        if (!$process.HasExited) {
+            try { $process.Kill() } catch { if (!$process.HasExited) { throw } }
+            $process.WaitForExit()
+        }
+        $process.Dispose()
+    }
+}
+
 function Invoke-AuditRuntime([string[]]$Arguments, [string]$Log, [switch]$ShowProgress) {
+    if ($ShowProgress -and $cancelSignal) {
+        Invoke-AuditCatalogRuntime -Arguments $Arguments -Log $Log
+        return
+    }
     $previousPreference = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = $null
@@ -127,6 +200,7 @@ function Invoke-AuditRuntime([string[]]$Arguments, [string]$Log, [switch]$ShowPr
 
 function Wait-AuditReadiness {
     for ($probeNumber = 0; $probeNumber -lt 60; $probeNumber++) {
+        Confirm-AuditSetupRunning
         try {
             $response = Invoke-RestMethod -Uri 'http://127.0.0.1:8080/readyz' -TimeoutSec 2
             if ($response.status -eq 'ready') { return }
@@ -147,7 +221,10 @@ $log = Join-Path $Data 'setup.log'
 $registered = [Collections.Generic.List[string]]::new()
 try {
     Write-AuditProgress 'Preparing configuration and encryption keys.'
-    Invoke-AuditRuntime -Arguments @($Runtime, 'prepare', $Data) -Log $log
+    $prepareArguments = @($Runtime, 'prepare', $Data)
+    if ($Online) { $prepareArguments += '--online' }
+    Invoke-AuditRuntime -Arguments $prepareArguments -Log $log
+    Set-AuditAgentCertificatePermissions
     Register-AuditTask database 'S-1-5-20'
     $registered.Add($TaskNames['database'])
     Start-ScheduledTask -TaskName $TaskNames['database']
@@ -157,6 +234,7 @@ try {
     $progress = Join-Path $Data 'catalog-import.log'
     Invoke-AuditRuntime -Arguments $initializeArguments -Log $progress -ShowProgress
     foreach ($component in @('serve', 'scheduler', 'worker')) {
+        Confirm-AuditSetupRunning
         Register-AuditTask $component 'S-1-5-19'
         $registered.Add($TaskNames[$component])
         Start-ScheduledTask -TaskName $TaskNames[$component]

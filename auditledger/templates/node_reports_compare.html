@@ -13,7 +13,9 @@
     <h2>{{ heading }}</h2>
     <dl class="metadata">
       <dt>Источник</dt><dd>{{ item.source_name }}</dd>
-      {% if item.report.completed_at %}<dt>Время проверки</dt><dd>{{ item.report.completed_at }}</dd>{% endif %}
+      {% set facts_at = item.report.get("evaluation", {}).get("facts_at") %}
+      {% if facts_at %}<dt>Факты собраны</dt><dd>{{ facts_at }}</dd>{% endif %}
+      {% if item.report.completed_at %}<dt>Отчёт сформирован</dt><dd>{{ item.report.completed_at }}</dd>{% endif %}
       <dt>Сохранён</dt><dd><time datetime="{{ item.created_at.isoformat() }}">{{ item.created_at.isoformat(timespec="seconds") }}</time></dd>
       <dt>SHA-256</dt><dd><code>{{ item.input_sha256 }}</code></dd>
     </dl>

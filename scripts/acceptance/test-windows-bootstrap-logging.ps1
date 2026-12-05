@@ -28,12 +28,13 @@ if ($errors) { throw 'Windows bootstrap script does not parse.' }
 $definitions = @($ast.FindAll({
     param($node)
     $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
-        $node.Name -in @('Invoke-AuditRuntime','Write-AuditProgress')
+        $node.Name -in @('Invoke-AuditRuntime','Invoke-AuditCatalogRuntime','Confirm-AuditSetupRunning','Write-AuditProgress')
 }, $false))
-if ($definitions.Count -ne 2) { throw 'Cannot find the runtime launch and display functions.' }
+if ($definitions.Count -ne 4) { throw 'Cannot find the runtime launch and display functions.' }
 . ([scriptblock]::Create(($definitions.Extent.Text -join [Environment]::NewLine)))
 $Wizard = $true
 $wizardOutput = [IO.MemoryStream]::new()
+$cancelSignal = Join-Path $OutputDirectory 'cancel-requested'
 
 foreach ($code in @(0, 23)) {
     $log = Join-Path $OutputDirectory "process-$code.log"
@@ -52,4 +53,30 @@ foreach ($code in @(0, 23)) {
 }
 $screen = [Text.Encoding]::Unicode.GetString($wizardOutput.ToArray())
 if (!$screen.Contains($cyrillic)) { throw 'The wizard now receives incorrect Cyrillic text.' }
-Write-Output 'PASS. Native stderr, exit codes, UTF-8 log and UTF-16 wizard output are preserved.'
+
+# Cancel an initializer that has emitted a log line and is now blocked.
+$waiting = Join-Path $OutputDirectory 'wait-for-cancel.py'
+@'
+from pathlib import Path
+import sys
+import time
+
+print("catalog initializer started", flush=True)
+time.sleep(1)
+Path(sys.argv[1]).touch()
+time.sleep(30)
+'@ | Set-Content -LiteralPath $waiting -Encoding ASCII
+$cancelLog = Join-Path $OutputDirectory 'cancel.log'
+$timer = [Diagnostics.Stopwatch]::StartNew()
+$cancelled = $false
+try {
+    Invoke-AuditRuntime -Arguments @($waiting, $cancelSignal) -Log $cancelLog -ShowProgress
+} catch [OperationCanceledException] {
+    $cancelled = $true
+}
+if (!$cancelled -or $timer.Elapsed.TotalSeconds -ge 15) { throw 'The running initializer did not respond promptly to cancellation.' }
+if (!(Select-String -LiteralPath $cancelLog -SimpleMatch 'catalog initializer started' -Quiet)) {
+    throw 'Initialization progress was missing before cancellation.'
+}
+
+Write-Output 'PASS. Native stderr, exit codes, UTF-8 log, UTF-16 wizard output, and cancellation are preserved.'

@@ -12,15 +12,28 @@ ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_ROLE = "audit_runtime"
 
 
+class DatabaseUnavailable(psycopg.OperationalError):
+    """A PostgreSQL connection could not be opened."""
+
+
 def connect(*, autocommit=False):
-    return psycopg.connect(
-        os.environ["AUDIT_DATABASE_URL"], row_factory=dict_row,
-        autocommit=autocommit, connect_timeout=5,
-        options="-c statement_timeout=15000 -c lock_timeout=5000",
-    )
+    try:
+        return psycopg.connect(
+            os.environ["AUDIT_DATABASE_URL"], row_factory=dict_row,
+            autocommit=autocommit, connect_timeout=5,
+            options="-c statement_timeout=15000 -c lock_timeout=5000",
+        )
+    except psycopg.OperationalError as exc:
+        raise DatabaseUnavailable("Не удалось подключиться к PostgreSQL.") from exc
 
 
 def migrate(*, through=None):
+    paths = sorted((ROOT / "migrations").glob("*.sql"))
+    supplied = {path.name for path in paths}
+    if not paths:
+        raise RuntimeError("No database migrations found in this package.")
+    if through is not None and through not in supplied:
+        raise RuntimeError(f"Unknown database migration: {through}")
     with connect() as db:
         db.execute("SELECT pg_advisory_xact_lock(80477101)")
         db.execute("""
@@ -29,17 +42,19 @@ def migrate(*, through=None):
                 installed_at timestamptz NOT NULL DEFAULT now()
             )
         """)
-        for path in sorted((ROOT / "migrations").glob("*.sql")):
-            sql = path.read_bytes()
-            digest = hashlib.sha256(sql.replace(b"\r\n", b"\n")).hexdigest()
-            current = db.execute(
-                "SELECT sha256 FROM schema_migrations WHERE name = %s", (path.name,)
-            ).fetchone()
+        applied = {row["name"]: row["sha256"] for row in db.execute("SELECT name, sha256 FROM schema_migrations")}
+        unrecognized = applied.keys() - supplied
+        if unrecognized:
+            raise RuntimeError(f"Package lacks applied database migrations: {', '.join(sorted(unrecognized))}")
+        for path in paths:
+            content = path.read_bytes()
+            digest = hashlib.sha256(content.replace(b"\r\n", b"\n")).hexdigest()
+            current = applied.get(path.name)
             if current:
-                if current["sha256"] != digest:
+                if current != digest:
                     raise RuntimeError(f"Applied migration changed: {path.name}")
             else:
-                db.execute(sql.decode("utf-8"), prepare=False)
+                db.execute(content.decode("utf-8"), prepare=False)
                 db.execute("INSERT INTO schema_migrations VALUES (%s, %s)", (path.name, digest))
             if path.name == through:
                 break

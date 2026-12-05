@@ -2,9 +2,10 @@ import hashlib
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from zipfile import ZipFile
 
-from auditledger import oval_fstec, oval_profiles
+from auditledger import catalog, oval_fstec, oval_profiles
 from auditledger.sources.base import CatalogError
 
 
@@ -41,3 +42,21 @@ class FstecTests(unittest.TestCase):
             with self.assertRaises(CatalogError):
                 oval_fstec.import_archive(bad, root, expected_sha256=wrong)
             self.assertEqual(oval_fstec.active(root)["sha256"], checksum)
+
+    def test_windows_online_feed_uses_native_download_and_validates_zip(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            archive = root / "upstream.zip"
+            self.archive(archive, (1, 2))
+            curl = root / "curl.exe"
+            with (
+                patch.object(catalog, "windows_fstec_curl", return_value=curl),
+                patch.dict(oval_fstec.os.environ, {"AUDIT_OVAL_FSTEC_CA_BUNDLE": "", "AUDIT_SOURCE_CA_BUNDLE": ""}),
+                patch.object(catalog, "windows_fstec_document", side_effect=[archive.read_bytes(), b"incomplete"]) as download,
+            ):
+                edition = oval_fstec.fetch(root)
+                self.assertEqual(edition["records"], 2)
+                download.assert_called_once_with(curl, oval_fstec.URL, resumable=True, max_size=oval_fstec.MAX_ARCHIVE)
+                with self.assertRaises(CatalogError):
+                    oval_fstec.fetch(root)
+                self.assertEqual(oval_fstec.active(root)["sha256"], edition["sha256"])

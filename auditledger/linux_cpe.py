@@ -65,10 +65,7 @@ def dictionary_matches(db, cpe):
     rows = db.execute("""
         SELECT r.external_id, r.normalized FROM catalog_sources s JOIN catalog_records r ON r.revision_id = s.active_revision
         WHERE s.name = 'nvd-match' AND r.kind = 'cpe_match' AND r.normalized @> %s
-        ORDER BY r.external_id LIMIT 257
-    """, (Jsonb({"status": "Active", "matches": [{"cpeName": cpe}]}),)).fetchall()
-    if len(rows) > 256:
-        return {}
+    """, (Jsonb({"status": "Active", "matches": [{"cpeName": cpe}]}),))
     mapped = {}
     for row in rows:
         criterion = row["normalized"]
@@ -95,15 +92,15 @@ def evaluate(db, cpe):
             old_timeout = db.execute("SELECT current_setting('statement_timeout') AS value").fetchone()["value"]
             db.execute("SELECT set_config('statement_timeout', '5s', true)")
             mapped = dictionary_matches(db, cpe)
-            criteria = [{"criteria": cpe, "vulnerable": True}]
-            criteria.extend({"matchCriteriaId": key, "vulnerable": True}
-                            for identifier in mapped for key in (identifier, identifier.upper()))
-            configurations = [Jsonb({"configurations": [{"nodes": [{"cpeMatch": [item]}]}]})
-                              for item in criteria]
+            # Inspect each CVE's match entries once, even when a CPE maps to many criteria.
             documents = db.execute("""
-                SELECT external_id, normalized FROM catalog_records WHERE revision_id = %s AND kind = 'vulnerability'
-                AND normalized @> ANY(%s::jsonb[]) ORDER BY external_id
-            """, (revision["id"], configurations)).fetchall()
+                SELECT external_id, normalized FROM catalog_records
+                WHERE revision_id = %s AND kind = 'vulnerability' AND EXISTS (
+                    SELECT FROM jsonb_path_query(normalized,
+                        '$.configurations[*].nodes[*].cpeMatch[*] ? (@.vulnerable == true)') AS entry(value)
+                    WHERE entry.value->>'criteria' = %s OR lower(entry.value->>'matchCriteriaId') = ANY(%s)
+                ) ORDER BY external_id
+            """, (revision["id"], cpe, list(mapped))).fetchall()
             db.execute("SELECT set_config('statement_timeout', %s, true)", (old_timeout,))
     except Error:
         return result

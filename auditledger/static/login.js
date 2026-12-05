@@ -22,6 +22,8 @@ form.addEventListener("submit", async (event) => {
   message.hidden = true;
 
   let result;
+  const controller = new AbortController();
+  const requestTimer = setTimeout(() => controller.abort(), 12000);
   try {
     const response = await fetch(form.action, {
       method: "POST",
@@ -29,6 +31,7 @@ form.addEventListener("submit", async (event) => {
       headers: { Accept: "application/json" },
       mode: "same-origin",
       redirect: "error",
+      signal: controller.signal,
     });
     result = await response.json();
     if (!response.ok) {
@@ -38,6 +41,8 @@ form.addEventListener("submit", async (event) => {
   } catch {
     showError("Не удалось связаться с сервером. Попробуйте ещё раз.");
     return;
+  } finally {
+    clearTimeout(requestTimer);
   }
 
   if (result.location === "/account" || result.location === "/account/mfa") {

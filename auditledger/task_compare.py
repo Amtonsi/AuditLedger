@@ -17,6 +17,7 @@ MANAGED_REASONS = {
     "facts": "Сохранённые проверки дали разные результаты при сопоставимых правилах.",
     "missing": "Для одной из оценок не записано однозначное свидетельство применимости.",
     "partial": "Сбор завершился частично. Для подтверждения требуется повторная проверка.",
+    "chronology": oval_compare.REASONS["chronology"],
     "same": "Применимость подтверждена в обоих снимках.",
 }
 
@@ -119,13 +120,6 @@ def compare(db, project_id, older, newer):
                 skipped += 1
                 continue
             rows, node_counts = oval_compare.compare(old["report"], new["report"])
-            old_rule, new_rule = (oval_provenance(row)["revisions"].get("oval") for row in (old, new))
-            if old_rule and new_rule and old_rule != new_rule:
-                for row in rows:
-                    if row["status"] in {"introduced", "resolved"}:
-                        node_counts[row["status"]] -= 1
-                        node_counts["inconclusive"] += 1
-                        row.update(status="inconclusive", reason="catalogs")
             counts.update(node_counts)
             paired += 1
             compared_hosts.add(key[0])
@@ -213,6 +207,9 @@ def versions(rows):
 def windows_changes(before, after, *, same_scope=True):
     left, right = windows_records(before), windows_records(after)
     before_provenance, after_provenance = provenance(before), provenance(after)
+    first_time, second_time = (oval_compare.aware_timestamp((item or {}).get("captured_at"))
+                               for item in (before_provenance, after_provenance))
+    reversed_dates = first_time is not None and second_time is not None and second_time < first_time
     uncertainty = None
     if before is None or after is None:
         uncertainty = "unavailable"
@@ -232,7 +229,9 @@ def windows_changes(before, after, *, same_scope=True):
         verdict = "inconclusive"
         reason = MANAGED_REASONS[uncertainty or "missing"]
         if uncertainty is None:
-            if (a, b) == ("not_applicable", "confirmed"):
+            if reversed_dates and {a, b} == {"confirmed", "not_applicable"}:
+                reason = MANAGED_REASONS["chronology"]
+            elif (a, b) == ("not_applicable", "confirmed"):
                 verdict, reason = "introduced", MANAGED_REASONS["facts"]
             elif (a, b) == ("confirmed", "not_applicable"):
                 verdict = "resolved"

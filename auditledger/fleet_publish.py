@@ -1,10 +1,12 @@
 """Publish a prepared export with a stable name for directory discovery."""
 
+import gzip
 import ipaddress
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
-from . import applicability, export_signature, folder_snapshots, oval, oval_evaluator
+from . import applicability, export_signature, folder_snapshots, node_sources, oval, oval_evaluator
 from .sources.base import CatalogError
 
 
@@ -37,7 +39,8 @@ def write_atomic(destination, data):
             temporary.unlink(missing_ok=True)
 
 
-def publish(file, directory, platform, kind, scope=None, address=None, *, signing_key=None, project=None, source_id=None):
+def publish(file, directory, platform, kind, scope=None, address=None, *, signing_key=None, project=None, source_id=None,
+            expected_hostname=None, gzip_output=False):
     if (signing_key is not None and (project is None or source_id is None)
             or signing_key is None and (project is not None or source_id is not None)):
         raise CatalogError("Для подписи укажите вместе --signing-key, --project и --source-id.")
@@ -47,6 +50,12 @@ def publish(file, directory, platform, kind, scope=None, address=None, *, signin
         data = handle.read(limit + 1)
     if not 0 < len(data) <= limit:
         raise CatalogError("Выгрузка пуста или превышает допустимый размер.")
+    compressed_input = file.suffix.lower() == ".gz"
+    if (compressed_input or gzip_output) and kind != folder_snapshots.FORMAT:
+        raise CatalogError("Сжатие gzip поддерживается для формата windows-snapshot.")
+    encoded = data if compressed_input else None
+    if compressed_input:
+        data = node_sources.unpack_snapshot(data, limit)
     reported = published_addresses(data, platform, kind)
     if address and reported and str(ipaddress.ip_address(address)) not in {
         str(ipaddress.ip_address(value.strip())) for value in reported
@@ -62,11 +71,39 @@ def publish(file, directory, platform, kind, scope=None, address=None, *, signin
             targets.add(ip)
     if not targets:
         raise CatalogError("В выгрузке нет подходящего IP. Уточните область или укажите адрес узла.")
+    if expected_hostname is not None and kind != folder_snapshots.FORMAT:
+        raise CatalogError("Проверка имени источника поддерживается для формата windows-snapshot.")
     if kind == folder_snapshots.FORMAT:
         if signing_key is None or platform != "windows":
             raise CatalogError("Для снимков сборщика Windows нужны платформа windows и подпись.")
-        folder_snapshots.parse(data, str(next(iter(targets))))
+        target = next(iter(targets))
+        report = folder_snapshots.parse(data, str(target), expected_hostname)
+        if expected_hostname is not None:
+            from .snapshot_supplement import MAX_AGE
+
+            value = report.get("facts_captured_at")
+            now = datetime.now(timezone.utc)
+            if not value or not now - MAX_AGE <= datetime.fromisoformat(value) <= now:
+                raise CatalogError("Публикация по расписанию требует свежей даты сбора с часовым поясом.")
+            hardware = report["audit"]["sections"]["hardware"].get("value", {})
+            addresses = set()
+            for interface in hardware.get("interfaces", []):
+                for value in interface.get("addresses", []):
+                    if isinstance(value, str):
+                        try:
+                            addresses.add(ipaddress.ip_address(value.split("%", 1)[0]))
+                        except ValueError:
+                            continue
+            if target not in addresses:
+                raise CatalogError("Закреплённый IP не найден среди сетевых интерфейсов в снимке.")
     suffix = f"{kind}.{'json' if kind in ('inventory', folder_snapshots.FORMAT) else 'xml'}"
+    if gzip_output and encoded is None:
+        encoded = gzip.compress(data, compresslevel=6, mtime=0)
+    if encoded is not None:
+        if len(encoded) > limit:
+            raise CatalogError("Сжатый снимок превышает допустимый размер.")
+        data = encoded
+        suffix += ".gz"
     key = export_signature.load_private_key(signing_key) if signing_key is not None else None
     written = []
     for ip in sorted(targets, key=lambda value: (value.version, int(value))):

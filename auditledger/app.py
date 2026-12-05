@@ -12,6 +12,7 @@ from urllib.parse import urlencode
 from uuid import UUID
 
 import psycopg
+from psycopg import sql
 from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -23,11 +24,12 @@ from pydantic import BeforeValidator, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import applicability, applicability_demo, auth, export_signature, http_settings, network, network_monitor, node_sources
+from . import applicability, applicability_demo, auth, http_settings, network, network_monitor, node_sources
 from . import catalog_browser, consolidation, coverage, device_roles, exchange_ui, managed_inventory, mfa, remediation
 from . import nmap_diagnostics, oval, oval_compare, oval_evaluator, oval_export, oval_windows_facts, packet_capture
 from . import folder_snapshots, node_identity, protected_files, queue, segmentation, snapshot_storage, topology
-from .db import ROOT, connect
+from . import endpoint_agents
+from .db import ROOT, DatabaseUnavailable, connect
 from .device_roles import LABELS as DEVICE_LABELS
 from . import server_ui
 from .model import AssetInput, CompleteCall, LeaseCall, RunInput, Snapshot, WorkerCall, canonical, sha256
@@ -37,6 +39,11 @@ from .sources.base import CatalogError
 MAX_BODY = 256 * 1024
 User = Annotated[dict, Depends(auth.current_user)]
 CSRF = Annotated[str | None, Header(alias="X-CSRF-Token")]
+
+
+def database_unavailable_response():
+    return JSONResponse({"detail": "База данных временно недоступна. Повторите запрос."},
+                        status_code=503, headers={"Retry-After": "3"})
 
 
 @asynccontextmanager
@@ -54,6 +61,7 @@ app.include_router(server_ui.router)
 app.include_router(exchange_ui.router)
 templates = Jinja2Templates(directory=ROOT / "auditledger/templates")
 templates.env.globals["report_encryption_available"] = protected_files.report_encryption_available
+templates.env.globals["report_encryption_required"] = protected_files.report_encryption_required
 templates.env.globals["labels"] = {
     "queued": "В очереди", "running": "Выполняется", "cancel_requested": "Отменяется",
     "cancelled": "Отменено", "completed": "Завершено", "partial": "Неполное", "failed": "Сбой",
@@ -89,6 +97,24 @@ class RequestGuard:
         self.worker_only = worker_only
         self.require_tls = not worker_only and bool(http_settings.certificate_files()[0])
         self.package_slots = BoundedSemaphore(2)
+        self.agent_waiters = BoundedSemaphore(24)
+
+    async def claim_package_slot(self, agent_upload):
+        if self.package_slots.acquire(blocking=False):
+            return True
+        if not agent_upload or not self.agent_waiters.acquire(blocking=False):
+            return False
+        # Brief bursts can wait after authentication. Only active uploads can read their body.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        try:
+            while loop.time() < deadline:
+                await asyncio.sleep(0.025)
+                if self.package_slots.acquire(blocking=False):
+                    return True
+            return False
+        finally:
+            self.agent_waiters.release()
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -141,7 +167,10 @@ class RequestGuard:
             path = scope["path"].split("/")
             package_upload = (scope["method"] == "POST" and len(path) == 6 and path[1] == "projects"
                               and path[3:] == ["network", "consolidation", "import"])
-            body_limit = consolidation.MAX_PACKAGE + 32 * 1024 if package_upload else MAX_BODY
+            agent_upload = (scope["method"] == "POST" and len(path) == 6
+                            and scope["path"].startswith(endpoint_agents.RESULT_PREFIX))
+            body_limit = (consolidation.MAX_PACKAGE + 32 * 1024 if package_upload else
+                          folder_snapshots.MAX_BYTES if agent_upload else MAX_BODY)
             lengths = [value for key, value in scope.get("headers", ()) if key == b"content-length"]
             if lengths:
                 if len(lengths) != 1 or not 0 < len(lengths[0]) <= 20 or not lengths[0].isdigit():
@@ -150,21 +179,25 @@ class RequestGuard:
                 if int(lengths[0]) > body_limit:
                     await JSONResponse({"detail": "Запрос слишком велик"}, 413)(scope, receive, secure_send)
                     return
-            if package_upload:
+            if package_upload or agent_upload:
                 try:
-                    await run_in_threadpool(auth.current_user, Request(scope))
+                    authenticate = endpoint_agents.authenticate if agent_upload else auth.current_user
+                    await run_in_threadpool(authenticate, Request(scope))
+                except endpoint_agents.RETRYABLE_DATABASE_ERRORS:
+                    await database_unavailable_response()(scope, receive, secure_send)
+                    return
                 except HTTPException as exc:
                     await JSONResponse({"detail": exc.detail}, exc.status_code, headers=exc.headers)(
                         scope, receive, secure_send)
                     return
-                if not self.package_slots.acquire(blocking=False):
+                if not await self.claim_package_slot(agent_upload):
                     await JSONResponse({"detail": "Сервер обрабатывает другие пакеты. Повторите позже."}, 503,
                                        headers={"Retry-After": "5"})(scope, receive, secure_send)
                     return
             try:
-                await self.read_and_forward(scope, receive, secure_send, body_limit, 120 if package_upload else 30)
+                await self.read_and_forward(scope, receive, secure_send, body_limit, 120 if package_upload or agent_upload else 30)
             finally:
-                if package_upload:
+                if package_upload or agent_upload:
                     self.package_slots.release()
         else:
             await self.inner(scope, receive, secure_send)
@@ -205,6 +238,14 @@ application = RequestGuard(app)
 worker_application = RequestGuard(app, worker_only=True)
 
 
+async def agent_application(scope, receive, send):
+    path = scope.get("path", "")
+    if path != endpoint_agents.POLL_PATH and not path.startswith(endpoint_agents.RESULT_PREFIX):
+        await JSONResponse({"detail": "Страница не найдена."}, 404)(scope, receive, send)
+        return
+    await application(scope, receive, send)
+
+
 def context(request, page, **fields):
     user = fields.get("user")
     if user and "session_seconds_left" in user:
@@ -215,6 +256,8 @@ def context(request, page, **fields):
             fields["project"] = db.execute(
                 "SELECT id, name, training FROM projects WHERE id = %s", (project_id,),
             ).fetchone()
+    if fields.get("project"):
+        request.state.portal_scripts = True
     return templates.TemplateResponse(request, page, fields)
 
 
@@ -304,6 +347,11 @@ def insert_asset(db, project_id, user_id, payload):
 @app.get("/healthz")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return RedirectResponse("/static/icons/shield-check.svg", status_code=308)
 
 
 @app.get("/readyz")
@@ -674,9 +722,18 @@ def topology_revision(db, project_id):
             (SELECT max(created_at) FROM network_observations WHERE project_id = %s) AS observation,
             (SELECT max(imported_at) FROM network_inventory_feeds WHERE project_id = %s) AS registry,
             (SELECT max(created_at) FROM oval_reports WHERE project_id = %s) AS oval,
-            (SELECT max(created_at) FROM applicability_reports WHERE project_id = %s) AS applicability
-    """, (project_id,) * 5).fetchone()
-    return sha256(canonical([value.isoformat() if value is not None else None for value in changes.values()]))
+            (SELECT max(created_at) FROM applicability_reports WHERE project_id = %s) AS applicability,
+            (SELECT jsonb_object_agg(host(address), role) FROM network_device_roles WHERE project_id = %s) AS roles,
+            (SELECT subnet_presets FROM projects WHERE id = %s) AS subnet_presets,
+            (SELECT policy FROM segmentation_reports WHERE project_id = %s ORDER BY created_at DESC, id DESC LIMIT 1)
+                AS segmentation_policy
+    """, (project_id,) * 8).fetchone()
+    roles = changes.pop("roles")
+    subnets = changes.pop("subnet_presets")
+    policy = changes.pop("segmentation_policy")
+    timestamps = [value.isoformat() if value is not None else None for value in changes.values()]
+    return sha256(canonical({"timestamps": timestamps, "roles": roles, "subnet_presets": subnets,
+                             "segmentation_policy": policy}))
 
 
 @app.get("/projects/{project_id}/network/topology/revision", include_in_schema=False)
@@ -1231,11 +1288,12 @@ def node_reports_page(request, project_id, user, asset="", scope="", report_id=N
             FROM oval_reports WHERE project_id = %s AND (%s = '' OR asset = %s)
             ORDER BY created_at DESC, id LIMIT 20
         """, (project_id, asset, asset)).fetchall()
-        managed_reports = db.execute("""
-            SELECT id, host(asset) AS address, hostname, platform, captured_at FROM managed_inventory_snapshots
-            WHERE project_id = %s AND (%s = '' OR host(asset) = %s OR lower(hostname) = lower(%s))
+        managed_reports = db.execute(sql.SQL("""
+            WITH current_snapshots AS ({})
+            SELECT id, host(asset) AS address, hostname, platform, captured_at FROM current_snapshots
+            WHERE %(asset)s = '' OR host(asset) = %(asset)s OR lower(hostname) = lower(%(asset)s)
             ORDER BY captured_at DESC, id LIMIT 20
-        """, (project_id, asset, asset, asset)).fetchall()
+        """).format(managed_inventory.CURRENT_SNAPSHOTS), {"project": project_id, "asset": asset}).fetchall()
         selected = get_node_report(db, project_id, report_id) if report_id is not None else None
         baselines = db.execute("""
             SELECT id, source_name, created_at
@@ -1391,86 +1449,32 @@ def upload_oval_report(request: Request, project_id: UUID, user: User, csrf: Ann
     return RedirectResponse(f"/projects/{project_id}/network/node-reports?report_id={saved}", 303)
 
 
-def read_verified_node_export(source, limit):
-    data = node_sources.read_export(source, limit)
-    evidence = None
-    if source.collector_keys:
-        try:
-            envelope = node_sources.run_reader("read", str(export_signature.signature_path(source.path)),
-                                               export_signature.MAX_SIGNATURE)
-        except node_sources.SourceError as exc:
-            raise node_sources.SourceError(f"Подпись сборщика. {exc}", exc.status) from exc
-        evidence = export_signature.verify(data, envelope, source)
-    return data, evidence
+read_verified_node_export = node_sources.read_verified_export
 
 
-@app.get("/projects/{project_id}/network/snapshot-folder")
-def snapshot_folder_page(request: Request, project_id: UUID, user: User,
-                         folder: Annotated[str, Query(pattern=node_sources.SOURCE_ID_PATTERN)] = "",
-                         page: Annotated[int, Query(ge=1, le=100)] = 1, run: UUID | None = None):
+@app.get("/projects/{project_id}/network/snapshot-folder", include_in_schema=False)
+def snapshot_folder_history(request: Request, project_id: UUID, user: User, run: UUID | None = None):
+    from . import server_jobs
+
     with connect() as db:
-        role = auth.access(db, user, project_id)
-        training = db.execute("SELECT training FROM projects WHERE id = %s", (project_id,)).fetchone()["training"]
+        auth.access(db, user, project_id)
         history = db.execute("""
-            SELECT id, payload, result, error, status, created_at FROM server_operations
+            SELECT id, payload, result, error, status, created_at,
+                CASE WHEN status IN ('running', 'failed') AND result ? 'stages' THEN (
+                    SELECT jsonb_agg(r.outcome ORDER BY r.received_at, r.source_key)
+                    FROM project_task_receipts r WHERE r.operation_id = o.id
+                ) END AS receipts
+            FROM server_operations o
             WHERE project_id = %s AND kind = 'snapshot-folder'
             ORDER BY (id = %s) DESC NULLS LAST, created_at DESC, id DESC LIMIT 10
         """, (project_id, run)).fetchall()
-    can_assess = role == "administrator" and not training
-    folders, files, warnings = [], [], []
-    if can_assess:
-        try:
-            # Browser routes accept only IDs bound to the current project. Only the
-            # host-managed manifest can select a directory on disk.
-            manifest = node_sources.read_manifest()
-            folders = [entry for entry in manifest.collections if entry.project_id == project_id and entry.collector_keys]
-            folder = folder or (folders[0].id if folders else "")
-            if folder and folder not in {entry.id for entry in folders}:
-                raise HTTPException(404, "Папка не найдена.")
-            if folder:
-                files, warnings = node_sources.discover_for(project_id, manifest=manifest, folder_id=folder,
-                                                           folders_only=True)
-        except node_sources.SourceError as exc:
-            warnings.append(str(exc))
-    start = (page - 1) * 50
-    return context(request, "snapshot_folder.html", project_id=project_id, user=user, folders=folders,
-                   selected_folder=folder, files=files[start:start + 50], total=len(files), warnings=warnings,
-                   page_number=page, history=history, can_assess=can_assess, training=training,
-                   batch_limit=folder_snapshots.MAX_BATCH)
-
-
-@app.post("/projects/{project_id}/network/snapshot-folder")
-def assess_snapshot_folder(request: Request, project_id: UUID, user: User,
-                           csrf: Annotated[str, Form()],
-                           folder: Annotated[str, Form(pattern=node_sources.SOURCE_ID_PATTERN)],
-                           source: Annotated[str, Form(pattern=node_sources.SOURCE_ID_PATTERN)] = ""):
-    from . import server_jobs
-
-    auth.csrf_check(user, csrf)
-    with connect() as db:
-        node_report_access(db, user, project_id)
-        auth.access(db, user, project_id, ("administrator",))
-    try:
-        manifest = node_sources.read_manifest()
-        if not any(group.project_id == project_id and group.id == folder and group.collector_keys
-                   for group in manifest.collections):
-            raise HTTPException(404, "Папка не найдена.")
-        files, warnings = node_sources.discover_for(project_id, manifest=manifest, folder_id=folder, folders_only=True)
-        if source and source not in {item.id for item in files}:
-            raise HTTPException(404, "Снимок не найден.")
-        if not files:
-            raise HTTPException(422, warnings[0] if warnings else "В папке нет подходящих снимков.")
-        if not source and len(files) > folder_snapshots.MAX_BATCH:
-            raise HTTPException(422, "Выберите отдельный снимок или распределите файлы по папкам.")
-    except node_sources.SourceError as exc:
-        raise HTTPException(exc.status, str(exc)) from exc
-    with connect() as db:
-        auth.access(db, user, project_id, ("administrator",))
-        result = server_jobs.enqueue(db, "snapshot-folder", user["id"], project_id=project_id,
-                                     payload={"folder": folder, "source": source})
-        if result is None:
-            raise HTTPException(409, "В проекте уже поставлена в очередь оценка папки.")
-    return RedirectResponse(f"/projects/{project_id}/network/snapshot-folder?folder={folder}", 303)
+    # Receipts commit with each stored report, so an interrupted run can still show its completed work.
+    for operation in history:
+        if receipts := operation.pop("receipts"):
+            result = operation["result"]
+            result["outcomes"] = receipts
+            result["stages"] = server_jobs.pipeline_stages(receipts, result["stages"]["expected"])
+    return context(request, "snapshot_folder.html", project_id=project_id, user=user, history=history)
 
 
 @app.post("/projects/{project_id}/network/node-reports/{report_id}/targeted", include_in_schema=False)
@@ -1564,7 +1568,7 @@ def fetch_node_report(source, *, track_stages=False):
 
     try:
         if source.format == folder_snapshots.FORMAT and (not track_stages or not source.collector_keys):
-            raise CatalogError("Для снимка Windows используйте вкладку «Снимки из папки» или задачу оценки выгрузок.")
+            raise CatalogError("Для снимка Windows используйте задание «Оценка подписанных выгрузок».")
         limit = {"inventory": applicability.MAX_REPORT, folder_snapshots.FORMAT: folder_snapshots.MAX_BYTES}.get(
             source.format, oval.MAX_RESULTS_FILE)
         data, evidence = read_verified_node_export(source, limit)
@@ -1662,7 +1666,8 @@ def collect_node_reports(project_id, user, sources, *, administrator_only=False,
                             status = outcome["status"] = 409
                             message = outcome["message"] = "В этом запуске уже сохранён снимок для данного адреса."
                         else:
-                            saved = folder_snapshots.store(db, operation_id, project_id, source, report, evidence)
+                            saved = folder_snapshots.store(db, operation_id, project_id, source, report, evidence,
+                                                           catalog_revisions=catalog_revisions)
                             outcome["link"] = f"{root}/managed-inventory?report={saved}"
                     elif source.format == "inventory":
                         saved = save_applicability_report(db, project_id, user["id"], data, report, source, evidence,
@@ -1976,8 +1981,11 @@ def catalog_view(request: Request, user: User, source: Annotated[str, Query(max_
 @app.get("/catalog/record/{revision}")
 def catalog_record(request: Request, user: User, revision: UUID, source: Annotated[str, Query(max_length=24)],
                    identifier: Annotated[str, Query(max_length=140, min_length=1)]):
-    with connect() as db:
-        item = catalog_browser.detail(db, source, revision, identifier, user["id"])
+    try:
+        with connect() as db:
+            item = catalog_browser.detail(db, source, revision, identifier, user["id"])
+    except psycopg.errors.QueryCanceled as exc:
+        raise HTTPException(503, "Открытие карточки превысило лимит времени. Повторите запрос.") from exc
     return context(request, "catalog_record.html", user=user, source=source, item=item,
                    fields=catalog_browser.FIELDS, names=catalog_browser.NAMES,
                    kinds=catalog_browser.KINDS, statuses=remediation.STATUS_LABELS, url=catalog_browser.url)
@@ -2058,6 +2066,23 @@ def worker_lease(call: WorkerCall):
         return {"job": queue.lease(db, call.worker)}
 
 
+@app.post(endpoint_agents.POLL_PATH, include_in_schema=False)
+def endpoint_poll(request: Request):
+    try:
+        return endpoint_agents.poll(request)
+    except endpoint_agents.RETRYABLE_DATABASE_ERRORS:
+        return database_unavailable_response()
+
+
+@app.post(endpoint_agents.RESULT_PREFIX + "{request_id}", include_in_schema=False)
+async def endpoint_result(request: Request, request_id: UUID):
+    try:
+        agent = await run_in_threadpool(endpoint_agents.authenticate, request)
+        return await run_in_threadpool(endpoint_agents.accept, agent, request_id, await request.body())
+    except endpoint_agents.RETRYABLE_DATABASE_ERRORS:
+        return database_unavailable_response()
+
+
 @app.post("/internal/v1/runs/{run_id}/heartbeat", dependencies=[Depends(worker_auth)])
 def worker_heartbeat(run_id: UUID, call: LeaseCall):
     with connect() as db:
@@ -2073,3 +2098,8 @@ def worker_complete(run_id: UUID, call: CompleteCall):
 @app.exception_handler(RequestValidationError)
 async def validation_error(request, exc):
     return JSONResponse({"detail": "Входные данные не соответствуют контракту"}, 422)
+
+
+@app.exception_handler(DatabaseUnavailable)
+async def database_unavailable(_request, _exc):
+    return database_unavailable_response()

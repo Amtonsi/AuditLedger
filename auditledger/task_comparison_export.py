@@ -24,7 +24,9 @@ def context(delta, older, newer):
             if evidence:
                 sources[evidence["id"]] = evidence
     return {"delta": delta, "older": older, "newer": newer, "sources": list(sources.values()),
-            "statuses": oval_compare.LABELS, "coverage_labels": collected}
+            "statuses": oval_compare.LABELS, "coverage_labels": collected,
+            "empty_findings": ("В сопоставленных данных изменений находок не обнаружено." if delta["paired"] else
+                               "В сохранённых данных нет сопоставимых пар снимков или отчётов.")}
 
 
 def render(delta, older, newer, format):
@@ -35,7 +37,7 @@ def render(delta, older, newer, format):
     return render_pdf(**data)
 
 
-def render_pdf(delta, older, newer, sources, statuses, coverage_labels):
+def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_findings):
     output = BytesIO()
     body = ParagraphStyle("body", fontName=pdf_font(), fontSize=9, leading=12, spaceAfter=3, textColor=report_theme.INK)
     title = ParagraphStyle("title", parent=body, fontSize=19, leading=24, spaceAfter=9, **report_theme.TITLE_STYLE)
@@ -59,8 +61,9 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels):
     story = [paragraph("Сравнение запусков", title)]
     for name, run in (("Ранний запуск", older), ("Поздний запуск", newer)):
         story.append(paragraph(f"{name} · {run['name']} · {run['created_at'].isoformat(timespec='seconds')} · {run['id']}"))
-    story.append(paragraph(" · ".join(f"{statuses[key][1]} {delta['oval'].get(key, 0)}"
-                                     for key in ("introduced", "resolved", "inconclusive", "persistent"))))
+    if delta["paired"] or delta["findings"]:
+        story.append(paragraph(" · ".join(f"{statuses[key][1]} {delta['oval'].get(key, 0)}"
+                                         for key in ("introduced", "resolved", "inconclusive", "persistent"))))
     if not delta["same_scope"]:
         story.append(paragraph("Области или параметры запусков различаются."))
     if not delta["complete"]:
@@ -85,7 +88,7 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels):
         story.append(table(("Узел", "Находка и версии", "Результат и основание", "Идентификаторы источников"), findings,
                            (80, 132, 140, 144)))
     else:
-        story.append(paragraph("В сопоставленных данных изменений находок не обнаружено."))
+        story.append(paragraph(empty_findings))
     if delta["finding_count"] > len(delta["findings"]):
         story.append(paragraph(f"Показано {len(delta['findings'])} из {delta['finding_count']} изменений."))
     if sources:

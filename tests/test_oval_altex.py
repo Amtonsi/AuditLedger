@@ -1,5 +1,7 @@
+import gc
 import unittest
 from unittest.mock import patch
+from weakref import ref
 from xml.etree.ElementTree import Element, SubElement, tostring
 
 from auditledger import oval, oval_altex, oval_evaluator
@@ -92,6 +94,27 @@ def evaluate(facts, definitions, **options):
 
 
 class AltexTests(unittest.TestCase):
+    def test_completed_evaluation_releases_its_xml_without_waiting_for_cyclic_gc(self):
+        facts, rules = fixture()
+        instances = []
+        evaluation = oval_altex.Evaluation
+
+        def track(*args):
+            engine = evaluation(*args)
+            instances.append(ref(engine))
+            return engine
+
+        gc_was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            with patch.object(oval_altex, "Evaluation", side_effect=track):
+                self.assertEqual(evaluate(facts, rules)["counts"], {"true": 1})
+            self.assertEqual(len(instances), 1)
+            self.assertIsNone(instances[0]())
+        finally:
+            if gc_was_enabled:
+                gc.enable()
+
     def test_saved_cmdlet_output_matches_fields_from_each_record(self):
         facts, rules = fixture("cmdlet", "value", None, None, datatype="record",
                                definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
@@ -184,6 +207,21 @@ class AltexTests(unittest.TestCase):
         item.set("status", "does not exist")
         SubElement(recorded, f"{SC}reference", item_ref="2")
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"unknown": 1})
+
+    def test_windows_file_state_applies_only_to_existing_items(self):
+        facts, rules = fixture("file", "version", "8.0.50727.7000", "8.0.50727.7051",
+                               operation="greater than or equal", datatype="version",
+                               definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        test = rules.find(f"{DEF}tests")[0]
+        test.set("check_existence", "at_least_one_exists")
+        recorded = facts.find(f"{SC}collected_objects")[0]
+        system_data = facts.find(f"{SC}system_data")
+        SubElement(system_data, f"{WIN_FACTS}file_item", id="2", status="does not exist")
+        SubElement(recorded, f"{SC}reference", item_ref="2")
+
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+        test.set("check_existence", "all_exist")
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
 
     def test_windows_registry_dword_can_match_an_oval_string_state(self):
         facts, rules = fixture("registry", "value", "533325", "533325", definitions_namespace=WIN_DEF,

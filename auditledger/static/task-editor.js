@@ -31,15 +31,20 @@
   const form = document.getElementById("task-editor");
   if (!form) return;
 
-  const {mode, platform, parallelism} = form.elements;
+  const {mode, platform, parallelism, scope, scope_preset: scopePreset} = form.elements;
   const profile = form.elements.assessment_profile_id;
   const auditGroup = form.querySelector("[data-audit-group]");
   const group = form.elements.inventory_group;
 
+  scopePreset.addEventListener("change", () => {
+    if (scopePreset.value) scope.value = scopePreset.value;
+  });
+  scope.addEventListener("input", () => { scopePreset.value = ""; });
+
   group?.addEventListener("change", () => {
     const suggested = group.selectedOptions[0]?.dataset.scope;
-    if (suggested && !form.elements.scope.value.trim() && !form.elements.scope_preset.value) {
-      form.elements.scope.value = suggested;
+    if (suggested && !scope.value.trim() && !scopePreset.value) {
+      scope.value = suggested;
     }
   });
 

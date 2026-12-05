@@ -1,5 +1,5 @@
+import ctypes
 import json
-import os
 import platform
 import subprocess
 from datetime import datetime, timezone
@@ -17,6 +17,20 @@ def linux_fact(path):
         return {"state": "error"}
 
 
+def _windows_system_directory():
+    # Resolve the executable directory through Windows, independent of the caller's environment.
+    get_directory = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemDirectoryW
+    get_directory.argtypes = (ctypes.c_wchar_p, ctypes.c_uint)
+    get_directory.restype = ctypes.c_uint
+    directory = ctypes.create_unicode_buffer(32768)
+    size = get_directory(directory, len(directory))
+    if not size:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if size >= len(directory):
+        raise OSError("Windows system directory exceeds the supported path length")
+    return Path(directory.value)
+
+
 def firewall():
     names = ("domain", "private", "public")
     command = (
@@ -25,10 +39,10 @@ def firewall():
         "$p | ForEach-Object { [pscustomobject]@{name=$_.Name; enabled=$_.Enabled.ToString()} } | "
         "ConvertTo-Json -Compress"
     )
-    executable = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     state = "error"
     profiles = {}
     try:
+        executable = _windows_system_directory() / "WindowsPowerShell/v1.0/powershell.exe"
         result = subprocess.run(
             [str(executable), "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", command],
             timeout=15, capture_output=True, check=False,

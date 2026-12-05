@@ -1,5 +1,6 @@
 import json
 from dataclasses import dataclass
+from math import isfinite
 
 
 class CatalogError(ValueError):
@@ -17,6 +18,12 @@ def json_document(data):
     def reject(value):
         raise CatalogError(f"Unexpected JSON constant: {value}")
 
+    def finite_float(value):
+        number = float(value)
+        if not isfinite(number):
+            raise CatalogError("JSON number is outside the supported range")
+        return number
+
     def unique(items):
         obj = {}
         for key, value in items:
@@ -26,6 +33,8 @@ def json_document(data):
         return obj
 
     try:
-        return json.loads(data, parse_constant=reject, object_pairs_hook=unique)
-    except (UnicodeError, json.JSONDecodeError, RecursionError) as exc:
+        return json.loads(data, parse_constant=reject, parse_float=finite_float, object_pairs_hook=unique)
+    except CatalogError:
+        raise
+    except (ValueError, RecursionError) as exc:
         raise CatalogError("Unreadable JSON document") from exc

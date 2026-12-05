@@ -31,6 +31,7 @@ INCLUDES = {
     "legal": ROOT / "docs/legal-use.md",
     "security": EDITION / "04-security.md",
     "snapshots": EDITION / "04-snapshots.md",
+    "changes": EDITION / "05-changes.md",
 }
 SECRET = re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|"
                     rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{36,}|"
@@ -298,18 +299,32 @@ def test_sections():
 def feature_index():
     import ast
 
+    def string_constants(tree):
+        return {target.id: stmt.value.value for stmt in tree.body if isinstance(stmt, ast.Assign)
+                and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
+                for target in stmt.targets if isinstance(target, ast.Name)}
+
     routes = []
+    module_constants = {}
     for name in ("auditledger/app.py", "auditledger/server_ui.py", "auditledger/exchange_ui.py"):
         tree = ast.parse((ROOT / name).read_bytes())
-        constants = {target.id: stmt.value.value for stmt in tree.body if isinstance(stmt, ast.Assign)
-                     and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str)
-                     for target in stmt.targets if isinstance(target, ast.Name)}
+        constants = string_constants(tree)
+        imports = {alias.asname or alias.name: alias.name for item in tree.body
+                   if isinstance(item, ast.ImportFrom) and item.level == 1 and item.module is None
+                   for alias in item.names}
 
         def route_text(expr):
             if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
                 return expr.value
             if isinstance(expr, ast.Name):
                 return constants[expr.id]
+            if isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name) and expr.value.id in imports:
+                module = imports[expr.value.id]
+                if module not in module_constants:
+                    source = ROOT / "auditledger" / (module + ".py")
+                    module_constants[module] = string_constants(ast.parse(source.read_bytes()))
+                if expr.attr in module_constants[module]:
+                    return module_constants[module][expr.attr]
             if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
                 return route_text(expr.left) + route_text(expr.right)
             raise ValueError(f"Unsupported route path in {name}: {ast.unparse(expr)}")

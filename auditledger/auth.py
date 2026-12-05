@@ -39,6 +39,7 @@ ACCOUNT_EVENTS = {
     "sessions_revoked": "Все сеансы завершены",
     "session_idle_timeout_changed": "Изменено время автоматического выхода",
     "password_changed": "Пароль изменён",
+    "snapshot_folder_path_changed": "Изменена папка подписанных снимков",
     "account_disabled": "Учётная запись заблокирована",
     "account_enabled": "Учётная запись разблокирована",
     "account_created": "Создана учётная запись с временным паролем",
@@ -373,7 +374,8 @@ def change_password(user, current, new, confirmation, address):
     consume_attempt(user["username"], address, "password:")
     with connect() as db:
         account = db.execute("""
-            SELECT password_hash FROM users WHERE id = %s AND disabled_at IS NULL FOR UPDATE
+            SELECT password_hash, must_change_password, server_admin
+            FROM users WHERE id = %s AND disabled_at IS NULL FOR UPDATE
         """, (user["id"],)).fetchone()
         if not account or not verify_password(current, account["password_hash"]):
             raise HTTPException(401, "Текущий пароль неверен.")
@@ -381,6 +383,13 @@ def change_password(user, current, new, confirmation, address):
                    (make_password(new), user["id"]))
         db.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))
         record_event(db, user["id"], "password_changed")
+        if (os.getenv("AUDIT_INITIAL_CATALOG_REFRESH") == "1" and user["username"] == FIRST_ACCOUNT
+                and current == FIRST_PASSWORD and account["must_change_password"] and account["server_admin"]):
+            from . import server_jobs
+
+            for source in ("bdu", "bda", "cve"):
+                server_jobs.enqueue(db, source, user["id"])
+            server_jobs.enqueue(db, "oval", user["id"], payload={"fstec": True})
 
 
 def set_account_disabled(username, disabled):

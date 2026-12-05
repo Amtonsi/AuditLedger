@@ -29,7 +29,8 @@ SECTIONS = {
 }
 SEVERITY = {"critical": "Критический", "high": "Высокий", "medium": "Средний",
             "low": "Низкий", "info": "Информация"}
-SECTION_STATUS = {"collected": "Собрано", "partial": "Собрано частично", "unavailable": "Недоступно"}
+SECTION_STATUS = {"collected": "Собрано", "partial": "Собрано частично",
+                  "unavailable": "Недоступно", "not_applicable": "Неприменимо"}
 SECTION_REASON = {"access_denied": "Windows отказала в чтении через WMI",
                   "provider_unavailable": "Провайдер WMI недоступен", "timeout": "Истекло время чтения",
                   "read_error": "Ошибка при чтении данных"}
@@ -283,7 +284,7 @@ def collect(profile, candidate, host):
     return collect_sections(reader, candidate["asset"], host)
 
 
-def normalize_sections(document):
+def normalize_sections(document, *, role=None):
     sections = {}
     for key in SECTIONS.keys() & document.keys():
         entry = document[key]
@@ -294,9 +295,23 @@ def normalize_sections(document):
             sections[key] = {"status": status, "value": normalize_accounts(value) if key == "local_accounts" else value}
         elif status == "unavailable":
             sections[key] = {"status": "unavailable"}
+        elif status == "not_applicable" and key == "local_accounts" and role == "domain_controller":
+            sections[key] = {"status": "not_applicable"}
         if key in sections and isinstance(reason, str) and reason in SECTION_REASON:
             sections[key]["reason"] = reason
     return sections
+
+
+def mark_inapplicable_sections(sections, platform):
+    if platform is None:
+        return
+    # CBS, UAC and BitLocker were introduced in the Vista generation.
+    if platform.build[0] < 6:
+        for name in ("servicing", "uac", "disk_protection"):
+            sections[name] = {"status": "not_applicable"}
+    # Windows uses UEFI Secure Boot starting with Windows 8.
+    if platform.build[:2] < (6, 2) and sections.get("secure_boot", {}).get("status") == "unavailable":
+        sections["secure_boot"] = {"status": "not_applicable"}
 
 
 def collect_sections(reader, asset, host, *, probe_ports=True):
@@ -451,12 +466,17 @@ def windows_range(affected, installed, platform=None):
     return choice[2] if choice and choice[0] == "affected" else None
 
 
-def catalog_revisions(db):
+def catalog_revisions(db, *, selected=None):
+    # An explicitly empty selection means the run began without published catalogs.
+    active = selected is None
+    selected = selected or {}
     rows = db.execute("""
         SELECT s.name, r.id::text, r.coverage, r.record_count, r.content_sha256, r.revision_label
-        FROM catalog_sources s JOIN catalog_revisions r ON r.id = s.active_revision
+        FROM catalog_sources s JOIN catalog_revisions r ON r.source = s.name
+          AND r.id = CASE WHEN %s THEN s.active_revision
+                          WHEN s.name = 'cve' THEN %s::uuid ELSE %s::uuid END
         WHERE s.name IN ('cve', 'bdu')
-    """).fetchall()
+    """, (active, selected.get("cve"), selected.get("bdu"))).fetchall()
     return {row["name"]: row for row in rows}
 
 
@@ -617,8 +637,15 @@ def published_catalog(db, source, names):
             WHERE revision_id = %s AND product = ANY(%s::text[])
         )
         SELECT hits.external_id, record.normalized->'containers' AS containers
-        FROM hits JOIN catalog_records AS record USING (revision_id, external_id)
-        WHERE record.normalized->>'state' = 'PUBLISHED'
+        FROM hits
+        JOIN LATERAL (
+            SELECT normalized
+            FROM catalog_records
+            WHERE revision_id = hits.revision_id AND external_id = hits.external_id
+              AND normalized->>'state' = 'PUBLISHED'
+            -- Keep the lookup keyed by each hit instead of scanning the entire catalog.
+            OFFSET 0
+        ) AS record ON true
     """, (source["cve"]["id"], sorted(names))).fetchall()
 
 

@@ -8,6 +8,7 @@ var inventory = {
     netbios_name: network.ComputerName,
     manager: "registry+wmi",
     software: [],
+    software_coverage: {},
     updates: [],
     services: [],
     local_accounts: [],
@@ -108,7 +109,7 @@ try {
     WScript.Quit(2);
 }
 
-function readRegistry(view) {
+function readRegistry(view, userState) {
     var context = WScript.CreateObject("WbemScripting.SWbemNamedValueSet");
     context.Add("__ProviderArchitecture", view);
     context.Add("__RequiredArchitecture", true);
@@ -116,11 +117,12 @@ function readRegistry(view) {
     var registry = locator.ConnectServer(".", "root\\default", "", "", "", "", 0, context);
     var provider = registry.Get("StdRegProv");
     var hklm = 0x80000002;
+    var hku = 0x80000003;
     var path = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall";
 
-    function call(method, key, name) {
+    function call(hive, method, key, name) {
         var args = provider.Methods_.Item(method).InParameters.SpawnInstance_();
-        args.hDefKey = hklm;
+        args.hDefKey = hive;
         args.sSubKeyName = key;
         if (name) { args.sValueName = name; }
         var result = provider.ExecMethod_(method, args, 0, context);
@@ -129,44 +131,148 @@ function readRegistry(view) {
         return result;
     }
 
-    function readValue(key, names, types, valueName, limit) {
+    function readValue(hive, key, names, types, valueName, limit) {
         for (var i = 0; i < names.length; i++) {
             if (String(names[i]).toLowerCase() !== valueName.toLowerCase()) { continue; }
             var method = types[i] === 1 ? "GetStringValue" : types[i] === 2 ? "GetExpandedStringValue" : "";
-            var value = method ? call(method, key, names[i]) : null;
+            var value = method ? call(hive, method, key, names[i]) : null;
             return value === null ? "" : text(value.sValue, limit);
         }
         return "";
     }
 
-    var result = call("EnumKey", path);
-    if (result === null) { return; }
-    var keys = variantArray(result.sNames);
-    var failed = false;
-    for (var i = 0; i < keys.length; i++) {
-        var key = path + "\\" + keys[i];
-        try {
-            var values = call("EnumValues", key);
-            if (values === null) { continue; }
-            var names = variantArray(values.sNames);
-            var types = variantArray(values.Types);
-            var name = readValue(key, names, types, "DisplayName", 320);
-            if (name) {
-                inventory.software.push({name: name, version: readValue(key, names, types, "DisplayVersion", 160),
-                    vendor: readValue(key, names, types, "Publisher", 320),
-                    source: "registry", scope: "machine", reference: key, registry_view: view});
-            }
-        } catch (error) {
-            failed = true;
-        }
+    function keys(hive, key) {
+        var result = call(hive, "EnumKey", key);
+        return result === null ? [] : variantArray(result.sNames);
     }
-    if (failed) { throw new Error("Incomplete registry enumeration"); }
+
+    function readUninstall(hive, prefix, source, scope) {
+        var names = keys(hive, prefix);
+        var failed = false;
+        for (var i = 0; i < names.length; i++) {
+            var key = prefix + "\\" + names[i];
+            try {
+                var values = call(hive, "EnumValues", key);
+                if (values === null) { continue; }
+                var propertyNames = variantArray(values.sNames);
+                var types = variantArray(values.Types);
+                var name = readValue(hive, key, propertyNames, types, "DisplayName", 320);
+                if (name) {
+                    inventory.software.push({name: name,
+                        version: readValue(hive, key, propertyNames, types, "DisplayVersion", 160),
+                        vendor: readValue(hive, key, propertyNames, types, "Publisher", 320),
+                        source: source, scope: scope, reference: key, registry_view: view});
+                    if (userState) { userState.records++; }
+                }
+            } catch (error) {
+                failed = true;
+                if (userState) { userState.errors++; }
+            }
+        }
+        if (failed && !userState) { throw new Error("Incomplete registry enumeration"); }
+    }
+
+    if (!userState) {
+        readUninstall(hklm, path, "registry", "machine");
+        return;
+    }
+    // Identify ordinary loaded user hives and record profiles that need another source.
+    var sidPattern = /^S-1-5-21-(?:[0-9]+-){3}[0-9]+$/i;
+    var loaded = keys(hku, "");
+    var registered = keys(hklm, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList");
+    var profiles = {};
+    for (var j = 0; j < registered.length; j++) {
+        if (sidPattern.test(registered[j])) { profiles[registered[j]] = false; }
+    }
+    for (var k = 0; k < loaded.length; k++) {
+        var sid = loaded[k];
+        if (!sidPattern.test(sid)) { continue; }
+        profiles[sid] = true;
+        readUninstall(hku, sid + "\\" + path, "user_registry", sid);
+    }
+    for (var profile in profiles) {
+        if (!Object.prototype.hasOwnProperty.call(profiles, profile)) { continue; }
+        userState.profiles++;
+        if (!profiles[profile]) { userState.profiles_unloaded++; }
+    }
 }
 
 readSection("registry32", inventory.software, function () { readRegistry(32); });
 if (inventory.architecture !== "x86" && inventory.architecture !== "unknown") {
     readSection("registry64", inventory.software, function () { readRegistry(64); });
 }
+var userRegistry = {status: "unavailable", records: 0, errors: 0, profiles: 0, profiles_unloaded: 0};
+var userViews = inventory.architecture === "x64" ? [32, 64] : [32];
+var completedViews = 0;
+for (var viewIndex = 0; viewIndex < userViews.length; viewIndex++) {
+    var viewState = {records: 0, errors: 0, profiles: 0, profiles_unloaded: 0};
+    try {
+        readRegistry(userViews[viewIndex], viewState);
+        completedViews++;
+    } catch (error) { viewState.errors++; }
+    userRegistry.records += viewState.records;
+    userRegistry.errors += viewState.errors;
+    userRegistry.profiles = Math.max(userRegistry.profiles, viewState.profiles);
+    userRegistry.profiles_unloaded = Math.max(userRegistry.profiles_unloaded, viewState.profiles_unloaded);
+}
+if (completedViews || userRegistry.records) {
+    userRegistry.status = userRegistry.errors || userRegistry.profiles_unloaded ? "partial" : "complete";
+}
+inventory.software_coverage.user_registry = userRegistry;
+// Windows Installer's read-only API includes per-user and per-machine registrations.
+var msi = {status: "unavailable", records: 0, errors: 0};
+function addMsiProduct(name, version, publisher, code, scope) {
+    name = text(name, 320);
+    if (!name) { msi.errors++; return; }
+    inventory.software.push({
+        name: name, source: "msi", reference: text(code, 80), scope: scope,
+        version: text(version, 160), vendor: text(publisher, 320)
+    });
+    msi.records++;
+}
+var installer;
+function optionalMsiPublisher(read) {
+    // ARPPUBLISHER is optional. A missing value must not discard an installed product.
+    try { return read(); }
+    catch (error) { return ""; }
+}
+try {
+    installer = WScript.CreateObject("WindowsInstaller.Installer");
+    var products = new Enumerator(installer.ProductsEx("", "S-1-1-0", 7));
+    for (; !products.atEnd(); products.moveNext()) {
+        try {
+            var product = products.item();
+            if (String(product.InstallProperty("State")) !== "5") { continue; }
+            addMsiProduct(product.InstallProperty("InstalledProductName"), product.InstallProperty("VersionString"),
+                optionalMsiPublisher(function () { return product.InstallProperty("Publisher"); }), product.ProductCode, "");
+        } catch (error) { msi.errors++; }
+    }
+    msi.status = msi.errors ? "partial" : "complete";
+} catch (error) {
+    msi.errors++;
+    msi.status = msi.records ? "partial" : "unavailable";
+}
+if (installer && msi.status === "unavailable") {
+    // Older Installer versions can enumerate registrations visible to the current user.
+    try {
+        var codes = new Enumerator(installer.Products);
+        for (; !codes.atEnd(); codes.moveNext()) {
+            try {
+                var current = String(codes.item());
+                if (Number(installer.ProductState(current)) !== 5) { continue; }
+                addMsiProduct(installer.ProductInfo(current, "InstalledProductName"),
+                    installer.ProductInfo(current, "VersionString"),
+                    optionalMsiPublisher(function () { return installer.ProductInfo(current, "Publisher"); }),
+                    current, "machine/current-user");
+            } catch (error) { msi.errors++; }
+        }
+        msi.status = "partial";
+    } catch (error) {
+        msi.errors++;
+        if (msi.records) { msi.status = "partial"; }
+    }
+}
+inventory.software_coverage.msi = msi;
 readSection("updates", inventory.updates, function () {
     query("SELECT HotFixID FROM Win32_QuickFixEngineering", function (row) {
         var id = text(field(row, "HotFixID"), 80);
@@ -174,9 +280,17 @@ readSection("updates", inventory.updates, function () {
     });
 });
 readSection("services", inventory.services, function () {
-    query("SELECT Name, DisplayName, State, StartMode FROM Win32_Service", function (row) {
-        inventory.services.push({name: text(field(row, "Name"), 256), display_name: text(field(row, "DisplayName"), 256),
-            state: text(field(row, "State"), 40), start_mode: text(field(row, "StartMode"), 40)});
+    query("SELECT Name, DisplayName, State, StartMode, StartName, PathName, ProcessId FROM Win32_Service", function (row) {
+        var name = text(field(row, "Name"), 256), display = text(field(row, "DisplayName"), 256);
+        var command = text(field(row, "PathName"), 512);
+        var binary = /^\s*"?([^"]+?\.exe)(?:"|\s|$)/i.exec(command);
+        var state = text(field(row, "State"), 40);
+        inventory.services.push({name: name, display_name: display, state: state,
+            start_mode: text(field(row, "StartMode"), 40), identity: text(field(row, "StartName"), 256),
+            binary: binary ? binary[1] : "", pid: Number(field(row, "ProcessId"))});
+        if (display && name) {
+            inventory.software.push({name: display, source: "services", reference: name, scope: state});
+        }
     });
 });
 if (inventory.role === "domain_controller") {
@@ -221,4 +335,307 @@ if (!environment("PROCESSOR_ARCHITEW6432")) {
         }
     } catch (error) { /* The file system provider is unavailable. */ }
 }
-WScript.Echo(json(inventory));
+
+function readLocalFiles() {
+    var state = {
+        status: "unavailable", records: 0, errors: 0, roots: [], all_local_disks: true,
+        files_seen: 0, directories_seen: 0, binaries_seen: 0, reparse_skipped: 0
+    };
+    try {
+        var filesystem = WScript.CreateObject("Scripting.FileSystemObject");
+        var drives = new Enumerator(filesystem.Drives);
+        var stack = [];
+        for (; !drives.atEnd(); drives.moveNext()) {
+            var drive = drives.item();
+            if (Number(drive.DriveType) !== 2) { continue; }
+            if (!drive.IsReady) { state.errors++; continue; }
+            var root = String(drive.Path) + "\\";
+            stack.push(root);
+            state.roots.push(root);
+        }
+        while (stack.length) {
+            var path = stack.pop();
+            try {
+                var directory = filesystem.GetFolder(path);
+                state.directories_seen++;
+                var subfolders = new Enumerator(directory.SubFolders);
+                for (; !subfolders.atEnd(); subfolders.moveNext()) {
+                    var child = subfolders.item();
+                    if (Number(child.Attributes) & 1024) { state.reparse_skipped++; }
+                    else { stack.push(String(child.Path)); }
+                }
+                var files = new Enumerator(directory.Files);
+                for (; !files.atEnd(); files.moveNext()) {
+                    var item = files.item();
+                    state.files_seen++;
+                    if (Number(item.Attributes) & 1024) { state.reparse_skipped++; continue; }
+                    if (!/\.(exe|dll|sys|ocx|cpl|scr|com)$/i.test(String(item.Name))) { continue; }
+                    state.binaries_seen++;
+                    try {
+                        var version = text(filesystem.GetFileVersion(item.Path), 160);
+                        if (!version) { continue; }
+                        if (String(item.Path).length > 384) {
+                            state.limited = true;
+                            continue;
+                        }
+                        inventory.software.push({name: text(item.Name, 320), version: version,
+                            source: "files", reference: String(item.Path)});
+                        state.records++;
+                    } catch (error) { state.errors++; }
+                }
+            } catch (error) { state.errors++; }
+        }
+        if (state.directories_seen) { state.status = state.errors || state.limited ? "partial" : "complete"; }
+    } catch (error) {
+        state.errors++;
+        if (state.directories_seen) { state.status = "partial"; }
+    }
+    return state;
+}
+
+// Use the same signed-snapshot envelope as PowerShell while retaining the
+// legacy format for existing callers. Stock XP and 7 only need cscript.exe.
+function offlineSnapshot() {
+    var sections = {};
+    var filesystem = WScript.CreateObject("Scripting.FileSystemObject");
+    var nativeSystem = shell.ExpandEnvironmentStrings("%WINDIR%\\System32");
+
+    function collect(name, read) {
+        try { sections[name] = read(); }
+        catch (error) { sections[name] = {status: "unavailable", reason: "read_error"}; }
+    }
+    function evidence(value, partial) {
+        return {status: partial ? "partial" : "collected", value: value};
+    }
+    function sectionRows(statement, convert) {
+        var rows = [];
+        query(statement, function (row) { rows.push(convert(row)); });
+        return rows;
+    }
+    function utcNow() {
+        var now = new Date();
+        function two(n) { return ("0" + n).slice(-2); }
+        return now.getUTCFullYear() + "-" + two(now.getUTCMonth() + 1) + "-" + two(now.getUTCDate()) + "T" +
+            two(now.getUTCHours()) + ":" + two(now.getUTCMinutes()) + ":" + two(now.getUTCSeconds()) + "Z";
+    }
+    function putRegistryEvidence(name, flags) {
+        var count = 0;
+        for (var key in flags) { if (flags[key] !== null) { count++; } }
+        sections[name] = count ? evidence(flags, true) : {status: "unavailable"};
+    }
+    function collectPasswordPolicy() {
+        var prefix = filesystem.BuildPath(filesystem.GetSpecialFolder(2), filesystem.GetTempName());
+        var cfg = prefix + ".inf", log = prefix + ".log", stream;
+        try {
+            var command = '"' + filesystem.BuildPath(nativeSystem, "secedit.exe") +
+                '" /export /cfg "' + cfg + '" /areas SECURITYPOLICY /log "' + log + '" /quiet';
+            var exitCode = shell.Run(command, 0, true);
+            stream = filesystem.OpenTextFile(cfg, 1, false, -1);
+            var fields = /^(MinimumPasswordAge|MaximumPasswordAge|MinimumPasswordLength|PasswordComplexity|PasswordHistorySize|LockoutBadCount|ResetLockoutCount|LockoutDuration|ClearTextPassword)\s*=\s*(-?\d+)\s*$/;
+            var values = {}, count = 0, match;
+            while (!stream.AtEndOfStream) {
+                match = fields.exec(stream.ReadLine().replace(/^\s+/, ""));
+                if (match && typeof values[match[1]] === "undefined") {
+                    values[match[1]] = Number(match[2]);
+                    count++;
+                }
+            }
+            if (count) { return evidence({source: "secedit /export", values: values}, exitCode !== 0 || count < 9); }
+        } catch (error) {
+            // The local net accounts command can report a subset without an export.
+        } finally {
+            if (stream) { stream.Close(); }
+            if (filesystem.FileExists(cfg)) { filesystem.DeleteFile(cfg); }
+            if (filesystem.FileExists(log)) { filesystem.DeleteFile(log); }
+        }
+        var output = prefix + ".txt", reader;
+        try {
+            var cmd = '"' + filesystem.BuildPath(nativeSystem, "cmd.exe") + '" /d /s /c ""' +
+                filesystem.BuildPath(nativeSystem, "net.exe") + '" accounts > "' + output + '""';
+            if (shell.Run(cmd, 0, true) !== 0) { throw new Error("net accounts failed"); }
+            // External console programs write in the OEM code page, not the Windows ANSI code page.
+            var oem = shell.RegRead("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage\\OEMCP");
+            reader = WScript.CreateObject("ADODB.Stream");
+            reader.Type = 2;
+            reader.Charset = "cp" + oem;
+            reader.Open();
+            reader.LoadFromFile(output);
+            var rows = reader.ReadText().split(/\r?\n/);
+            var names = {
+                "minimum password age (days)": "MinimumPasswordAge",
+                "\u043c\u0438\u043d\u0438\u043c\u0430\u043b\u044c\u043d\u044b\u0439 \u0441\u0440\u043e\u043a \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u044f \u043f\u0430\u0440\u043e\u043b\u044f (\u0434\u043d\u0435\u0439)": "MinimumPasswordAge",
+                "maximum password age (days)": "MaximumPasswordAge",
+                "\u043c\u0430\u043a\u0441\u0438\u043c\u0430\u043b\u044c\u043d\u044b\u0439 \u0441\u0440\u043e\u043a \u0434\u0435\u0439\u0441\u0442\u0432\u0438\u044f \u043f\u0430\u0440\u043e\u043b\u044f (\u0434\u043d\u0435\u0439)": "MaximumPasswordAge",
+                "minimum password length": "MinimumPasswordLength",
+                "\u043c\u0438\u043d\u0438\u043c\u0430\u043b\u044c\u043d\u0430\u044f \u0434\u043b\u0438\u043d\u0430 \u043f\u0430\u0440\u043e\u043b\u044f": "MinimumPasswordLength",
+                "length of password history maintained": "PasswordHistorySize",
+                "\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u043d\u0435\u043f\u043e\u0432\u0442\u043e\u0440\u044f\u044e\u0449\u0438\u0445\u0441\u044f \u043f\u0430\u0440\u043e\u043b\u0435\u0439": "PasswordHistorySize",
+                "lockout threshold": "LockoutBadCount",
+                "\u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432\u043a\u0430 \u043f\u043e\u0441\u043b\u0435 \u043e\u0448\u0438\u0431\u043e\u043a \u0432\u0432\u043e\u0434\u0430 \u043f\u0430\u0440\u043e\u043b\u044f": "LockoutBadCount",
+                "lockout duration (minutes)": "LockoutDuration",
+                "\u0434\u043b\u0438\u0442\u0435\u043b\u044c\u043d\u043e\u0441\u0442\u044c \u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432\u043a\u0438 (\u043c\u0438\u043d\u0443\u0442)": "LockoutDuration",
+                "lockout observation window (minutes)": "ResetLockoutCount",
+                "\u0441\u0431\u0440\u043e\u0441 \u0441\u0447\u0435\u0442\u0447\u0438\u043a\u0430 \u0431\u043b\u043e\u043a\u0438\u0440\u043e\u0432\u043e\u043a \u0447\u0435\u0440\u0435\u0437 (\u043c\u0438\u043d\u0443\u0442)": "ResetLockoutCount"
+            };
+            var observed = {}, observedCount = 0;
+            for (var index = 0; index < rows.length; index++) {
+                var parts = /^\s*([^:]+?)\s*:\s*(.*?)\s*$/.exec(rows[index].toLowerCase().replace(/\u0451/g, "\u0435"));
+                if (!parts || !Object.prototype.hasOwnProperty.call(names, parts[1])) { continue; }
+                var name = names[parts[1]], value = parts[2];
+                if ((name === "LockoutBadCount" || name === "PasswordHistorySize") &&
+                        /^(never|none|\u043d\u0438\u043a\u043e\u0433\u0434\u0430|\u043d\u0435\u0442)$/.test(value)) { value = "0"; }
+                if (name === "MaximumPasswordAge" &&
+                        /^(unlimited|never|\u043d\u0438\u043a\u043e\u0433\u0434\u0430|\u043d\u0435\u043e\u0433\u0440\u0430\u043d\u0438\u0447\u0435\u043d\u043d\u043e)$/.test(value)) { value = "-1"; }
+                if (/^-?\d+$/.test(value)) { observed[name] = Number(value); observedCount++; }
+            }
+            if (!observedCount) { throw new Error("No account policy data"); }
+            return evidence({source: "net accounts (local policy)", values: observed}, true);
+        } finally {
+            if (reader && reader.State) { reader.Close(); }
+            if (filesystem.FileExists(output)) { filesystem.DeleteFile(output); }
+        }
+    }
+
+    inventory.os_source = "wmi";
+    inventory.product_type = ({workstation: 1, domain_controller: 2, server: 3})[inventory.role] || 0;
+    inventory.warnings = inventory.coverage.updates === "unavailable" ? ["updates_unavailable"] : [];
+    var registryStates = [inventory.coverage.registry32];
+    if (inventory.coverage.registry64) { registryStates.push(inventory.coverage.registry64); }
+    var available = 0, complete = 0, records = 0, i;
+    for (i = 0; i < registryStates.length; i++) {
+        if (registryStates[i] !== "unavailable") { available++; }
+        if (registryStates[i] === "collected") { complete++; }
+    }
+    for (i = 0; i < inventory.software.length; i++) {
+        if (inventory.software[i].source === "registry") { records++; }
+    }
+    inventory.software_coverage.registry = {records: records,
+        status: complete === registryStates.length ? "complete" : available ? "partial" : "unavailable"};
+    inventory.software_coverage.services = {records: inventory.services.length,
+        status: inventory.coverage.services === "collected" ? "complete" : inventory.coverage.services};
+
+    sections.build = evidence({version: inventory.release, build: inventory.build,
+        service_pack: inventory.service_pack, revision: inventory.revision}, false);
+    sections.system_files = inventory.system_files.length ?
+        evidence({files: inventory.system_files}, true) : {status: "unavailable"};
+    var serviceEntries = [], accounts = [], item, rid, defender = null;
+    for (i = 0; i < inventory.services.length; i++) {
+        item = inventory.services[i];
+        serviceEntries.push({name: item.name, display: item.display_name, state: item.state, startup: item.start_mode,
+            identity: item.identity, binary: item.binary, pid: item.pid});
+        if (item.name.toLowerCase() === "windefend") { defender = item; }
+    }
+    for (i = 0; i < inventory.local_accounts.length; i++) {
+        item = inventory.local_accounts[i];
+        rid = /-(\d+)$/.exec(item.sid);
+        accounts.push({name: item.name, sid: item.sid, enabled: typeof item.disabled === "boolean" ? !item.disabled : null,
+            locked: item.locked, password_expires_flag: item.password_expires, password_required: item.password_required,
+            builtin_rid: rid ? Number(rid[1]) : null});
+    }
+    sections.services = {status: inventory.coverage.services, value: {entries: serviceEntries}};
+    if (inventory.coverage.services === "collected") {
+        sections.defender = evidence({installed: defender !== null, source: "Win32_Service",
+            service_state: defender ? defender.state : null, start_mode: defender ? defender.start_mode : null},
+            defender !== null);
+    }
+    sections.local_accounts = {status: inventory.coverage.local_accounts, value: {accounts: accounts}};
+    putRegistryEvidence("smb", inventory.configuration.smb);
+    putRegistryEvidence("remote_desktop", inventory.configuration.remote_desktop);
+    var policy = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System\\";
+    if (parseInt(inventory.release, 10) >= 6) {
+        putRegistryEvidence("uac", {enabled: registryFlag(policy + "EnableLUA"),
+            secure_desktop: registryFlag(policy + "PromptOnSecureDesktop"),
+            prompt: registryNumber(policy + "ConsentPromptBehaviorAdmin")});
+    }
+    collect("password_policy", collectPasswordPolicy);
+    collect("firewall", function () {
+        if (parseInt(inventory.release, 10) < 6) {
+            var profile = WScript.CreateObject("HNetCfg.FwMgr").LocalPolicy.CurrentProfile;
+            return evidence({profiles: [{name: profile.Type === 0 ? "Domain" : "Standard",
+                enabled: profile.FirewallEnabled, exceptions_allowed: !profile.ExceptionsNotAllowed}]}, false);
+        }
+        var firewall = WScript.CreateObject("HNetCfg.FwPolicy2");
+        var profiles = [], names = ["Domain", "Private", "Public"];
+        for (var index = 0; index < names.length; index++) {
+            profiles.push({name: names[index], enabled: firewall.FirewallEnabled(1 << index)});
+        }
+        return evidence({profiles: profiles}, false);
+    });
+    collect("hardware", function () {
+        var systems = sectionRows("SELECT Manufacturer, Model, TotalPhysicalMemory FROM Win32_ComputerSystem", function (row) {
+            return {manufacturer: text(field(row, "Manufacturer"), 200), model: text(field(row, "Model"), 200),
+                memory: Number(field(row, "TotalPhysicalMemory"))};
+        });
+        if (!systems.length) { throw new Error("No hardware data"); }
+        var system = systems[0];
+        system.processors = sectionRows("SELECT Name FROM Win32_Processor", function (row) {
+            return {name: text(field(row, "Name"), 200)};
+        });
+        system.disks = sectionRows("SELECT Model, Size FROM Win32_DiskDrive", function (row) {
+            return {model: text(field(row, "Model"), 200), size: Number(field(row, "Size"))};
+        });
+        system.interfaces = sectionRows("SELECT Description, IPAddress, DHCPEnabled FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=True", function (row) {
+            return {description: text(field(row, "Description"), 200),
+                addresses: variantArray(field(row, "IPAddress")), dhcp: field(row, "DHCPEnabled")};
+        });
+        return evidence(system, true);
+    });
+    collect("processes", function () {
+        var rows = sectionRows("SELECT Name, ProcessId, ParentProcessId, ExecutablePath FROM Win32_Process", function (row) {
+            return {name: text(field(row, "Name"), 256), pid: Number(field(row, "ProcessId")),
+                parent: Number(field(row, "ParentProcessId")), path: text(field(row, "ExecutablePath"), 384)};
+        });
+        return evidence({total: rows.length, entries: rows}, true);
+    });
+    collect("tcp", function () {
+        var netstat = shell.Exec('"' + filesystem.BuildPath(nativeSystem, "netstat.exe") + '" -ano');
+        var output = netstat.StdOut.ReadAll();
+        for (var attempt = 0; netstat.Status === 0 && attempt < 10; attempt++) { WScript.Sleep(25); }
+        if (netstat.Status !== 1 || netstat.ExitCode !== 0) { throw new Error("netstat failed"); }
+        var tcp = [], udp = [], socket, end;
+        var lines = output.split(/\r?\n/);
+        for (var index = 0; index < lines.length; index++) {
+            var fields = lines[index].replace(/^\s+|\s+$/g, "").split(/\s+/);
+            var protocol = fields[0];
+            if ((protocol !== "TCP" && protocol !== "UDP") || fields.length < 4) { continue; }
+            end = /^(.+):(\d+)$/.exec(fields[1]);
+            // The foreign endpoint of a listener has port zero, independent of display language.
+            if (!end || (protocol === "TCP" && !/:0$/.test(fields[2]))) { continue; }
+            socket = {ip: end[1].replace(/^\[|\]$/g, ""), port: Number(end[2]),
+                pid: Number(fields[fields.length - 1])};
+            if (socket.port > 0) { (protocol === "TCP" ? tcp : udp).push(socket); }
+        }
+        sections.udp = evidence({entries: udp}, false);
+        return evidence({entries: tcp}, false);
+    });
+    return {format: "auditledger-windows-offline/1", platform: "windows", inventory: inventory,
+        sections: sections, captured_at: utcNow(), netbios_name: inventory.netbios_name,
+        dns_name: inventory.dns_name || null};
+}
+
+var snapshot = false, includeFiles = false, outputPath = "";
+for (var argument = 0; argument < WScript.Arguments.length; argument++) {
+    var option = WScript.Arguments.Item(argument);
+    if (option === "--snapshot") { snapshot = true; }
+    else if (option === "--files") { includeFiles = true; }
+    else if (option === "--output" && argument + 1 < WScript.Arguments.length) {
+        outputPath = WScript.Arguments.Item(++argument);
+    } else {
+        WScript.StdErr.WriteLine("Expected --snapshot, --files or --output followed by a destination.");
+        WScript.Quit(3);
+    }
+}
+if (includeFiles) {
+    inventory.software_coverage.files = readLocalFiles();
+}
+var serialized = json(snapshot ? offlineSnapshot() : inventory);
+if (outputPath) {
+    var destination = WScript.CreateObject("Scripting.FileSystemObject");
+    var pending = outputPath + "." + destination.GetTempName();
+    var outputFile = destination.CreateTextFile(pending, false, false);
+    try { outputFile.Write(serialized); }
+    finally { outputFile.Close(); }
+    destination.MoveFile(pending, outputPath);
+} else {
+    WScript.Echo(serialized);
+}

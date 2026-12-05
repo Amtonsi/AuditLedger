@@ -3,9 +3,12 @@
 {% block workspace %}
 {% if can_manage %}<script src="{{ url_for('static', path='/task-editor.js') }}" defer></script>{% endif %}
 {% set path = "/projects/" ~ project.id ~ "/tasks" %}
+{% macro run_status(status, empty_collection) -%}
+  {{ "Снимки не получены" if status == "completed" and empty_collection else operation_labels[status] }}
+{%- endmacro %}
 {% macro report_links(operation) %}
-  {% for format in ("pdf", "xml", "html") %}<a href="{{ path }}/reports/{{ operation }}?format={{ format }}">Скачать {{ format | upper }}</a>{% endfor %}
-  {% if report_encryption_available() %}<a href="{{ path }}/reports/{{ operation }}?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
+  {% for format in ("pdf", "xml", "html") %}<a href="{{ path }}/reports/{{ operation }}?format={{ format }}">Скачать {{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}
+  {% if report_encryption_available() and not report_encryption_required() %}<a href="{{ path }}/reports/{{ operation }}?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
 {% endmacro %}
 {% macro inventory_group_form(group=none) %}
   {% if group and group.option in ('web-winrm', 'web-rpc', 'web-rpc-combined') and not web_winrm %}
@@ -93,9 +96,11 @@
 {% if task_deleted %}<p class="operations-note" role="status">Задание удалено из списка. История и отчёты доступны ниже.</p>{% endif %}
 {% if task_action_error %}<p class="alert" role="alert">{{ task_action_error }}</p>{% endif %}
 {% if selected %}
+{% set inventory_result = selected.result.managed_inventory if selected.result else none %}
+{% set empty_collection = inventory_result and inventory_result.received == 0 and not inventory_result.discovery_only %}
 <section class="panel operations-result" id="task-result" aria-labelledby="result-title">
   <header class="operations-section-title"><h2 id="result-title">Результат запуска</h2>
-    <span class="status {{ selected.status }}">{{ operation_labels[selected.status] }}</span></header>
+    <span class="status {{ 'unknown' if selected.status == 'completed' and empty_collection else selected.status }}">{{ run_status(selected.status, empty_collection) }}</span></header>
   {% if selected.payload.profile_name %}<p>Профиль оценки · {{ selected.payload.profile_name }}</p>{% endif %}
   {% if selected.payload.origin_snapshot_id %}
     <p>Пересчёт сохранённых фактов · <a href="/projects/{{ project.id }}/network/managed-inventory?report={{ selected.payload.origin_snapshot_id }}">Исходный снимок</a></p>
@@ -121,12 +126,15 @@
       </select>
     </label>
     <label>Формат<select name="format"><option value="pdf">PDF</option><option value="html">HTML</option></select></label>
-    <button class="secondary">Скачать по шаблону</button>
-    {% if report_encryption_available() %}<button class="secondary" name="encrypted" value="1">Скачать с шифрованием</button>{% endif %}
+    <button class="secondary">{{ "Скачать зашифрованный отчёт" if report_encryption_required() else "Скачать по шаблону" }}</button>
+    {% if report_encryption_available() and not report_encryption_required() %}<button class="secondary" name="encrypted" value="1">Скачать с шифрованием</button>{% endif %}
   </form>
   {% endif %}
   {% if selected.result.managed_inventory %}
   {% set inv = selected.result.managed_inventory %}
+  {% if selected.status == "completed" and empty_collection %}
+  <p class="alert" role="status">Инвентаризация не получена. Если узлы ответили, причины указаны в таблице результатов.</p>
+  {% endif %}
   {% if inv.origin_snapshot_id %}<p>Факты собраны · {{ inv.facts_captured_at }}</p>
   {% else %}
   <p>Группа · {{ inv.group }}</p>
@@ -158,7 +166,7 @@
   {% endif %}
   {% if inv.services %}
     <details open><summary>Метаданные сервисов · {{ inv.services | length }}</summary>
-    <ul>{% for service in inv.services %}<li><code>{{ service.asset }}</code> · {{ service.kind | upper }}
+    <ul>{% for service in inv.services %}<li><code>{{ service.asset }}</code> · {{ inventory_service_labels.get(service.kind, service.kind | upper) }}
       {% if service.port %}{{ service.port }}{% endif %} · {{ inventory_labels[service.status] }}
       {% for attempt in service.attempts %}<br><small>{{ attempt.endpoint }} · {{ inventory_labels[attempt.status] }}</small>{% endfor %}
       {% if service.product %} · {{ service.product }} {{ service.version }}{% endif %}
@@ -173,7 +181,7 @@
       {% for row in inv.outcomes %}<tr><td><code>{{ row.asset }}</code></td>
         <td>{% if row.report %}<a href="/projects/{{ project.id }}/network/managed-inventory?report={{ row.report }}">{{ row.hostname }}</a>{% else %}{{ row.hostname }}{% endif %}</td>
         <td>{{ row.platform | default("—") | capitalize }}{% if row.transport %} · {{ row.transport | upper }}{% endif %}</td>
-        <td>{{ inventory_labels[row.status] }}{% if row.winrm_status in ('unavailable', 'denied') and row.transport != 'winrm' %}<br><small>WinRM HTTPS · {{ inventory_labels[row.winrm_status] }}. Выбран {{ {'ssh': 'OpenSSH', 'winrm-http': 'WinRM HTTP с Kerberos'}.get(row.transport, 'WMI/RPC') }}.</small>{% endif %}{% if row.ssh_status in ('unavailable', 'denied') and row.transport != 'ssh' %}<br><small>OpenSSH · {{ inventory_labels[row.ssh_status] }}.</small>{% endif %}{% if row.detail %}<br><small>{{ row.detail }}</small>{% endif %}</td></tr>{% endfor %}
+        <td>{{ inventory_labels[row.status] }}{% if row.agent_status in agent_states %}<br><small>{{ agent_states[row.agent_status] }}</small>{% endif %}{% if row.winrm_status in ('unavailable', 'denied') and row.transport != 'winrm' %}<br><small>WinRM HTTPS · {{ inventory_labels[row.winrm_status] }}. Выбран {{ {'ssh': 'OpenSSH', 'winrm-http': 'WinRM HTTP с Kerberos'}.get(row.transport, 'WMI/RPC') }}.</small>{% endif %}{% if row.ssh_status in ('unavailable', 'denied') and row.transport != 'ssh' %}<br><small>OpenSSH · {{ inventory_labels[row.ssh_status] }}.</small>{% endif %}{% if row.detail %}<br><small>{{ row.detail }}</small>{% endif %}</td></tr>{% endfor %}
     </tbody></table>
   </div>
   {% elif inv.phase == "discovery" %}<p>Идёт обнаружение узлов · {{ inv.discovery or "DNS" }}.</p>
@@ -256,11 +264,11 @@
     <ul class="workspace-list">{% for task in tasks %}
       <li class="operations-task">
         <header><h3>{{ task.name }}</h3>
-        {% if task.last_id %}<a class="status {{ task.status }}" href="{{ path }}?operation={{ task.last_id }}#task-result">{% if task.audit_setup_error %}Последний запуск · {% endif %}{{
+        {% if task.last_id %}<a class="status {{ task.status }}{% if task.status == 'completed' and task.empty_collection %} unknown{% endif %}" href="{{ path }}?operation={{ task.last_id }}#task-result">{% if task.audit_setup_error %}Последний запуск · {% endif %}{{
           "Ждёт окна" if task.status == "queued" and task.waiting_window else
           "Ждёт предварительное задание" if task.status == "queued" and task.waiting_dependency else
           "Ждёт эксклюзивного запуска" if task.status == "queued" and task.waiting_exclusive else
-          operation_labels[task.status] }}</a>{% endif %}</header>
+          run_status(task.status, task.empty_collection) }}</a>{% endif %}</header>
         {% if task.predecessor_name %}<p>После задания «{{ task.predecessor_name }}»</p>{% endif %}
         {% if task.exclusive %}<p>Эксклюзивный запуск</p>{% endif %}
         <p>{{ modes[task.effective_mode] }} · {{ task.scope or ("Разрешённые узлы группы" if task.effective_mode == "managed_inventory" else "Весь проект") }}
@@ -277,7 +285,11 @@
           <a href="{{ path }}?edit={{ task.id }}#task-create">Изменить</a>
           {% if task.status in ("queued", "running") %}
             {% if task.status == "queued" %}
-            <form method="post" action="{{ path }}/{{ task.id }}/cancel"><input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary">Снять с очереди</button></form>
+            <form method="post" action="{{ path }}/{{ task.id }}/cancel">
+              <input type="hidden" name="csrf" value="{{ user.csrf }}">
+              <input type="hidden" name="operation_id" value="{{ task.last_id }}">
+              <button class="secondary">Снять с очереди</button>
+            </form>
             {% endif %}
           {% elif task.audit_setup_error %}
           <button type="button" class="secondary" disabled aria-describedby="audit-setup-{{ task.id }}">Запустить</button>
@@ -351,13 +363,14 @@
       {{ inventory_group_form(group_draft if group_draft and not group_draft.id else none) }}
     </details>
     {% endif %}
-    <details id="task-subnets" class="task-window-editor">
+    <details id="task-subnets" class="task-window-editor"{% if subnet_error %} open{% endif %}>
       <summary>Настроить список подсетей</summary>
       <form method="post" action="{{ path }}/subnets" class="stack">
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
         <label for="task-subnet-list">Подсети проекта</label>
-        <textarea id="task-subnet-list" name="subnets" rows="4" maxlength="4096" aria-describedby="subnet-list-help" placeholder="192.0.2.0/26">{{ project.subnet_presets | join('\n') }}</textarea>
+        <textarea id="task-subnet-list" name="subnets" rows="4" maxlength="4096" aria-describedby="subnet-list-help{% if subnet_error %} subnet-list-error{% endif %}"{% if subnet_error %} aria-invalid="true"{% endif %} placeholder="192.0.2.0/26">{{ subnet_draft if subnet_draft is not none else project.subnet_presets | join('\n') }}</textarea>
         <small id="subnet-list-help">По одной подсети CIDR в строке. Для сетевой инвентаризации выбранная область должна входить в сети группы.</small>
+        {% if subnet_error %}<p id="subnet-list-error" class="alert" role="alert">{{ subnet_error }}</p>{% endif %}
         <button class="secondary">Сохранить подсети</button>
       </form>
     </details>
@@ -409,7 +422,7 @@
       </select>
       <label for="task-scope">Область по IP</label>
       <input id="task-scope" name="scope" value="{{ draft.get('scope', '') }}" maxlength="128" placeholder="Например, 10.20.1.0/24" aria-describedby="scope-help">
-      <small id="scope-help">{% if inventory_groups or project.subnet_presets %}Выбранная подсеть имеет приоритет над введённым IP. {% endif %}Можно указать IP, подсеть или диапазон. Пустое поле использует доверенный реестр RPC или единственную разрешённую подсеть группы.</small>
+      <small id="scope-help">{% if inventory_groups or project.subnet_presets %}Подсеть из списка подставляется в поле. Ввод вручную отменяет выбор из списка. <noscript>При выключенном JavaScript выбранная подсеть имеет приоритет.</noscript> {% endif %}Можно указать IP, подсеть или диапазон. Пустое поле использует доверенный реестр RPC или единственную разрешённую подсеть группы.</small>
       {% if not project.training %}<label for="task-platform">Платформа</label>
       <select id="task-platform" name="platform" aria-describedby="platform-help">
         <option value="any">Любая из настроенных</option>
@@ -477,7 +490,7 @@
     <thead><tr><th scope="col">Задание</th><th scope="col">Статус</th><th scope="col">Поставлено в очередь</th><th scope="col">Завершено</th></tr></thead>
     <tbody>{% for run in runs %}<tr>
       <td><a href="{{ path }}?operation={{ run.id }}#task-result">{{ run.name }}</a></td>
-      <td><span class="status {{ run.status }}">{{ operation_labels[run.status] }}</span></td>
+      <td><span class="status {{ 'unknown' if run.status == 'completed' and run.empty_collection else run.status }}">{{ run_status(run.status, run.empty_collection) }}</span></td>
       <td><time datetime="{{ run.created_at.isoformat() }}">{{ run.created_at.strftime("%d.%m.%Y %H:%M %Z") }}</time></td>
       <td>{% if run.finished_at %}<time datetime="{{ run.finished_at.isoformat() }}">{{ run.finished_at.strftime("%d.%m.%Y %H:%M %Z") }}</time>{% else %}—{% endif %}</td>
     </tr>{% endfor %}</tbody>

@@ -90,7 +90,75 @@ function Read-SystemFileMetadata($Path) {
         throw
     } finally { $instance.Dispose() }
 }
-function Read-Registry($Method, $Path, $Name) {
+function Write-RpcRootFileEvidence {
+    $roots = [Collections.Generic.List[string]]::new()
+    $files = [Collections.Generic.List[object]]::new()
+    $read = 0
+    $errors = 0
+    $budget = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $disks = @(Read-WmiFact 'Win32_LogicalDisk' 'DeviceID' 'DriveType=3')
+        foreach ($disk in $disks) {
+            $drive = $disk.DeviceID
+            if ($drive -notmatch '\A[A-Za-z]:\z' -or $budget.Elapsed.TotalSeconds -ge 6) { continue }
+            try {
+                # Scope the provider to the root of a local fixed drive.
+                foreach ($file in (Read-WmiFact 'CIM_DataFile' ('Name','Version','Extension') "Drive='$drive' AND Path='\\'")) {
+                    if (-not $file.Name -or [IO.Path]::GetDirectoryName([string]$file.Name) -ne "$drive\") { continue }
+                    if ($file.Version -and $file.Extension -in 'exe','dll','sys','ocx','cpl','scr','com') {
+                        $files.Add(@{name=[IO.Path]::GetFileName([string]$file.Name); version=[string]$file.Version;
+                            source='files'; reference=[string]$file.Name; scope='WMI:CIM_DataFile (drive root)'})
+                    }
+                }
+                $roots.Add("$drive\")
+                $read++
+            } catch { $errors++ }
+        }
+    } catch { $errors++ }
+    $result = @{software=$files.ToArray(); coverage=@{
+        status=$(if ($read) {'partial'} else {'unavailable'}); records=$files.Count;
+        errors=$errors; roots=$roots.ToArray(); limited=$true
+    }}
+    [Console]::WriteLine('AUDIT_RPC_ROOT_FILES ' + ($result | ConvertTo-Json -Depth 5 -Compress))
+    [Console]::Out.Flush()
+}
+function Write-RpcDirectoryFileEvidence([string]$WindowsDirectory) {
+    if ($WindowsDirectory -notmatch '\A[A-Za-z]:\\[\p{L}\p{N}_. -]+(?:\\[\p{L}\p{N}_. -]+)*\z' -or
+        $WindowsDirectory -match '[. ](?:\\|\z)') { return }
+    $drive = $WindowsDirectory.Substring(0,2)
+    $files = [Collections.Generic.List[object]]::new()
+    $directories = [Collections.Generic.List[object]]::new()
+    $budget = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($relative in 'System32\drivers','System32') {
+        $directory = $WindowsDirectory + '\' + $relative
+        $entry = @{path=$directory; status='skipped'; records=0}
+        if ($budget.Elapsed.TotalSeconds -lt 12) {
+            $wqlPath = ($directory.Substring(2) + '\').Replace('\','\\')
+            try {
+                # Query only direct children in a known local system directory.
+                Read-WmiFact 'CIM_DataFile' ('Name','Version','Extension') "Drive='$drive' AND Path='$wqlPath'" |
+                    ForEach-Object {
+                        if ($budget.Elapsed.TotalSeconds -ge 12) { throw [TimeoutException]::new() }
+                        if ($_.Name -and [IO.Path]::GetDirectoryName([string]$_.Name) -eq $directory -and
+                            $_.Version -and $_.Extension -in 'exe','dll','sys','ocx','cpl','scr','com') {
+                            $files.Add(@{name=[IO.Path]::GetFileName([string]$_.Name); version=[string]$_.Version;
+                                source='files'; reference=[string]$_.Name; scope='WMI:CIM_DataFile (system directory)'})
+                            $entry.records++
+                        }
+                    }
+                $entry.status = 'collected'
+            } catch {
+                $entry.status = if ($entry.records) {'partial'} else {'unavailable'}
+                $entry.reason = Probe-Failure $_
+            }
+        }
+        $directories.Add($entry)
+    }
+    $result = @{software=$files.ToArray(); directories=$directories.ToArray()}
+    [Console]::WriteLine('AUDIT_RPC_DIRECTORY_FILES ' + ($result | ConvertTo-Json -Depth 5 -Compress))
+    [Console]::Out.Flush()
+}
+function Read-Registry($Method, $Path, $Name, [uint32]$Hive=2147483650) {
     $provider = $providers['registry']
     if (-not $provider) {
         $scope = Get-AuditScope 'root\default'
@@ -99,7 +167,7 @@ function Read-Registry($Method, $Path, $Name) {
     }
     $arguments = $provider.GetMethodParameters($Method)
     try {
-        $arguments['hDefKey'] = [uint32]2147483650
+        $arguments['hDefKey'] = $Hive
         $arguments['sSubKeyName'] = $Path
         if ($Name) { $arguments['sValueName'] = $Name }
         $entry = $provider.InvokeMethod($Method, $arguments, $null)
@@ -112,8 +180,8 @@ function Read-Registry($Method, $Path, $Name) {
         } finally { $entry.Dispose() }
     } finally { $arguments.Dispose() }
 }
-function Read-RegistryValueTypes($Path) {
-    $description = Read-Registry 'EnumValues' $Path ''
+function Read-RegistryValueTypes($Path, [uint32]$Hive=2147483650) {
+    $description = Read-Registry 'EnumValues' $Path '' $Hive
     $types = @{}
     if ($null -eq $description.sNames -and $null -eq $description.Types) { return $types }
     if ($description.sNames.Count -ne $description.Types.Count) { throw 'Incomplete registry value metadata' }
@@ -122,14 +190,73 @@ function Read-RegistryValueTypes($Path) {
     }
     return $types
 }
-function Read-RegistryText($Path, $Name, $Types) {
+function Read-RegistryText($Path, $Name, $Types, [uint32]$Hive=2147483650) {
     if (-not $Types.ContainsKey($Name)) { return $null }
     $method = switch ($Types[$Name]) {
         1 { 'GetStringValue' }
         2 { 'GetExpandedStringValue' }
         default { throw 'Unexpected registry value type' }
     }
-    return (Read-Registry $method $Path $Name).sValue
+    return (Read-Registry $method $Path $Name $Hive).sValue
+}
+
+function Read-RpcProgramEntries($Paths, [uint32]$Hive, $Source, $Coverage) {
+    $duration = [Diagnostics.Stopwatch]::StartNew()
+    $entries = [Collections.Generic.List[object]]::new()
+    :Roots foreach ($base in $Paths) {
+        if ($duration.Elapsed.TotalSeconds -ge 8) { $Coverage.limited=$true; break }
+        try {
+            $keys=(Read-Registry 'EnumKey' $base '' $Hive).sNames
+            $Coverage.enumerated=$true
+        } catch { $Coverage.errors++; continue }
+        foreach ($key in $keys) {
+            if ($duration.Elapsed.TotalSeconds -ge 8 -or $entries.Count -ge 4096) {
+                $Coverage.limited=$true
+                break Roots
+            }
+            if ($Source -eq 'msi' -and $key -notmatch '\A[0-9A-Fa-f]{32}\z') { continue }
+            $path="$base\$key"
+            if ($Source -eq 'msi') { $path+='\InstallProperties' }
+            try {
+                $types=Read-RegistryValueTypes $path $Hive
+                $name=Read-RegistryText $path 'DisplayName' $types $Hive
+                if (-not $name) { continue }
+                $entries.Add(@{name=$name; source=$Source; reference=$path; version=(
+                    Read-RegistryText $path 'DisplayVersion' $types $Hive); vendor=(
+                    Read-RegistryText $path 'Publisher' $types $Hive)})
+            } catch { $Coverage.errors++ }
+        }
+    }
+    $Coverage.records=$entries.Count
+    $entries.ToArray()
+}
+
+function Write-RpcSoftwareEvidence {
+    $userCoverage=@{status='unavailable'; records=0; errors=0; profiles=0; profiles_unloaded=0}
+    $userEntries=@()
+    $sidPattern='\AS-1-5-21-(?:[0-9]+-){3}[0-9]+\z'
+    try {
+        $hku=[uint32]2147483651
+        $loaded=@((Read-Registry 'EnumKey' '' '' $hku).sNames | Where-Object { $_ -match $sidPattern })
+        $known=@((Read-Registry 'EnumKey' 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' '').sNames |
+            Where-Object { $_ -match $sidPattern })
+        $userCoverage.profiles=@($known + $loaded | Sort-Object -Unique).Count
+        $userCoverage.profiles_unloaded=@($known | Where-Object { $_ -notin $loaded }).Count
+        $userPaths=@($loaded | ForEach-Object { "$_\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall" })
+        $userEntries=@(Read-RpcProgramEntries $userPaths $hku 'user_registry' $userCoverage)
+        if ($userCoverage.enumerated -or -not $userPaths.Count) {
+            $userCoverage.status=if ($userCoverage.errors -or $userCoverage.limited -or
+                $userCoverage.profiles_unloaded) { 'partial' } else { 'complete' }
+        }
+    } catch { $userCoverage.errors++ }
+    $msi=@{status='unavailable'; records=0; errors=0}
+    $machineProducts='SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products'
+    $msiEntries=@(Read-RpcProgramEntries @($machineProducts) ([uint32]2147483650) 'msi' $msi)
+    # Registry evidence covers machine registrations only.
+    if ($msi.enumerated) { $msi.status='partial' }
+    $evidence=@{software=@($userEntries+$msiEntries); coverage=@{user_registry=$userCoverage; msi=$msi}}
+    [Console]::WriteLine('AUDIT_RPC_SOFTWARE ' + ($evidence | ConvertTo-Json -Depth 5 -Compress))
+    [Console]::Out.Flush()
 }
 function Read-SecuritySettings($Section, $Path, $Names, $Existing=@{}) {
     foreach ($field in $Names.Keys) {
@@ -142,6 +269,41 @@ function Read-SecuritySettings($Section, $Path, $Names, $Existing=@{}) {
         $sections[$Section]=@{status='partial'; value=$Existing}
     }
     return $Existing
+}
+function Read-MachineRegistryEvidence($Architecture) {
+    $records=[Collections.Generic.List[object]]::new()
+    $errors=0
+    $enumerated=$false
+    $limited=$false
+    $budget=[Diagnostics.Stopwatch]::StartNew()
+    $uninstall='Microsoft\Windows\CurrentVersion\Uninstall'
+    $roots=@("SOFTWARE\$uninstall")
+    if ($Architecture -match '64') { $roots+= "SOFTWARE\Wow6432Node\$uninstall" }
+    :RegistryViews foreach ($root in $roots) {
+        try {
+            $keys=(Read-Registry 'EnumKey' $root '').sNames
+            $enumerated=$true
+        } catch { $errors++; continue }
+        foreach ($key in $keys) {
+            if ($budget.Elapsed.TotalSeconds -ge 16 -or $records.Count -ge 4096) {
+                $limited=$true
+                break RegistryViews
+            }
+            try {
+                $path="$root\$key"
+                $types=Read-RegistryValueTypes $path
+                $name=Read-RegistryText $path 'DisplayName' $types
+                if (-not $name) { continue }
+            } catch { $errors++; continue }
+            try { $version=Read-RegistryText $path 'DisplayVersion' $types }
+            catch { $errors++; $version=$null }
+            try { $vendor=Read-RegistryText $path 'Publisher' $types }
+            catch { $errors++; $vendor=$null }
+            $records.Add(@{name=$name; version=$version; vendor=$vendor; source='registry'; reference="HKLM\$path"})
+        }
+    }
+    $status=if (-not $enumerated) { 'unavailable' } elseif ($errors -or $limited) { 'partial' } else { 'complete' }
+    @{software=$records.ToArray(); coverage=@{status=$status; records=$records.Count; errors=$errors; limited=$limited}}
 }
 $stage = 'AUDIT_RPC_SESSION_FAILED'
 try {
@@ -162,14 +324,27 @@ try {
             $architecture = @{32='x86'; 64='x64'}[[int]$processor.AddressWidth]
         } catch {}
     }
+    $versionKey = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    try { $revision=(Read-Registry 'GetDWORDValue' $versionKey 'UBR').uValue } catch { $revision=$null }
+    if ($data.registry_only -eq $true) {
+        $configured = Read-MachineRegistryEvidence $architecture
+        $registryEvidence = @{
+            protocol=$data.protocol; request_id=$data.request_id; address=$data.address; registry_only=$true;
+            platform='windows'; host=$os.CSName; os=$os.Caption; os_source='wmi'; release=$os.Version;
+            build=$os.BuildNumber; architecture=$architecture; revision=$revision;
+            product_type=[int]$os.ProductType; service_pack=[int]$os.ServicePackMajorVersion;
+            role=$(if ($os.ProductType -eq 1) {'workstation'} else {'server'});
+            software=$configured.software; software_coverage=@{registry=$configured.coverage}
+        }
+        [Console]::WriteLine(($registryEvidence | ConvertTo-Json -Depth 7 -Compress))
+        exit 0
+    }
     $warnings = @()
     $updates = @()
     try {
         $updates = @(Read-WmiFact 'Win32_QuickFixEngineering' 'HotFixID' | ForEach-Object { $_.HotFixID })
     } catch { $warnings += 'updates_unavailable' }
     $build = @{build=$os.BuildNumber; version=$os.Version}
-    $versionKey = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion'
-    try { $revision=(Read-Registry 'GetDWORDValue' $versionKey 'UBR').uValue } catch { $revision=$null }
     if ($null -ne $revision) { $build.revision=[long]$revision }
     $sections.build = @{status='partial'; value=$build}
     $terminalServer='SYSTEM\CurrentControlSet\Control\Terminal Server'
@@ -256,39 +431,8 @@ try {
             $sections.udp = @{status='unavailable'; reason=$reason}
         }
     }
-    $software=[Collections.Generic.List[object]]::new()
-    $registryErrors=0
-    $registryEnumerated=$false
-    $registryLimited=$false
-    $registryBudget=[Diagnostics.Stopwatch]::StartNew()
-    $uninstall='Microsoft\Windows\CurrentVersion\Uninstall'
-    $roots=@("SOFTWARE\$uninstall")
-    if ($architecture -match '64') { $roots+= "SOFTWARE\Wow6432Node\$uninstall" }
-    :RegistryViews foreach ($root in $roots) {
-        try {
-            $keys=(Read-Registry 'EnumKey' $root '').sNames
-            $registryEnumerated=$true
-        } catch { $registryErrors++; continue }
-        foreach ($key in $keys) {
-            if ($registryBudget.Elapsed.TotalSeconds -ge 16 -or $software.Count -ge 4096) {
-                $registryLimited=$true
-                break RegistryViews
-            }
-            try {
-                $path="$root\$key"
-                $valueTypes = Read-RegistryValueTypes $path
-                $name = Read-RegistryText $path 'DisplayName' $valueTypes
-                if (-not $name) { continue }
-            } catch { $registryErrors++; continue }
-            try { $version = Read-RegistryText $path 'DisplayVersion' $valueTypes }
-            catch { $registryErrors++; $version=$null }
-            try { $vendor = Read-RegistryText $path 'Publisher' $valueTypes }
-            catch { $registryErrors++; $vendor=$null }
-            $software.Add(@{name=$name; version=$version; vendor=$vendor; source='registry'; reference="HKLM\$path"})
-        }
-    }
-    $registryStatus=if (-not $registryEnumerated) {'unavailable'} elseif ($registryErrors -or $registryLimited) {'partial'} else {'complete'}
-    if ($registryStatus -eq 'unavailable') { $warnings += 'software_unavailable' }
+    $configured = Read-MachineRegistryEvidence $architecture
+    if ($configured.coverage.status -eq 'unavailable') { $warnings += 'software_unavailable' }
     if ($data.system_file_plan -and $data.system_file_plan.Count -le 16 -and
         $os.WindowsDirectory -match '\A[A-Za-z]:\\[\p{L}\p{N}_. -]+(?:\\[\p{L}\p{N}_. -]+)*\z' -and
         $os.WindowsDirectory -notmatch '[. ](?:\\|\z)') {
@@ -312,31 +456,21 @@ try {
             @{files=$files; source='WMI:CIM_DataFile'; scope='system_sample'}
         }
     }
-    if ($sections.services.status -eq 'unavailable') {
-        $serviceError = $sections.services.reason
-        try {
-            $serviceRoot = 'SYSTEM\CurrentControlSet\Services'
-            $names = (Read-Registry 'EnumKey' $serviceRoot '').sNames
-            $started = [Diagnostics.Stopwatch]::StartNew()
-            $configured = @(foreach ($name in 'RpcSs','Winmgmt','EventLog','BITS','wuauserv','LanmanServer','MpsSvc','WinDefend') {
-                if ($started.Elapsed.TotalSeconds -ge 6) { break }
-                if ($name -notin $names) { continue }
-                try {
-                    $path = "$serviceRoot\$name"
-                    $type = (Read-Registry 'GetDWORDValue' $path 'Type').uValue
-                    if ($null -eq $type -or -not ($type -band 48)) { continue }
-                    $start = (Read-Registry 'GetDWORDValue' $path 'Start').uValue
-                    $startup = if ($null -ne $start) { @{0='Boot'; 1='System'; 2='Auto'; 3='Manual'; 4='Disabled'}[[int]$start] }
-                    @{name=$name; display=$name; startup=$startup}
-                } catch {}
-            })
-            if ($configured.Count) {
-                $sections.services = @{status='partial'; reason=$serviceError; value=@{
-                    entries=$configured; scope='registry_sample'; source='StdRegProv (HKLM)'
-                }}
-            }
-        } catch {}
+    $snapshot = @{protocol=$data.protocol; request_id=$data.request_id; address=$data.address;
+      platform='windows'; host=$os.CSName; os=$os.Caption; os_source='cim'; release=$os.Version;
+      windows_directory=$os.WindowsDirectory;
+      build=$os.BuildNumber; architecture=$architecture; revision=$revision; product_type=[int]$os.ProductType;
+      service_pack=[int]$os.ServicePackMajorVersion; role=$(if ($os.ProductType -eq 1) {'workstation'} else {'server'});
+      software=$configured.software; updates=$updates; update_scope='wmi_qfe'; warnings=$warnings; rpc_sections=$sections;
+      software_coverage=@{registry=$configured.coverage}}
+    # Keep verified inventory when an additional provider exceeds the deadline.
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    if ([version]$os.Version -ge [version]'6.3') {
+        $sections.defender = @{status='unavailable'; reason='timeout'}
     }
+    [Console]::WriteLine('AUDIT_RPC_CHECKPOINT ' + ($snapshot | ConvertTo-Json -Depth 7 -Compress))
+    [Console]::Out.Flush()
+    Write-RpcSoftwareEvidence
     if ([version]$os.Version -ge [version]'6.3') {
         Read-AuditSection 'defender' 'partial' {
             $status = Read-WmiFact 'MSFT_MpComputerStatus' ('AMProductVersion','AMEngineVersion','RealTimeProtectionEnabled') $null 'root\Microsoft\Windows\Defender'
@@ -344,14 +478,41 @@ try {
             @{realtime=$status.RealTimeProtectionEnabled; platform=$status.AMProductVersion; engine=$status.AMEngineVersion;
               source='WMI:MSFT_MpComputerStatus'}
         }
+        [Console]::WriteLine('AUDIT_RPC_DEFENDER ' + ($sections.defender | ConvertTo-Json -Depth 4 -Compress))
     }
-    @{protocol=$data.protocol; request_id=$data.request_id; address=$data.address;
-      platform='windows'; host=$os.CSName; os=$os.Caption; os_source='cim'; release=$os.Version;
-      build=$os.BuildNumber; architecture=$architecture; revision=$revision; product_type=[int]$os.ProductType;
-      service_pack=[int]$os.ServicePackMajorVersion; role=$(if ($os.ProductType -eq 1) {'workstation'} else {'server'});
-      software=$software.ToArray(); updates=$updates; update_scope='wmi_qfe'; warnings=$warnings; rpc_sections=$sections;
-      software_coverage=@{registry=@{status=$registryStatus; records=$software.Count; errors=$registryErrors;
-                                     limited=$registryLimited}}} | ConvertTo-Json -Depth 7 -Compress
+    Write-RpcRootFileEvidence
+    if ($sections.services.status -eq 'unavailable') {
+        try {
+            $serviceRoot = 'SYSTEM\CurrentControlSet\Services'
+            $names = @((Read-Registry 'EnumKey' $serviceRoot '').sNames | Where-Object { $_ -match '\A[^\\/\x00-\x1f]{1,256}\z' })
+            $priority = 'RpcSs','Winmgmt','EventLog','BITS','wuauserv','LanmanServer','MpsSvc','WinDefend'
+            $orderedNames = @($priority | Where-Object { $_ -in $names }) + @($names | Where-Object { $_ -notin $priority })
+            $started = [Diagnostics.Stopwatch]::StartNew()
+            $examined = 0
+            $errors = 0
+            $configured = @(foreach ($name in $orderedNames) {
+                if ($started.Elapsed.TotalSeconds -ge 6) { break }
+                $examined++
+                try {
+                    $path = "$serviceRoot\$name"
+                    $type = (Read-Registry 'GetDWORDValue' $path 'Type').uValue
+                    if ($null -eq $type -or -not ($type -band 48)) { continue }
+                    $start = (Read-Registry 'GetDWORDValue' $path 'Start').uValue
+                    $startup = if ($null -ne $start) { @{0='Boot'; 1='System'; 2='Auto'; 3='Manual'; 4='Disabled'}[[int]$start] }
+                    @{name=$name; display=$name; startup=$startup}
+                } catch { $errors++ }
+            })
+            if ($configured.Count) {
+                $serviceEvidence = @{status='partial'; reason=$sections.services.reason; value=@{
+                    entries=$configured; scope='registry_configuration'; source='StdRegProv (HKLM)';
+                    keys_examined=$examined; keys_total=$orderedNames.Count; errors=$errors
+                }}
+                [Console]::WriteLine('AUDIT_RPC_SERVICES ' + ($serviceEvidence | ConvertTo-Json -Depth 5 -Compress))
+                [Console]::Out.Flush()
+            }
+        } catch {}
+    }
+    Write-RpcDirectoryFileEvidence $os.WindowsDirectory
 } catch {
     $details = $_.FullyQualifiedErrorId
     for ($exception = $_.Exception; $exception; $exception = $exception.InnerException) {

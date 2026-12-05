@@ -29,7 +29,10 @@
 {% endmacro %}
 <header class="workspace-heading operations-heading">
   <div><h1>Инвентаризация узлов</h1><p>ОС, установленное ПО и сведения об обновлениях.</p></div>
-  <a class="secondary operations-refresh" href="{{ root }}/tasks">К заданиям</a>
+  <div class="operations-actions">
+    {% if can_manage_agents %}<a class="secondary" href="{{ root }}/network/endpoint-agents">Агенты сбора</a>{% endif %}
+    <a class="secondary" href="{{ root }}/tasks">К заданиям</a>
+  </div>
 </header>
 {% if selected %}
 {% set inventory = selected.report %}
@@ -42,10 +45,8 @@
       {% else %}
       <a href="{{ root }}/tasks?operation={{ selected.operation_id }}#task-result">Результат запуска</a>
       {% endif %}
-      <a href="{{ base }}/{{ selected.id }}/download">Скачать JSON</a>
-      <a href="{{ base }}/{{ selected.id }}/download?format=pdf">Скачать PDF</a>
-      {% if report_encryption_available() %}<a href="{{ base }}/{{ selected.id }}/download?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
-      <a href="{{ base }}/{{ selected.id }}/download?format=html">Скачать HTML</a>
+      {% for format in ("json", "pdf", "html") %}<a href="{{ base }}/{{ selected.id }}/download?format={{ format }}">Скачать {{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}
+      {% if report_encryption_available() and not report_encryption_required() %}<a href="{{ base }}/{{ selected.id }}/download?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
       {% if can_reassess %}
       <form method="post" action="{{ base }}/{{ selected.id }}/reassess">
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
@@ -127,13 +128,18 @@
   {% set audit = inventory.audit %}
   {% if audit.sections %}
   <details>
-    <summary>Покрытие аудита · причины пропусков</summary>
+    <summary>Покрытие аудита по источникам</summary>
+    {% set supplement = inventory.get('collection', {}).get('supplement', {}) %}
+    {% if supplement.adopted %}<p>Разделы дополнены подписанным снимком от <time datetime="{{ supplement.captured_at }}">{{ supplement.captured_at }}</time>.</p>{% endif %}
+    {% if supplement.read_warning %}<p>Часть настроенных папок снимков недоступна.</p>{% endif %}
+    {% if supplement.rejected %}<ul>
+      {% for reason, count in supplement.rejected.items() %}<li>{{ snapshot_rejection_labels[reason] }} · {{ count }}</li>{% endfor %}
+    </ul>{% endif %}
     <div class="scroll" role="region" aria-label="Покрытие разделов аудита" tabindex="0"><table>
-      <thead><tr><th scope="col">Раздел</th><th scope="col">Результат сбора</th><th scope="col">Примечание</th></tr></thead>
-      <tbody>{% for key, label in audit_sections.items() if key in audit.sections %}
-        {% set item = audit.sections[key] %}
-        <tr><td>{{ label }}</td><td>{{ audit_section_states.get(item.status, '—') }}</td>
-          <td>{{ audit_section_reasons.get(item.reason, '') }}{% if item.value and item.value.scope == 'registry_sample' %}. Сохранены настройки {{ item.value.entries | length }} служб из реестра. Состояние служб недоступно.{% elif item.value and item.value.scope == 'system_sample' %}Контрольная выборка файлов.{% endif %}</td></tr>
+      <thead><tr><th scope="col">Раздел</th><th scope="col">Источники и статусы</th><th scope="col">Результат</th></tr></thead>
+      <tbody>{% for row in audit_coverage_rows %}
+        <tr><th scope="row">{{ row.label }}</th><td>{{ row.observations | join(' / ') }}</td>
+          <td>{{ row.status }}{% if row.adopted %} · из снимка{% endif %}{% if row.note %}<br><small>{{ row.note }}</small>{% endif %}</td></tr>
       {% endfor %}</tbody>
     </table></div>
   </details>
@@ -222,14 +228,32 @@
     {% for source, label in software_sources.items() %}
       {% set item = inventory.software_coverage[source] %}
       <dt>{{ label }}</dt><dd>{{ software_coverage_labels[item.status] }}{% if item.status in ("complete", "partial") %} · записей {{ item.records }}{% endif %}
-        {% if item.profiles is defined %} · профилей {{ item.profiles }}, не загружено {{ item.profiles_unloaded }}{% endif %}
-        {% if item.errors %} · ошибок {{ item.errors }}{% endif %}{% if item.limited %} · достигнут лимит сбора{% endif %}
+        {% if item.profiles is defined %} · профилей {{ item.profiles }}, не прочитано {{ item.profiles_unloaded }}{% endif %}
+        {% if item.profiles_offline_read %} · прочитано из выгруженных профилей {{ item.profiles_offline_read }}{% endif %}
+        {% if item.scope == "drive_roots" %} · проверены только корни дисков{% endif %}
+        {% if item.scope == "wmi_directories" %} · корни и отдельные системные каталоги
+          {% for directory in item.directories %}<br><code>{{ directory.path }}</code> · {{ {"collected": "Прочитан", "partial": "Частично", "unavailable": "Недоступен", "skipped": "Пропущен"}[directory.status] }} · записей {{ directory.records }}{% endfor %}{% endif %}
+        {% if item.errors %} · ошибок {{ item.errors }}{% endif %}{% if item.access_denied %} · отказов в доступе {{ item.access_denied }}{% endif %}{% if item.limited %} · достигнут лимит сбора{% endif %}
         {% if item.passes %}<br>Проходов {{ item.passes }} · с <time datetime="{{ item.started_at }}">{{ item.started_at }}</time>
-          {% if item.continuation_pending %} · следующий запуск продолжит с <code>{{ item.continuation_directory }}</code>{% endif %}{% endif %}
+          {% if item.continuation_pending %} · последняя точка обхода <code>{{ item.continuation_directory }}</code>{% endif %}{% endif %}
         {% for path in item.roots %}<br><code>{{ path }}</code>{% endfor %}</dd>
     {% endfor %}
     </dl>
   </details>
+  {% if inventory.smb_file_search %}
+  {% set smb = inventory.smb_file_search %}
+  {% set smb_labels = {"complete": "Собрано", "partial": "Частично", "unavailable": "Недоступно", "untrusted": "Неподдерживаемый тип общего ресурса", "skipped": "Пропущено", "timeout": "Истекло время сбора", "failed": "Ошибка сбора"} %}
+  <details>
+    <summary>Файлы через SMB · {{ smb_labels[smb.status] }}</summary>
+    {% for folder in smb.folders %}
+    <h3><code>{{ folder.share }}{% if folder.path %}\{{ folder.path }}{% endif %}</code></h3>
+    <p>{{ smb_labels[folder.status] }} · файлов {{ folder.files|length }}{% if folder.reparse_skipped %} · ссылок пропущено {{ folder.reparse_skipped }}{% endif %}{% if folder.errors %} · ошибок {{ folder.errors }}{% endif %}{% if folder.limited %} · обследование прервано по лимиту времени или объёма{% endif %}</p>
+    {% if folder.files %}<div class="scroll"><table><thead><tr><th>Путь в общем ресурсе</th><th>Размер, байт</th></tr></thead><tbody>
+    {% for file in folder.files %}<tr><td><code>{{ file.path }}</code></td><td>{{ file.size }}</td></tr>{% endfor %}
+    </tbody></table></div>{% endif %}
+    {% endfor %}
+  </details>
+  {% endif %}
   {% for kind, title in software_groups.items() %}
     {% set records = inventory.software | selectattr('kind', 'equalto', kind) | list %}
     {% if records %}
@@ -248,8 +272,9 @@
 </section>
 {% endif %}
 <section class="panel" id="saved-snapshots" aria-labelledby="saved-snapshots-title">
-  <h2 id="saved-snapshots-title">Сохранённые снимки</h2>
+  <h2 id="saved-snapshots-title">{{ 'История снимков' if snapshot_history else 'Текущие снимки узлов' }}</h2>
   <form class="stack" method="get" action="{{ base }}#saved-snapshots">
+    {% if snapshot_history %}<input type="hidden" name="history" value="1">{% endif %}
     <label for="snapshot-query">Имя узла или IP-адрес</label>
     <input id="snapshot-query" name="q" type="search" maxlength="253" value="{{ snapshot_query }}">
     <label for="snapshot-subnet">Подсеть в формате CIDR</label>
@@ -264,11 +289,14 @@
     </select>
     <div class="actions">
       <button type="submit">Применить</button>
-      {% if snapshot_filters %}<a href="{{ base }}#saved-snapshots">Сбросить</a>{% endif %}
+      {% if snapshot_query or snapshot_subnet or snapshot_sort != 'recent' %}
+      <a href="{{ base }}{% if snapshot_history %}?history=1{% endif %}#saved-snapshots">Сбросить</a>
+      {% endif %}
+      <a href="{{ base }}{% if snapshot_view_filters %}?{{ snapshot_view_filters }}{% endif %}#saved-snapshots">{{ 'Текущие снимки' if snapshot_history else 'Показать историю' }}</a>
     </div>
   </form>
   {% if rows %}
-  <div class="scroll" tabindex="0" role="region" aria-label="История инвентаризации"><table>
+  <div class="scroll" tabindex="0" role="region" aria-labelledby="saved-snapshots-title"><table>
     <thead><tr><th scope="col">Узел</th><th scope="col">Адрес</th><th scope="col">Платформа</th><th scope="col">Сохранён</th></tr></thead>
     <tbody>{% for row in rows %}
       <tr><td><a href="{{ base }}?report={{ row.id }}{% if snapshot_filters %}&amp;{{ snapshot_filters }}{% endif %}">{{ row.hostname }}</a></td><td><code>{{ row.asset }}</code></td>

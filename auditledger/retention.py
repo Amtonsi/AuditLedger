@@ -62,8 +62,13 @@ TARGETS = (
         NOT EXISTS (SELECT FROM managed_inventory_snapshots s WHERE s.origin_snapshot_id = t.id)
         AND NOT EXISTS (
             SELECT FROM server_operations o WHERE o.project_id = t.project_id
+            AND o.id = t.operation_id
+            AND (o.status IN ('queued', 'running') OR o.finished_at >= now() - make_interval(days => %s))
+        )
+        AND NOT EXISTS (
+            SELECT FROM server_operations o WHERE o.project_id = t.project_id
             AND o.status IN ('queued', 'running') AND
-                (o.id = t.operation_id OR o.payload->>'origin_snapshot_id' = t.id::text)
+                o.payload->>'origin_snapshot_id' = t.id::text
         )
     """),
     Target("server_operations", "История фоновых операций", "t.finished_at", """
@@ -121,7 +126,7 @@ def candidates(target, days, limit, *, lock=False):
     """).format(fields=fields, table=sql.Identifier(target.table), age=sql.SQL(target.age),
                  condition=sql.SQL(target.condition), order=order, locking=locking)
     params = [days]
-    if target.table in ("oval_reports", "applicability_reports"):
+    if target.table in ("oval_reports", "applicability_reports", "managed_inventory_snapshots"):
         params.append(days)
     params.append(limit)
     return query, params

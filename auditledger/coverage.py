@@ -93,6 +93,8 @@ def parse_inventory(data):
 
 def save_inventory(db, project_id, actor, kind, label, data):
     hosts, skipped = parse_inventory(data)
+    # Serialize feed creation and replacement before checking the per-project limit.
+    db.execute("SELECT id FROM projects WHERE id = %s FOR NO KEY UPDATE", (project_id,)).fetchone()
     previous = db.execute("""
         SELECT id FROM network_inventory_feeds WHERE project_id = %s AND kind = %s AND label = %s
     """, (project_id, kind, label)).fetchone()
@@ -120,9 +122,12 @@ def valid_time(value, now):
         return None
     try:
         stamp = datetime.fromisoformat(value)
-    except ValueError:
+        if stamp.tzinfo is None:
+            return None
+        stamp = stamp.astimezone(timezone.utc)
+    except (ValueError, TypeError, OverflowError):
         return None
-    return stamp.astimezone(timezone.utc) if stamp.tzinfo is not None and stamp <= now + timedelta(minutes=5) else None
+    return stamp if stamp <= now + timedelta(minutes=5) else None
 
 
 def latest_reports(db, project_id):
@@ -198,8 +203,10 @@ def evaluate(settings, observations, feeds, sources, attempts, reports, *, now):
     errors = defaultdict(list)
     for row in attempts:
         if row["status"] >= 400:
+            report = reports.get(row["asset"])
             errors[row["asset"]].append({**row, "active": row["source_key"] in current_ids
-                                                       and row["attempted_at"] >= audit_cutoff})
+                                                       and row["attempted_at"] >= audit_cutoff
+                                                       and (not report or row["attempted_at"] >= report["created_at"])})
     addresses = observations.keys() | registry.keys() | configured.keys() | errors.keys() | reports.keys()
     known = [asset for asset in addresses if (node_sources.in_range(asset, bounds) if bounds else is_address(asset))]
     rows = []

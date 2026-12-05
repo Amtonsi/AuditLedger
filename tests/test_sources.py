@@ -2,10 +2,13 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
@@ -13,7 +16,7 @@ import httpx
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
-from auditledger import catalog
+from auditledger import catalog, cve_baseline
 from auditledger.model import sha256
 from auditledger.sources import bda, bdu, cve, nvd
 from auditledger.sources.archives import zip_entries
@@ -32,6 +35,37 @@ BDU_SYNTHETIC = b"""<?xml version="1.0" encoding="utf-8"?>
 
 
 class SourceTests(unittest.TestCase):
+    def test_cve_normalization_resumes_after_process_pool_failure(self):
+        members = [(str(index), str(index).encode(), str(index)) for index in range(10_001)]
+        archive = Mock(read=lambda key: key)
+
+        def normalize(batch):
+            return [identifier for _, identifier, _ in batch]
+
+        for failure in ("submit", "result"):
+            with (
+                self.subTest(failure=failure),
+                patch.dict(os.environ, {"AUDIT_CVE_IMPORT_WORKERS": "2"}),
+                patch.object(sys.modules["__main__"], "__file__", __file__, create=True),
+                patch.object(cve_baseline, "ProcessPoolExecutor") as pool,
+                patch.object(cve_baseline, "normalize_batch", normalize),
+                self.assertLogs(cve_baseline.LOG, level="WARNING"),
+            ):
+                def submit(function, batch):
+                    if batch[0][1] == "400" and failure == "submit":
+                        raise BrokenProcessPool("simulated worker failure")
+                    future = Future()
+                    if batch[0][1] == "400":
+                        future.set_exception(BrokenProcessPool("simulated worker failure"))
+                    else:
+                        future.set_result(function(batch))
+                    return future
+
+                pool.return_value.__enter__.return_value.submit.side_effect = submit
+                batches = cve_baseline.processed_batches(archive, members)
+                observed = [identifier for _, facts in batches for identifier in facts]
+                self.assertEqual(observed, [identifier for _, _, identifier in members])
+
     def test_windows_bdu_download_resumes_interrupted_response(self):
         def transfer(args, **options):
             target = Path(args[args.index("--output") + 1])
@@ -43,8 +77,23 @@ class SourceTests(unittest.TestCase):
                 stream.write(b"end")
             return subprocess.CompletedProcess(args, 0, stdout=b"206")
 
-        with patch.object(catalog.subprocess, "run", side_effect=transfer) as run:
-            self.assertEqual(catalog.windows_fstec_document(Path("curl.exe"), bdu.URL), b"startend")
+        with patch.object(catalog.subprocess, "run", side_effect=transfer) as run, patch.object(catalog.time, "sleep"):
+            self.assertEqual(catalog.windows_fstec_document(Path("curl.exe"), bdu.URL, resumable=True), b"startend")
+            self.assertEqual(run.call_count, 2)
+
+    def test_windows_bda_download_retries_connection_reset_from_start(self):
+        def transfer(args, **options):
+            self.assertNotIn("--continue-at", args)
+            self.assertIn("--compressed", args)
+            target = Path(args[args.index("--output") + 1])
+            if not target.exists():
+                target.write_bytes(b"interrupted response")
+                return subprocess.CompletedProcess(args, 56, stdout=b"200")
+            target.write_bytes(b"complete")
+            return subprocess.CompletedProcess(args, 0, stdout=b"200")
+
+        with patch.object(catalog.subprocess, "run", side_effect=transfer) as run, patch.object(catalog.time, "sleep"):
+            self.assertEqual(catalog.windows_fstec_document(Path("curl.exe"), bda.software_url(1)), b"complete")
             self.assertEqual(run.call_count, 2)
 
     def test_bda_discovers_only_cards_from_the_official_category(self):
@@ -209,6 +258,21 @@ class SourceTests(unittest.TestCase):
         with self.assertRaisesRegex(CatalogError, "pagination"):
             list(nvd.parse("nvd-cve", b'{"version":"2.0","vulnerabilities":[],"startIndex":1,'
                                     b'"resultsPerPage":1,"totalResults":500}'))
+
+    def test_nvd_rejects_numbers_the_catalog_cannot_store(self):
+        page = (
+            b'{"version":"2.0","startIndex":0,"resultsPerPage":1,"totalResults":1,'
+            b'"vulnerabilities":[{"cve":{"id":"CVE-2099-0001",'
+            b'"metrics":{"cvssMetricV31":[{"cvssData":{"baseScore":%s}}]}}}]}'
+        )
+        invalid_scores = [b"1e999", b"-1e999"]
+        if limit := sys.get_int_max_str_digits():
+            invalid_scores.append(b"9" * (limit + 1))
+        for score in invalid_scores:
+            with self.subTest(score=score[:16]), self.assertRaises(CatalogError):
+                list(nvd.parse("nvd-cve", page % score))
+        record, = nvd.parse("nvd-cve", page % b"3.2e0")
+        self.assertEqual(record.data["metrics"]["cvssMetricV31"][0]["cvssData"]["baseScore"], 3.2)
 
     def test_nvd_pages_and_restart_from_first_page(self):
         offsets = []

@@ -5,7 +5,7 @@
      viewBox="{{ inset }} 0 {{ width }} {{ group.height }}" aria-label="{{ label }}">
   {% for zone in group.zones or [] %}
   <g class="topology-zone{% if zone.declared %} topology-zone-declared{% endif %}">
-    <title>{{ zone.label }} · {{ "из политики сегментации" if zone.declared else "группировка для просмотра" }}</title>
+    <title>{{ zone.label }} · {{ "подсеть проекта" if zone.declared else "группировка для просмотра" }}</title>
     <rect x="{{ zone.x }}" y="{{ zone.y }}" width="{{ zone.width }}" height="{{ zone.height }}" rx="11"/>
     <text x="{{ zone.x + 16 }}" y="{{ zone.y + 26 }}">{{ zone.label | truncate(22, true, "…") }}</text>
     <text class="topology-zone-count" x="{{ zone.x + zone.width - 14 }}" y="{{ zone.y + 26 }}">{{ zone.count }}</text>

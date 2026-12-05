@@ -16,12 +16,15 @@ from reportlab.platypus import LongTable, PageBreak, Paragraph, SimpleDocTemplat
 
 from .managed_inventory import LABELS
 from .oval_export import INVALID_XML, pdf_font
-from . import managed_audit_report, report_templates, report_theme
+from . import endpoint_agents, managed_audit_report, report_templates, report_theme
 
 
 COLLECTION_BANDS = (("Полный сбор", "#F4CB35"), ("Частичный сбор", "#5B5D60"), ("Без снимка", "#BBB8AC"))
 APPLICABILITY = {"confirmed": "Подтверждено", "probable": "Вероятно", "insufficient": "Недостаточно данных",
                  "not_applicable": "Неприменимо"}
+SERVICE_FACT_LABELS = {"description": "Описание", "object_id": "OID объекта",
+                       "uptime": "Время работы", "name": "Имя устройства"}
+SERVICE_KIND_LABELS = {"snmpv1": "SNMPv1", "snmpv2c": "SNMPv2c", "snmpv3": "SNMPv3"}
 
 
 def summarize(operation, snapshots, template=None):
@@ -38,15 +41,15 @@ def summarize(operation, snapshots, template=None):
         audit = report.get("audit", {})
         linux_oval = report.get("linux_oval")
         linux_cpe = report.get("linux_cpe") or {}
+        versions_evaluated = audit.get("catalog_status") == "evaluated"
+        cpe_evaluated = linux_cpe.get("status") == "evaluated"
         cves = audit.get("vulnerability_matches", [])
         bdu = audit.get("bdu_only", [])
         grouped = cves + bdu
         selected = [item for item in grouped if report_templates.selected_level(item, template)]
         probable = [item for item in linux_cpe.get("findings", ()) if report_templates.selected_level(item, template)]
-        linux_findings = []
-        if template and (template["severities"] or "findings" in sections):
-            linux_findings = [item for item in (linux_oval or {}).get("results", ()) if item.get("result") == "true"
-                              and report_templates.selected_level(item, template)]
+        linux_findings = [item for item in (linux_oval or {}).get("results", ()) if item.get("result") == "true"
+                          and report_templates.selected_level(item, template)]
         if "findings" in sections:
             for item in selected + linux_findings + probable:
                 identifiers = dict.fromkeys(((item.get("primary_bdu") or {}).get("id"),
@@ -54,18 +57,19 @@ def summarize(operation, snapshots, template=None):
                 applicability = (item.get("applicability") or {}).get("status") or item.get("status")
                 findings.append({"asset": asset, "identifiers": ", ".join(key for key in identifiers if key),
                                  "title": item.get("title") or item.get("product") or item["id"],
-                                 "version": item.get("version", "—"), "severity": item.get("severity", "unknown"),
+                                 "version": item.get("version", "—"), "severity": report_templates.severity_level(item),
                                  "applicability": APPLICABILITY.get(applicability, "")})
-        counts = Counter(item.get("severity") for item in selected)
-        evaluation = "Сопоставление версий" if audit.get("catalog_status") == "evaluated" else (
+        severity_findings = linux_findings if linux_oval else selected
+        counts = Counter(report_templates.severity_level(item) for item in severity_findings)
+        evaluation = "Сопоставление версий" if versions_evaluated else (
             "Частичная оценка" if grouped else "Без оценки")
         if linux_oval:
             evaluation = "OVAL · " + linux_oval["profile"]
-        elif linux_cpe.get("status") == "evaluated":
+        elif cpe_evaluated:
             evaluation = f"Сопоставление CPE · вероятных {len(probable)}"
         report_path = (f"/projects/{operation['project_id']}/network/managed-inventory?report={snapshot['id']}"
                        if snapshot and operation.get("project_id") else None)
-        notes = [node.get("detail", "")]
+        notes = [node.get("detail", ""), endpoint_agents.STATES.get(node.get("agent_status"), "")]
         for channel, key, transport in (("WinRM HTTPS", "winrm_status", "winrm"), ("OpenSSH", "ssh_status", "ssh")):
             if node.get(key) in ("unavailable", "denied") and node.get("transport") != transport:
                 notes.append(f"{channel} · {LABELS[node[key]]}")
@@ -76,12 +80,12 @@ def summarize(operation, snapshots, template=None):
             "detail": " · ".join(filter(None, notes)),
             "software": len(report.get("software", [])) if snapshot else None,
             "evaluation": evaluation if snapshot else "—",
-            "evaluated": bool(linux_oval) or evaluation == "Сопоставление версий",
+            "evaluated": bool(linux_oval) or versions_evaluated or cpe_evaluated,
             "findings": (len(linux_findings) if template and template["severities"] else linux_oval["counts"].get("true", 0))
-            if linux_oval else (len(probable) if linux_cpe.get("status") == "evaluated" else
+            if linux_oval else (len(probable) if cpe_evaluated else
                                 len(selected) if evaluation != "Без оценки" else None),
-            "critical": None if linux_oval or linux_cpe else counts["critical"],
-            "high": None if linux_oval or linux_cpe else counts["high"], "link": report_path,
+            "critical": None if linux_cpe else counts["critical"],
+            "high": None if linux_cpe else counts["high"], "link": report_path,
             "snapshot": snapshot if template is None else None,
             "anchor": f"snapshot-{snapshot['id']}" if template is None and snapshot else None,
         })
@@ -95,6 +99,12 @@ def summarize(operation, snapshots, template=None):
     coverage_chart = [(*band, count) for band, count in zip(COLLECTION_BANDS,
                        (complete, len(inventory) - complete, len(nodes) - len(inventory)))]
     reassessed = bool(run.get("origin_snapshot_id"))
+    services = [
+        {**row, "kind_label": SERVICE_KIND_LABELS.get(row["kind"], row["kind"].upper()),
+         "status_label": LABELS.get(row["status"], row["status"]),
+         "fact_rows": [(key, SERVICE_FACT_LABELS.get(key, key), value) for key, value in row.get("facts", {}).items()]}
+        for row in run.get("services", [])
+    ] if "services" in sections else []
     return {
         "title": ("Повторная оценка · " if reassessed else "Сетевой аудит · ")
                  + (operation["payload"].get("name") or run["group"]),
@@ -109,14 +119,14 @@ def summarize(operation, snapshots, template=None):
                     ("Снимков оценено" if reassessed else "Снимков получено", len(inventory)),
                     ("Оценено узлов", sum(node["evaluated"] for node in nodes)),
                     ("Находок по фильтру" if template and template["severities"] else "Находок по узлам",
-                     sum(node["findings"] for node in assessed))],
+                     sum(node["findings"] for node in assessed) if assessed else "Нет данных")],
         "coverage": (f"Факты собраны · {run['facts_captured_at']}" if reassessed
                      else f"Адресов проверено · {run['checked']} из {run['scheduled']}"),
         "collection_chart": coverage_chart,
         "window_closed": run.get("window_closed", False), "nodes": nodes, "sections": sections,
         "template_note": report_templates.template_note(template), "findings": findings,
         "severity_labels": report_templates.SEVERITIES,
-        "services": run.get("services", []) if "services" in sections else [],
+        "services": services,
         "catalogs": [(key.upper(), row["revision_label"]) for key, row in sorted(run.get("catalogs", {}).items())]
         if "catalogs" in sections else [],
     }
@@ -162,6 +172,8 @@ def render_xml(identifier, summary):
         for field in ("port", "product", "version", "banner"):
             if field in row:
                 SubElement(service, field).text = clean(row[field])
+        for name, _, value in row["fact_rows"]:
+            SubElement(service, "fact", name=clean(name)).text = clean(value)
     indent(root)
     return tostring(root, encoding="utf-8", xml_declaration=True)
 
@@ -255,8 +267,9 @@ def render_pdf(summary):
     if summary["services"]:
         story.append(p("Метаданные сервисов", section))
         story.append(table(["Адрес и сервис", "Статус", "Метаданные"], [
-            (f"{row['asset']} · {row['kind'].upper()}", LABELS[row["status"]],
-             " · ".join(str(row[key]) for key in ("port", "product", "version", "banner") if row.get(key)))
+            (f"{row['asset']} · {row['kind_label']}", row["status_label"],
+             " · ".join([str(row[key]) for key in ("port", "product", "version", "banner") if row.get(key)]
+                        + [f"{label} · {value}" for _, label, value in row["fact_rows"]]))
             for row in summary["services"]
         ], [124, 110, 282]))
     if summary["catalogs"]:

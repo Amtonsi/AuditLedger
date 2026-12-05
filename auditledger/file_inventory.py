@@ -10,7 +10,7 @@ from .sources.base import CatalogError
 
 MAX_AGE = timedelta(days=7)
 MAX_FILE_EVIDENCE = 12_000
-COUNTERS = ("files_seen", "directories_seen", "binaries_seen", "reparse_skipped", "errors")
+COUNTERS = ("files_seen", "directories_seen", "binaries_seen", "reparse_skipped", "errors", "access_denied")
 NAME = re.compile(r'[^\\/:*?"<>|\x00-\x1f\x7f]{1,255}\Z')
 DEVICE = re.compile(r"(?i)^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)")
 
@@ -53,7 +53,8 @@ def previous_pass(db, operation, candidate, scope_key, *, now=None):
     row = db.execute("""
         SELECT s.project_id, s.operation_id, host(s.asset) AS asset, s.report, s.sha256
         FROM managed_inventory_snapshots s JOIN server_operations o ON o.id = s.operation_id
-        WHERE s.project_id = %s AND s.asset = %s AND s.hostname = %s AND s.platform = 'windows'
+        WHERE s.project_id = %s AND s.asset = %s AND lower(s.hostname) = lower(%s) AND s.platform = 'windows'
+          AND s.transport IN ('ssh', 'winrm', 'winrm-http')
           AND s.origin_snapshot_id IS NULL AND o.task_id = %s AND s.captured_at >= %s AND s.operation_id <> %s
         ORDER BY s.captured_at DESC, s.id DESC LIMIT 1
     """, (operation["project_id"], candidate["asset"], candidate["hostname"], operation["task_id"],
@@ -136,7 +137,9 @@ def apply_pass(report, progress, previous, scope_key, *, now=None):
             files[field] = files.get(field, 0) + old_files.get(field, 0)
         if keep_previous_files(report["software"], previous, started_at) or old_files.get("records_limited"):
             files["records_limited"] = True
-        if files.get("errors") or files.get("records_limited"):
+        if files.get("errors"):
+            files["status"] = "partial"
+        if files.get("records_limited"):
             files.update(status="partial", limited=True)
     if cursor is not None:
         files.update(status="partial", limited=True, continuation_directory=cursor["frames"][-1]["path"])

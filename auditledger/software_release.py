@@ -174,4 +174,16 @@ def run(directory, command):
         if info["version"] != release:
             raise CatalogError("Версия выбранного выпуска изменилась.")
         import subprocess
-        return subprocess.call([sys.executable, "-E", "-B", "-m", "auditledger", command], cwd=source)
+        # Resolve the package only in the verified tree. Embedded Python can
+        # otherwise import the installed copy even when it starts in that tree.
+        launch = (
+            "from importlib.machinery import PathFinder\n"
+            "from importlib.util import module_from_spec\n"
+            "import os, runpy, sys\n"
+            "spec = PathFinder.find_spec('auditledger', [os.getcwd()])\n"
+            "package = module_from_spec(spec)\n"
+            "sys.modules[spec.name] = package\n"
+            "spec.loader.exec_module(package)\n"
+            "runpy.run_module('auditledger', run_name='__main__', alter_sys=True)"
+        )
+        return subprocess.call([sys.executable, "-E", "-B", "-c", launch, command], cwd=source)

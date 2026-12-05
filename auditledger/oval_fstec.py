@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import ssl
@@ -17,7 +18,7 @@ from defusedxml.ElementTree import iterparse
 from defusedxml.common import DefusedXmlException
 from xml.etree.ElementTree import ParseError
 
-from . import oval
+from . import catalog, oval
 from .model import canonical, sha256
 from .sources.archives import zip_entries
 from .sources.base import CatalogError
@@ -175,8 +176,13 @@ def resolve(root, profile, digest):
 def fetch(root):
     with TemporaryDirectory(prefix="audit-fstec-oval-") as temporary:
         path = Path(temporary) / "scanoval.zip"
+        ca = os.getenv("AUDIT_OVAL_FSTEC_CA_BUNDLE") or os.getenv("AUDIT_SOURCE_CA_BUNDLE")
+        if not ca and (curl := catalog.windows_fstec_curl()):
+            path.write_bytes(catalog.windows_fstec_document(curl, URL, resumable=True, max_size=MAX_ARCHIVE))
+            return import_archive(path, root, official_download=True)
+        context = ssl.create_default_context(cafile=ca) if ca else truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         try:
-            with httpx.Client(verify=truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT),
+            with httpx.Client(verify=context,
                               timeout=httpx.Timeout(90, connect=20), follow_redirects=False) as client:
                 with client.stream("GET", URL) as response, path.open("xb") as stream:
                     response.raise_for_status()

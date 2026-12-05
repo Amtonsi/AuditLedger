@@ -1,6 +1,7 @@
 import hashlib
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -18,6 +19,20 @@ from auditledger.sources import bdu
 from auditledger.sources.base import CatalogError
 from test_sources import BDU_SYNTHETIC
 from test_oval_altex import fixture as altex_fixture
+
+
+class MirrorTemporaryDirectory(tempfile.TemporaryDirectory):
+    def cleanup(self):
+        for attempt in range(5):
+            try:
+                super().cleanup()
+            except OSError as error:
+                # Windows may briefly retain a deleted directory entry while a reader closes it.
+                if getattr(error, "winerror", None) != 145 or attempt == 4:
+                    raise
+                time.sleep(0.1 * 2**attempt)
+            else:
+                return
 
 
 class ProfileAndMirrorTests(unittest.TestCase):
@@ -58,6 +73,10 @@ class ProfileAndMirrorTests(unittest.TestCase):
                     with self.assertRaisesRegex(CatalogError, "SHA-256"):
                         maintenance.apply_operation("bdu", {"mirror": True})
                     self.assertEqual(update.call_count, 1)
+                    update_mirror.publish(mirror, "bdu", archive)
+                    self.assertEqual(maintenance.apply_operation("bdu", {"mirror": True}), {"records": 1})
+                    self.assertEqual(stored.read_bytes(), data)
+                    self.assertEqual(update.call_count, 2)
                 update_mirror.index(mirror, "bdu").write_text("{}", encoding="utf-8")
                 self.assertIsNotNone(update_mirror.status()["packages"][0]["error"])
 
@@ -108,7 +127,7 @@ class ProfileAndMirrorTests(unittest.TestCase):
                          [("compliance", "true"), ("compliance", "unknown")])
 
     def test_signed_oval_profile_is_pinned_and_mirror_detects_tampering(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with MirrorTemporaryDirectory() as temp:
             root = Path(temp)
             trust = root / "trust"
             trust.mkdir()

@@ -19,7 +19,6 @@ from psycopg.conninfo import make_conninfo
 from auditledger import catalog, cve_baseline, oval_fstec, oval_profiles, snapshot_storage
 from auditledger.db import migrate, provision_runtime
 from auditledger.sources import cve
-from auditledger.sources.base import CatalogError
 
 
 INSTALL = Path(__file__).resolve().parent
@@ -61,12 +60,18 @@ def age_recipient(label, data):
     return str(path)
 
 
-def prepare(data, db_port, web_port):
+def prepare(data, db_port, web_port, online=False):
+    from auditledger import server_certificates
+    from ipaddress import ip_address
+
+    fallback = os.getenv("AUDIT_INSTALL_AGENT_FALLBACK_PORT", "8443")
+    if (not 1 <= len(fallback) <= 5 or not fallback.isascii() or not fallback.isdecimal() or not 0 <= int(fallback) <= 65535
+            or int(fallback) in (443, web_port)):
+        raise ValueError("AUDIT_INSTALL_AGENT_FALLBACK_PORT требует отдельный порт или 0 для отключения.")
     for branch in ("admin", "database", "app"):
         (data / branch).mkdir(exist_ok=True)
     reports = data / "app" / "reports"
     (reports / "scheduled").mkdir(parents=True, exist_ok=True)
-    (data / "app" / "snapshot-inbox").mkdir(exist_ok=True)
     node_sources = data / "app" / "node-sources.json"
     if not node_sources.exists():
         write_json(node_sources, {"collections": [], "sources": []})
@@ -88,9 +93,19 @@ def prepare(data, db_port, web_port):
     fingerprint = hashlib.sha256(public.public_bytes_raw()).hexdigest()
     (trust / f"{fingerprint}.pem").write_bytes(
         public.public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo))
+    agent_ip = ip_address(os.getenv("AUDIT_INSTALL_AGENT_ADDRESS", "127.0.0.1"))
+    if agent_ip.version != 4 or not (agent_ip.is_private or agent_ip.is_loopback) or agent_ip.is_unspecified:
+        raise ValueError("Укажите частный IPv4 для канала агентов в AUDIT_INSTALL_AGENT_ADDRESS.")
+    agent_tls = data / "app" / "agent-tls"
+    if not agent_tls.exists():
+        server_certificates.initialize(agent_tls, str(agent_ip))
+    elif (agent_tls / "address").read_text(encoding="ascii").strip() != str(agent_ip):
+        raise ValueError("Адрес канала агентов отличается от установленного сертификата.")
     env = {
         "AUDIT_DATABASE_URL": connection(config, "audit_runtime"),
         "AUDIT_HTTP_ADDR": f"127.0.0.1:{web_port}",
+        "AUDIT_AGENT_HTTPS_ADDR": f"{agent_ip}:443",
+        "AUDIT_MANAGED_TLS_DIR": str(agent_tls),
         "AUDIT_WORKER_TOKEN": secrets.token_urlsafe(32),
         "AUDIT_INVENTORY_ENCRYPTION_KEY_FILE": str(data / "app" / "snapshots.key"),
         "AUDIT_INVENTORY_ENCRYPTION_REQUIRED": "1",
@@ -110,6 +125,10 @@ def prepare(data, db_port, web_port):
         "PYTHONIOENCODING": "utf-8",
         "PYTHONUTF8": "1",
     }
+    if int(fallback):
+        env["AUDIT_AGENT_FALLBACK_PORT"] = str(int(fallback))
+    if online:
+        env["AUDIT_INITIAL_CATALOG_REFRESH"] = "1"
     for name in ("bdu", "bda", "cve", "nvd-cve", "nvd-cpe", "nvd-match", "oval", "software"):
         (data / "app" / "updates" / name).mkdir(parents=True)
     write_json(data / "app" / "runtime.json", env)
@@ -149,34 +168,13 @@ def import_catalogs(data, online):
     for name, entry in manifest["files"].items():
         checked(SEED / name, entry["sha256"])
     result = {}
-    for source, deadline in (("bdu", 90), ("bda", 60), ("cve", 300)):
-        directory = stage / source
-        candidate = SEED
-        if online:
-            try:
-                print(f"Checking {source.upper()} at its public source…", flush=True)
-                subprocess.run([sys.executable, "-m", "auditledger", "catalog-fetch-bases", directory,
-                                "--source", source], timeout=deadline, check=True)
-                candidate = directory
-            except (OSError, subprocess.SubprocessError) as exc:
-                print(f"{source.upper()} online refresh unavailable ({type(exc).__name__}); using bundled data.", flush=True)
-
-        def publish(path):
-            if source == "cve":
-                asset = cve.verified_metadata(read_json(path / "cve-baseline.json"))
-                if asset["date"] < manifest["cve"]["date"]:
-                    raise CatalogError("The online CVE edition is older than the bundled baseline.")
-                return cve_baseline.update(directory, mirrored=(path / "cve-baseline.zip", asset))
-            return catalog.update(source, path / f"{source}.zip")
-
-        try:
-            print(f"Importing {source.upper()} catalog…", flush=True)
-            result[source] = publish(candidate)
-        except (OSError, ValueError):
-            if candidate == SEED:
-                raise
-            print(f"{source.upper()} downloaded data rejected; using bundled data.", flush=True)
-            result[source] = publish(SEED)
+    for source in ("bdu", "bda", "cve"):
+        print(f"Importing bundled {source.upper()} catalog…", flush=True)
+        if source == "cve":
+            asset = cve.verified_metadata(read_json(SEED / "cve-baseline.json"))
+            result[source] = cve_baseline.update(stage / source, mirrored=(SEED / "cve-baseline.zip", asset))
+        else:
+            result[source] = catalog.update(source, SEED / f"{source}.zip")
         print(f"{source.upper()}: {result[source]['records']} records committed.", flush=True)
     result["oval"] = {}
     for profile, item in manifest["oval"].items():
@@ -194,14 +192,8 @@ def import_catalogs(data, online):
         result["oval"][profile] = oval_profiles.install(destination, data / "app" / "state")
     if item := manifest.get("fstec_oval"):
         destination = data / "app" / "state"
-        fstec = None
-        if online:
-            try:
-                fstec = oval_fstec.fetch(destination)
-            except CatalogError as exc:
-                print(f"FSTEC Windows OVAL online refresh unavailable ({type(exc).__name__}); using bundled data.", flush=True)
-        result["fstec_oval"] = fstec or oval_fstec.import_archive(SEED / item["file"], destination,
-                                                               expected_sha256=item["sha256"])
+        result["fstec_oval"] = oval_fstec.import_archive(SEED / item["file"], destination,
+                                                        expected_sha256=item["sha256"])
     write_json(data / "admin" / "catalog-results.json", result)
 
 
@@ -247,7 +239,7 @@ def main():
     if args.action != "cli" and command:
         parser.error("unexpected arguments")
     if args.action == "prepare":
-        prepare(args.data, args.db_port, args.web_port)
+        prepare(args.data, args.db_port, args.web_port, args.online)
     elif args.action == "database":
         return init_database(args.data)
     elif args.action == "initialize":

@@ -73,8 +73,8 @@
       <option value="xml">XML</option>
       <option value="html">HTML</option>
     </select>
-    <button>Скачать отчёт</button>
-    {% if report_encryption_available() %}<button class="secondary" name="encrypted" value="1">Скачать с шифрованием</button>{% endif %}
+    <button>{{ "Скачать зашифрованный отчёт" if report_encryption_required() else "Скачать отчёт" }}</button>
+    {% if report_encryption_available() and not report_encryption_required() %}<button class="secondary" name="encrypted" value="1">Скачать с шифрованием</button>{% endif %}
   </form>
   {% if baselines %}
   <form class="actions report-export" method="get" action="/projects/{{ project_id }}/network/node-reports/compare">

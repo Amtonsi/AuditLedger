@@ -18,11 +18,23 @@ def scheduled_start(db, value, timezone):
     except ValueError as exc:
         raise CatalogError("Укажите дату и время первого запуска.") from exc
     row = db.execute("""
-        SELECT instant, instant > now() AS future, instant AT TIME ZONE %s AS local
-        FROM (SELECT %s::timestamp AT TIME ZONE %s AS instant) AS scheduled
-    """, (timezone, local, timezone)).fetchone()
+        WITH requested AS (SELECT %s::timestamp AS local_time, %s::text AS zone),
+        scheduled AS (SELECT *, local_time AT TIME ZONE zone AS instant FROM requested)
+        SELECT instant, instant > now() AS future, instant AT TIME ZONE zone AS local,
+            EXISTS (
+                SELECT 1
+                FROM (VALUES (interval '-24 hours'), (interval '24 hours')) AS probes(shift_by)
+                CROSS JOIN LATERAL (
+                    SELECT ((local_time + shift_by) AT TIME ZONE zone) - shift_by AS candidate
+                ) AS alternative
+                WHERE candidate <> instant AND candidate AT TIME ZONE zone = local_time
+            ) AS ambiguous
+        FROM scheduled
+    """, (local, timezone)).fetchone()
     if row["local"] != local:
         raise CatalogError("Такого местного времени нет из-за перевода часов.")
+    if row["ambiguous"]:
+        raise CatalogError("Это местное время наступает дважды из-за перевода часов. Выберите другое время или UTC.")
     if not row["future"]:
         raise CatalogError("Выберите дату и время в будущем.")
     return row["instant"]

@@ -87,14 +87,14 @@ def openscap_results(facts, rules, definitions_root):
     executable = shutil.which("oscap")
     if executable is None:
         raise SourceError("На сервере не найден OpenSCAP (oscap).", 503)
-    with tempfile.TemporaryDirectory(prefix="auditledger-oval-") as directory:
-        root = Path(directory)
-        definitions, characteristics, results, directives = (
-            root / item for item in ("definitions.xml", "facts.xml", "results.xml", "directives.xml"))
-        definitions.write_bytes(rules)
-        characteristics.write_bytes(facts)
-        directives.write_bytes(compact_directives(definitions_root))
-        try:
+    try:
+        with tempfile.TemporaryDirectory(prefix="auditledger-oval-") as directory:
+            root = Path(directory)
+            definitions, characteristics, results, directives = (
+                root / item for item in ("definitions.xml", "facts.xml", "results.xml", "directives.xml"))
+            definitions.write_bytes(rules)
+            characteristics.write_bytes(facts)
+            directives.write_bytes(compact_directives(definitions_root))
             process = subprocess.run(
                 [executable, "oval", "analyse", "--directives", str(directives),
                  "--results", str(results), str(definitions), str(characteristics)],
@@ -103,15 +103,14 @@ def openscap_results(facts, rules, definitions_root):
                      if key.upper() in {"SYSTEMROOT", "WINDIR", "LANG", "LC_ALL"}},
                 check=False, timeout=TIMEOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-        except subprocess.TimeoutExpired as exc:
-            raise SourceError("OVAL-проверка не завершилась за отведённое время.", 504) from exc
-        except OSError as exc:
-            raise SourceError("Не удалось запустить OpenSCAP.", 503) from exc
-        if process.returncode != 0 or not results.is_file():
-            raise CatalogError("OpenSCAP не смог обработать определения или характеристики узла.")
-        with results.open("rb") as handle:
-            data = handle.read(oval.MAX_RESULTS_FILE + 1)
-    return data
+            if process.returncode != 0 or not results.is_file():
+                raise CatalogError("OpenSCAP не смог обработать определения или характеристики узла.")
+            with results.open("rb") as handle:
+                return handle.read(oval.MAX_RESULTS_FILE + 1)
+    except subprocess.TimeoutExpired as exc:
+        raise SourceError("OVAL-проверка не завершилась за отведённое время.", 504) from exc
+    except OSError as exc:
+        raise SourceError("Не удалось запустить OpenSCAP или обработать его временные файлы.", 503) from exc
 
 
 def recorded_results(characteristics, definitions, product, *, identifiers=None):

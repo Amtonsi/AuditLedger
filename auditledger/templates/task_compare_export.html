@@ -28,9 +28,9 @@
     <p>Ранний запуск · {{ older.name }} · <time>{{ older.created_at.isoformat(timespec='seconds') }}</time> · <code>{{ older.id }}</code></p>
     <p>Поздний запуск · {{ newer.name }} · <time>{{ newer.created_at.isoformat(timespec='seconds') }}</time> · <code>{{ newer.id }}</code></p>
   </header>
-  <dl class="metrics">
+  {% if delta.paired or delta.findings %}<dl class="metrics">
     {% for key in ('introduced', 'resolved', 'inconclusive', 'persistent') %}<div><dt>{{ statuses[key][1] }}</dt><dd>{{ delta.oval.get(key, 0) }}</dd></div>{% endfor %}
-  </dl>
+  </dl>{% endif %}
   {% if not delta.same_scope %}<p>Области или параметры запусков различаются.</p>{% endif %}
   {% if not delta.complete %}<p>Один из запусков содержит неполные данные об области проверки.</p>{% endif %}
   {% if delta.skipped %}<p>Пар с отсутствующими или несопоставимыми данными · {{ delta.skipped }}.</p>{% endif %}
@@ -52,7 +52,7 @@
         <td>{% for source in (item.before_provenance, item.after_provenance) %}
           {% if source %}<a href="#source-{{ source.id }}">{{ 'Ранний' if loop.first else 'Поздний' }}</a>{% else %}—{% endif %}{% if not loop.last %} → {% endif %}
         {% endfor %}</td></tr>{% endfor %}</tbody>
-    </table></div>{% else %}<p>В сопоставленных данных изменений находок не обнаружено.</p>{% endif %}
+    </table></div>{% else %}<p>{{ empty_findings }}</p>{% endif %}
     {% if delta.finding_count > delta.findings | length %}<p>Показано {{ delta.findings | length }} из {{ delta.finding_count }} изменений.</p>{% endif %}
   </section>
   {% if sources %}<section><h2>Происхождение данных</h2>

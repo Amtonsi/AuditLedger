@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from auditledger import bdu_assessment, windows_audit, windows_platform
+from auditledger import bdu_assessment, folder_snapshots, windows_audit, windows_platform
+from auditledger.model import canonical
 from auditledger.sources.base import CatalogError
 from auditledger.windows_legacy import COLLECTOR, import_capture
 
@@ -24,6 +25,46 @@ class LegacyWindowsTest(unittest.TestCase):
         self.assertEqual(report["coverage"]["services"], "unavailable")
         self.assertEqual(report["software"][0]["evidence"][0]["source"], "registry")
         self.assertEqual(report["assessment"], {"os": "not_evaluated", "applications": "not_run"})
+
+    def test_legacy_software_source_coverage_reaches_the_offline_audit(self):
+        source = self.xp_capture()
+        source["software"].append({"name": "MSI Test", "version": "2.0", "source": "msi"})
+        source["software"].append({"name": "Legacy agent", "source": "services", "reference": "LegacyAgent"})
+        source["software_coverage"] = {
+            "msi": {"status": "complete", "records": 1, "errors": 0},
+            "user_registry": {"status": "partial", "records": 0, "profiles": 2, "profiles_unloaded": 1},
+            "services": {"status": "complete", "records": 1},
+        }
+        report = folder_snapshots.parse(canonical(source), "192.0.2.13")
+        self.assertEqual(report["software_coverage"]["msi"], {"status": "complete", "records": 1, "errors": 0})
+        self.assertEqual(report["software_coverage"]["user_registry"]["profiles_unloaded"], 1)
+        self.assertEqual(report["software_coverage"]["user_registry"]["status"], "partial")
+        self.assertEqual(report["software_coverage"]["appx"]["status"], "not_applicable")
+        self.assertEqual(report["software_coverage"]["files"]["status"], "unavailable")
+        self.assertEqual(report["software_coverage"]["services"], {"status": "complete", "records": 1})
+        self.assertIn("windows_audit_incomplete", report["warnings"])
+        software = next(row for row in report["software"] if row["name"] == "MSI Test")
+        self.assertEqual(software["evidence"][0]["source"], "msi")
+
+    def test_xp_reports_controls_absent_from_the_platform_as_not_applicable(self):
+        report = folder_snapshots.parse(canonical(self.xp_capture()), "192.0.2.14")
+        sections = report["audit"]["sections"]
+        for name in ("servicing", "uac", "disk_protection", "secure_boot"):
+            self.assertEqual(sections[name], {"status": "not_applicable"}, name)
+        self.assertEqual(sections["defender"]["status"], "unavailable")
+
+    def test_legacy_file_walk_keeps_large_counts_and_partial_coverage(self):
+        source = self.xp_capture()
+        source["software_coverage"] = {"files": {
+            "status": "partial", "records": 12_345, "errors": 1, "roots": ["C:\\"],
+            "all_local_disks": True, "files_seen": 90_000,
+        }}
+        report = folder_snapshots.parse(canonical(source), "192.0.2.13")
+        files = report["software_coverage"]["files"]
+        self.assertEqual(files["status"], "partial")
+        self.assertEqual(files["records"], 12_345)
+        self.assertEqual(files["files_seen"], 90_000)
+        self.assertTrue(files["all_local_disks"])
 
     def test_differentiates_a_server_that_shares_the_xp_x64_build(self):
         source = self.xp_capture()
@@ -61,6 +102,8 @@ class LegacyWindowsTest(unittest.TestCase):
         self.assertEqual(report["role"], "domain_controller")
         self.assertEqual(len(report["configuration_findings"]), 1)
         self.assertEqual(report["configuration_findings"][0]["title"], "Подпись SMB не обязательна")
+        imported = folder_snapshots.parse(canonical(source), "192.0.2.13")
+        self.assertEqual(imported["audit"]["sections"]["local_accounts"], {"status": "not_applicable"})
 
     def test_cve_and_bdu_require_a_known_revision_and_matching_product(self):
         report = {"os": "Windows 11 Pro", "release": "10.0.26100", "build": "26100",

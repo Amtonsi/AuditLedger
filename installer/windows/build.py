@@ -154,7 +154,7 @@ def stage(args):
     (payload / "age").mkdir()
     for file in ("age.exe", "age-keygen.exe", "LICENSE"):
         shutil.copy2(args.age / file, payload / "age" / file)
-    for name in ("legal-use.md", "third-party.md"):
+    for name in ("legal-use.md", "operations.md", "third-party.md"):
         destination = payload / "docs" / name
         destination.parent.mkdir(exist_ok=True)
         shutil.copy2(ROOT / "docs" / name, destination)
@@ -166,14 +166,35 @@ def stage(args):
     copy_npcap(args, payload)
     manifest = copy_catalogs(args, payload / "catalogs")
     print(json.dumps(manifest, ensure_ascii=False, indent=2), flush=True)
+    check_payload_runtime(payload)
+
+
+def check_payload_runtime(payload):
+    """Check the bundled runtime even when compiling a previously staged payload."""
     executable = payload / "python" / "python.exe"
     smoke = """
 import sys
 import auditledger.app, psycopg, pyodbc, cryptography, reportlab
+from pysnmp.hlapi.v3arch.asyncio import get_cmd
 from auditledger.windows_audit import windows_range_library
 windows_range_library(sys.argv[1])
 """
     subprocess.run([executable, "-c", smoke, payload / "audit_worker.dll"], check=True)
+
+
+def check_staged_catalogs(directory):
+    """Reject files left by a concurrent catalog import or a partial staging run."""
+    manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    expected = set(manifest["files"]) | {"manifest.json"}
+    actual = {entry.name: entry.is_file() for entry in directory.iterdir()}
+    extras = actual.keys() - expected
+    missing = {name for name in expected if not actual.get(name)}
+    if extras or missing:
+        raise ValueError(f"Staged catalog contents differ from the manifest. "
+                         f"Extra: {sorted(extras)}. Missing: {sorted(missing)}.")
+    for name, metadata in manifest["files"].items():
+        if digest(directory / name) != metadata["sha256"]:
+            raise ValueError(f"Staged catalog checksum differs from the manifest: {name}")
 
 
 def compile_setup(args):
@@ -185,6 +206,8 @@ def compile_setup(args):
     notice = (HERE / "notice.txt").read_text(encoding="utf-8")
     license_text = (ROOT / "LICENSE").read_text(encoding="utf-8")
     payload = args.staging / "payload"
+    check_staged_catalogs(payload / "catalogs")
+    check_payload_runtime(payload)
     npcap = payload / "npcap"
     definitions = []
     if npcap.exists():

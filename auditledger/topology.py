@@ -36,11 +36,18 @@ def levels_from(root, adjacent):
     return levels
 
 
-def edge_paths(edges, placed, *, vertical=False):
+def edge_paths(edges, placed, *, zoned=False):
+    row_positions = {}
+    if zoned:
+        rows = defaultdict(list)
+        for node in placed.values():
+            rows[node["y"]].append(node)
+        row_positions = {node["address"]: index for row in rows.values()
+                         for index, node in enumerate(sorted(row, key=lambda node: node["x"]))}
     paths = []
     for edge in edges:
         a, b = placed[edge["a"]], placed[edge["b"]]
-        if vertical and edge["audit_only"]:
+        if zoned and edge["audit_only"]:
             origin = placed[edge["observations"][0]["collector"]]
             target = b if origin is a else a
             if target["y"] > origin["y"] + 70:
@@ -48,6 +55,16 @@ def edge_paths(edges, placed, *, vertical=False):
                 middle = (start + end) / 2
                 paths.append({**edge, "path": f"M {origin['x']} {start} C {origin['x']} {middle}, "
                                               f"{target['x']} {middle}, {target['x']} {end}"})
+                continue
+        if zoned and a["y"] == b["y"]:
+            span = abs(row_positions[a["address"]] - row_positions[b["address"]])
+            if span > 1:
+                # Leave enough room above the row for status labels and adjacent links.
+                start, end, center = a["x"], b["x"], a["y"]
+                turn = 30 if start < end else -30
+                lane = center - 40 - min(18, 6 * (span - 2))
+                paths.append({**edge, "path": f"M {start} {center} Q {start} {lane}, {start + turn} {lane} "
+                                              f"H {end - turn} Q {end} {lane}, {end} {center}"})
                 continue
         mid = (a["x"] + b["x"]) / 2
         if a["x"] == b["x"]:
@@ -85,6 +102,7 @@ def layout_zones(graph, declared):
                                                 *address_key(net.network_address), net.prefixlen))
     lanes = 3
     zone_width = 36 + lanes * 156
+    row_height = 124
     gutter = 18
     y = gutter
     placed = {}
@@ -98,13 +116,13 @@ def layout_zones(graph, declared):
         others = [node for node in members if node is not anchor]
         for index, node in enumerate(others):
             row, lane = divmod(index, lanes)
-            placed[node["address"]] = {**node, "x": x + 96 + lane * 156, "y": y + 162 + row * 94}
-        zone_height = 142 + ((len(others) + lanes - 1) // lanes) * 94
+            placed[node["address"]] = {**node, "x": x + 96 + lane * 156, "y": y + 162 + row * row_height}
+        zone_height = 236 + max(0, (len(others) - 1) // lanes) * row_height if others else 142
         zones.append({"label": str(net), "declared": net in networks, "count": len(members),
                       "x": x, "y": y, "width": zone_width, "height": zone_height})
     return {"width": len(zones) * (zone_width + gutter) + gutter,
             "height": max(zone["height"] for zone in zones) + 2 * gutter,
-            "zones": zones, "nodes": list(placed.values()), "edges": edge_paths(graph["edges"], placed, vertical=True)}
+            "zones": zones, "nodes": list(placed.values()), "edges": edge_paths(graph["edges"], placed, zoned=True)}
 
 
 def build(reports, overrides=None, *, new_since=None):
@@ -176,12 +194,12 @@ def build(reports, overrides=None, *, new_since=None):
         adjacent[a].add(b)
         adjacent[b].add(a)
     nodes = {}
-    for number, address in enumerate(addresses, 1):
+    for address in addresses:
         items = sorted(evidence[address], key=lambda item: (item["source"], item["role"]))
         role, selection = select_role(items, overrides.get(address))
         if address in collectors and address not in overrides:
             role, selection = "server", "automatic"
-        nodes[address] = {"address": address, "id": f"node-{number}",
+        nodes[address] = {"address": address, "id": f"node-{ip_address(address).packed.hex()}",
                           "names": sorted(names[address], key=lambda name: (name.casefold(), name)),
                           "ports": [ports[address][p] for p in sorted(ports[address])],
                           "degree": len(adjacent[address]), "role": role, "collector": address in collectors,

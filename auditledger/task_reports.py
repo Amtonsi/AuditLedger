@@ -53,10 +53,11 @@ def pipeline_findings(db, saved, template):
         if asset != sources[report["id"]]:
             continue
         rows.extend((asset, ", ".join(item.get("references", ())) or item["id"], item.get("title", ""),
-                     report_templates.SEVERITIES.get(item.get("severity"), "Без уровня"))
+                     report_templates.SEVERITIES[report_templates.severity_level(item)])
                     for item in report["report"]["results"] if item["result"] == "true"
                     and report_templates.selected_level(item, template))
-    return sorted(rows)
+    severity_rank = {label: rank for rank, label in enumerate(report_templates.SEVERITIES.values())}
+    return sorted(rows, key=lambda row: (severity_rank[row[3]], *row[:3]))
 
 
 def save(db, saved, directory, format):

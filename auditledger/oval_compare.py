@@ -1,6 +1,7 @@
 """Compare normalized OVAL results without treating missing evidence as a fix."""
 
 from collections import Counter, defaultdict
+from datetime import datetime
 
 
 LABELS = {
@@ -23,6 +24,8 @@ REASONS = {
     "ambiguous": "У определения несколько версий. Однозначное сопоставление невозможно.",
     "missing": "Определение отсутствует в одном из отчётов.",
     "result": "Проверки не дали сопоставимых результатов.",
+    "chronology": "Факты сравниваемого отчёта собраны раньше базового. Выберите отчёты в порядке сбора.",
+    "catalogs": "Редакции определений OVAL различаются. Для подтверждения нужна оценка по одной редакции.",
 }
 
 
@@ -47,8 +50,26 @@ def pairs(older, newer):
             yield None, newer[version], "ambiguous" if left else "missing"
 
 
+def aware_timestamp(stamp):
+    try:
+        value = stamp if isinstance(stamp, datetime) else datetime.fromisoformat(stamp)
+    except (TypeError, ValueError):
+        return None
+    return value if value.tzinfo is not None else None
+
+
+def evidence_time(report):
+    evaluation = report.get("evaluation", {})
+    stamp = evaluation.get("facts_at") if "facts_sha256" in evaluation else report.get("completed_at")
+    return aware_timestamp(stamp)
+
+
 def compare(baseline, current):
     older, newer = by_definition(baseline), by_definition(current)
+    first_time, second_time = evidence_time(baseline), evidence_time(current)
+    reversed_dates = first_time is not None and second_time is not None and second_time < first_time
+    first_rules, second_rules = (report.get("evaluation", {}).get("definitions_sha256") for report in (baseline, current))
+    changed_rules = first_rules and second_rules and first_rules != second_rules
     rows = []
     for identifier, instance in sorted(older.keys() | newer.keys()):
         for before, after, reason in pairs(older.get((identifier, instance), {}),
@@ -58,6 +79,8 @@ def compare(baseline, current):
                 status = CONFIRMED.get((before["result"], after["result"]), status)
                 if status == "inconclusive":
                     reason = "result"
+                elif status in ("introduced", "resolved") and (reversed_dates or changed_rules):
+                    status, reason = "inconclusive", "chronology" if reversed_dates else "catalogs"
             related = [item for item in (after, before) if item is not None]
             rows.append({
                 "id": identifier, "instance": instance, "before": before, "after": after,

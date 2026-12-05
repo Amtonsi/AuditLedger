@@ -1,9 +1,13 @@
 """Restore a laptop backup into a new disposable loopback PostgreSQL cluster."""
 
 import argparse
+import base64
+import ctypes
+from hashlib import file_digest
 import json
 import os
 import secrets
+import shutil
 import socket
 import subprocess
 import sys
@@ -25,6 +29,8 @@ def counts(dsn):
 
 
 def restore(args, control, pg_bin):
+    # The elevated process can start outside the checkout with a different environment.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from auditledger import protected_files
 
     destination = json.loads(control.read_bytes())
@@ -36,13 +42,31 @@ def restore(args, control, pg_bin):
     baseline = counts(runtime["AUDIT_DATABASE_URL"])
     os.environ.update(AUDIT_DATABASE_URL=dsn, AUDIT_AGE_BINARY=runtime["AUDIT_AGE_BINARY"])
     ticks = time.monotonic()
-    protected_files.restore(args.backup.resolve(strict=True), (args.data / "admin" / "backups.agekey").resolve(),
-                            pg_bin=pg_bin)
+    archive = args.backup.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="checked-backup-", dir=control.parent) as directory:
+        staged = Path(directory) / archive.name
+        shutil.copyfile(archive, staged)
+        with staged.open("rb") as stream:
+            archive_hash = file_digest(stream, "sha256").hexdigest()
+        protected_files.restore(staged, (args.data / "admin" / "backups.agekey").resolve(), pg_bin=pg_bin)
     restored = counts(dsn)
     if restored != baseline:
         raise RuntimeError("Restored row counts differ from the live read-only baseline.")
-    receipt = {"status": "restored", "source": args.backup.name, "counts": restored,
+    receipt = {"status": "restored", "source": archive.name, "source_sha256": archive_hash, "counts": restored,
                "elapsed_seconds": round(time.monotonic() - ticks, 3), "isolated_database": True}
+    if args.migration_check:
+        from auditledger.db import migrate
+
+        migrate()
+        upgraded = counts(dsn)
+        if any(restored[name] != upgraded[name] for name in restored if name != "migrations"):
+            raise RuntimeError("Row counts changed during the migration check.")
+        with connect(dsn) as db:
+            applied = db.execute("SELECT sha256 FROM schema_migrations WHERE name = %s",
+                                 (args.migration_check,)).fetchone()
+        if not applied:
+            raise RuntimeError("The requested migration was not applied to the restored database.")
+        receipt["migration_check"] = {"name": args.migration_check, "sha256": applied[0], "counts": upgraded}
     (args.evidence / "restore-proof.json").write_text(json.dumps(receipt, indent=2), encoding="utf-8")
 
 
@@ -52,13 +76,17 @@ def run_restore_as_administrator(args, control):
                  "--data", str(args.data.resolve()), "--backup", str(args.backup.resolve()),
                  "--evidence", str(args.evidence.resolve()), "--scratch", str(args.scratch.resolve()),
                  "--restore-control", str(control)]
+    if args.migration_check:
+        arguments += ["--migration-check", args.migration_check]
     command_line = subprocess.list2cmdline(arguments)
     quoted = lambda value: "'" + value.replace("'", "''") + "'"
     command = (
         f"$child = Start-Process -FilePath {quoted(sys.executable)} -ArgumentList {quoted(command_line)} "
+        f"-WorkingDirectory {quoted(str(args.evidence.resolve()))} "
         "-Verb RunAs -PassThru -Wait -WindowStyle Hidden -ErrorAction Stop; exit $child.ExitCode"
     )
-    subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-Command", command], check=True)
+    encoded = base64.b64encode(command.encode("utf-16-le")).decode("ascii")
+    subprocess.run([powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], check=True)
 
 
 def main():
@@ -66,6 +94,8 @@ def main():
     for name in ("payload", "data", "backup", "evidence", "scratch"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--restore-control", type=Path)
+    parser.add_argument("--migration-check", metavar="SQL_FILENAME",
+                        help="Apply the current migrations to the disposable cluster and record this migration")
     args = parser.parse_args()
     pg_bin = args.payload.resolve() / "postgres" / "bin"
     if args.restore_control:
@@ -78,11 +108,14 @@ def main():
             (args.evidence / "restore-failure.json").write_text(json.dumps(failure, indent=2), encoding="utf-8")
             raise
         return
+    if os.name == "nt" and ctypes.windll.shell32.IsUserAnAdmin():
+        parser.error("Start the verifier without elevation. It elevates only the process that reads the backup key.")
     evidence, scratch = args.evidence.resolve(), args.scratch.resolve()
+    protected = (args.data.resolve(), args.payload.resolve())
+    if any(path.is_relative_to(root) for path in (evidence, scratch) for root in protected):
+        parser.error("Select evidence and scratch directories outside the installation and the live database.")
     evidence.mkdir(parents=True, exist_ok=False)
     scratch.mkdir(parents=True, exist_ok=True)
-    if scratch.is_relative_to(args.data.resolve()) or scratch.is_relative_to(args.payload.resolve()):
-        parser.error("Select a scratch directory outside of the installation and the live database.")
     with tempfile.TemporaryDirectory(prefix="pg-restore-", dir=scratch) as directory:
         temp = Path(directory).resolve()
         if temp.parent != scratch:

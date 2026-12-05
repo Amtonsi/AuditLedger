@@ -4,14 +4,16 @@ $parseErrors = $null
 $bootstrap = Join-Path $PSScriptRoot '../../installer/windows/bootstrap.ps1'
 $ast = [Management.Automation.Language.Parser]::ParseFile($bootstrap, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors) { throw 'Bootstrap did not parse.' }
-$definition = $ast.Find({
+$definitions = @($ast.FindAll({
     param($node)
-    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Wait-AuditReadiness'
-}, $false)
-if (!$definition) { throw 'Readiness function not found.' }
-. ([scriptblock]::Create($definition.Extent.Text))
+    $node -is [Management.Automation.Language.FunctionDefinitionAst] -and
+        $node.Name -in @('Wait-AuditReadiness', 'Confirm-AuditSetupRunning')
+}, $false))
+if ($definitions.Count -ne 2) { throw 'Readiness and cancellation functions not found.' }
+. ([scriptblock]::Create(($definitions.Extent.Text -join [Environment]::NewLine)))
 
 $Attempt = 'C:AuditLedger-Testattempt-marker'
+$cancelSignal = $null
 $script:checks = 0
 $script:neverReady = $false
 function Start-Sleep([int]$Seconds) {}
@@ -36,4 +38,16 @@ try {
     if ($_.Exception.Message -ne 'The application readiness check did not succeed.') { throw }
 }
 if ($script:checks -ne 60) { throw 'Unexpected readiness retry count.' }
-Write-Output 'PASS. Readiness retries and times out correctly with a string installation marker.'
+
+$script:checks = 0
+$cancelSignal = [IO.Path]::GetTempFileName()
+$cancelled = $false
+try {
+    Wait-AuditReadiness
+} catch [OperationCanceledException] {
+    $cancelled = $true
+} finally {
+    [IO.File]::Delete($cancelSignal)
+}
+if (!$cancelled -or $script:checks -ne 0) { throw 'Readiness did not stop when setup was cancelled.' }
+Write-Output 'PASS. Readiness retries, times out, and stops on cancellation.'

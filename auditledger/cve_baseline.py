@@ -7,9 +7,10 @@ import shutil
 import sys
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
 from hashlib import file_digest
-from itertools import batched, islice
+from itertools import batched, chain, islice
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryFile
 from zipfile import BadZipFile, ZipFile
@@ -78,14 +79,25 @@ def processed_batches(archive, members):
             yield batch, normalize_batch(batch)
         return
 
-    with ProcessPoolExecutor(max_workers=workers) as pool:
-        pending = deque((batch, pool.submit(normalize_batch, batch)) for batch in islice(batches, workers))
-        while pending:
-            batch, job = pending.popleft()
-            yield batch, job.result()
-            next_batch = next(batches, None)
-            if next_batch is not None:
-                pending.append((next_batch, pool.submit(normalize_batch, next_batch)))
+    pending = deque((batch, None) for batch in islice(batches, workers))
+    try:
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            while pending:
+                for index, (batch, job) in enumerate(pending):
+                    if job is None:
+                        pending[index] = (batch, pool.submit(normalize_batch, batch))
+                batch, job = pending[0]
+                facts = job.result()
+                pending.popleft()
+                yield batch, facts
+                next_batch = next(batches, None)
+                if next_batch is not None:
+                    pending.append((next_batch, None))
+    except BrokenProcessPool:
+        LOG.warning("CVE normalization worker stopped. Continuing in the import process.")
+        # Replay only batches that have not yet been handed to the publisher.
+        for batch in chain((batch for batch, _ in pending), batches):
+            yield batch, normalize_batch(batch)
 
 
 def copy_batch(db, entries, facts, revision, url):

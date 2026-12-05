@@ -2,9 +2,11 @@
 {% from "_topology_diagram.html" import diagram %}
 {% block title %}{{ project.name }} · AuditLedger{% endblock %}
 {% block workspace %}
-<header class="workspace-heading">
-  <h1>{{ project.name }}</h1>
-  <span class="workspace-role">{{ role_names[role] }}</span>
+<header class="workspace-heading dashboard-heading">
+  <div class="dashboard-heading-title">
+    <h1>{{ project.name }}</h1>
+    <span class="workspace-role">{{ role_names[role] }}</span>
+  </div>
   {% if role == "administrator" %}<a class="workspace-primary" href="/projects/{{ project.id }}/tasks#task-create">Создать задание</a>{% endif %}
 </header>
 {% if project.training %}<p class="alert">Учебный проект. Принимает синтетические снимки.</p>{% endif %}
@@ -23,7 +25,7 @@
   </a>
   {% endfor %}
 </nav>
-<div class="workspace-overview">
+<div class="workspace-overview dashboard-overview">
   <section class="topology workspace-map" aria-labelledby="map-title">
     <header>
       <h2 id="map-title">Карта сети</h2>

@@ -1,4 +1,8 @@
-param([string]$FileRootsJson = '{"paths":[],"all_local_disks":true}')
+param(
+    [string]$FileRootsJson = '{"paths":[],"all_local_disks":true}',
+    [switch]$DeepLocalInventory,
+    [switch]$FileWalkOnly
+)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -94,6 +98,130 @@ function Read-Uninstall($Hive, [string]$Prefix, [string]$Scope, $State) {
     }
 }
 
+function Open-LocalUserHive([string]$Path) {
+    if (-not ('AuditLedger.RegistryHive' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
+
+namespace AuditLedger {
+    public static class RegistryHive {
+        private const int FileNotFound = 2;
+        private const int PathNotFound = 3;
+        private const int NoMoreItems = 259;
+
+        [DllImport("advapi32.dll", CharSet = CharSet.Unicode)]
+        private static extern int RegLoadAppKey(string file, out SafeRegistryHandle handle,
+            int access, int options, int reserved);
+
+        public static SafeRegistryHandle OpenReadOnly(string file) {
+            const int keyRead = 0x20019;
+            const int privateProcess = 0x1;
+            SafeRegistryHandle handle;
+            int status = RegLoadAppKey(file, out handle, keyRead, privateProcess, 0);
+            if (status != 0) {
+                if (handle != null) handle.Dispose();
+                throw new System.ComponentModel.Win32Exception(status);
+            }
+            return handle;
+        }
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("offreg.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int OROpenHive(string path, out IntPtr hive);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("offreg.dll")]
+        private static extern int ORCloseHive(IntPtr hive);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("offreg.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int OROpenKey(IntPtr hive, string path, out IntPtr key);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("offreg.dll")]
+        private static extern int ORCloseKey(IntPtr key);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("offreg.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int OREnumKey(IntPtr key, uint index, StringBuilder name, ref uint length,
+            IntPtr className, IntPtr classLength, IntPtr lastWrite);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("offreg.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+        private static extern int ORGetValue(IntPtr key, string subkey, string name, out uint type,
+            [Out] byte[] data, ref uint size);
+
+        private static void RequireSuccess(int result) {
+            if (result != 0) throw new Win32Exception(result);
+        }
+
+        private static string ReadText(IntPtr key, string subkey, string name) {
+            uint type, size = 0;
+            int result = ORGetValue(key, subkey, name, out type, null, ref size);
+            if (result == FileNotFound || result == PathNotFound) return "";
+            RequireSuccess(result);
+            if (type != 1 && type != 2) return "";
+            if (size > 65536 || (size % 2) != 0) throw new InvalidDataException("Invalid uninstall string.");
+            if (size == 0) return "";
+            var data = new byte[size];
+            RequireSuccess(ORGetValue(key, subkey, name, out type, data, ref size));
+            return Encoding.Unicode.GetString(data, 0, (int)size).TrimEnd('\0');
+        }
+
+        public static IEnumerable<string[]> ReadOfflineUninstall(string hivePath, string[] uninstallPaths) {
+            IntPtr hive;
+            RequireSuccess(OROpenHive(hivePath, out hive));
+            try {
+                foreach (string path in uninstallPaths) {
+                    IntPtr key;
+                    int result = OROpenKey(hive, path, out key);
+                    if (result == FileNotFound || result == PathNotFound) continue;
+                    RequireSuccess(result);
+                    try {
+                        var name = new StringBuilder(256);
+                        for (uint index = 0; ; index++) {
+                            uint length = (uint)name.Capacity;
+                            result = OREnumKey(key, index, name, ref length, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+                            if (result == NoMoreItems) break;
+                            RequireSuccess(result);
+                            string subkey = name.ToString();
+                            string displayName = ReadText(key, subkey, "DisplayName");
+                            if (displayName.Length == 0) continue;
+                            yield return new[] {displayName, ReadText(key, subkey, "DisplayVersion"),
+                                ReadText(key, subkey, "Publisher"), path + @"\" + subkey};
+                        }
+                    } finally { ORCloseKey(key); }
+                }
+            } finally { ORCloseHive(hive); }
+        }
+    }
+}
+'@
+    }
+    [AuditLedger.RegistryHive]::OpenReadOnly($Path)
+}
+
+function Read-LocalUserUninstall([string]$Path, [string]$Scope, $State) {
+    try { $handle = Open-LocalUserHive $Path }
+    catch {
+        $failure = $_.Exception
+        while ($failure.InnerException) { $failure = $failure.InnerException }
+        if ($failure -isnot [ComponentModel.Win32Exception] -or $failure.NativeErrorCode -notin (1009, 1017)) {
+            throw
+        }
+        foreach ($record in [AuditLedger.RegistryHive]::ReadOfflineUninstall($Path, $uninstall)) {
+            @{name=$record[0]; version=$record[1]; vendor=$record[2]; reference=$record[3]; scope=$Scope}
+        }
+        return
+    }
+    try {
+        $hive = [Microsoft.Win32.RegistryKey]::FromHandle($handle)
+        try { Read-Uninstall $hive '' $Scope $State }
+        finally { $hive.Dispose() }
+    } finally { $handle.Dispose() }
+}
+
 function Get-InstallerProperty($Object, [string]$Property, [object[]]$Arguments) {
     $Object.GetType().InvokeMember($Property, [Reflection.BindingFlags]::GetProperty, $null, $Object, $Arguments)
 }
@@ -148,6 +276,14 @@ function Get-InventoryDiskStamp([string[]]$Roots, [string]$Build, [string]$Revis
     } catch { return }
 }
 
+function Add-FileReadError($State, $ErrorRecord) {
+    $State.errors++
+    if ($ErrorRecord.Exception.GetBaseException() -is [UnauthorizedAccessException] -or
+        $ErrorRecord.CategoryInfo.Category -eq [Management.Automation.ErrorCategory]::PermissionDenied) {
+        $State.access_denied++
+    }
+}
+
 function Invoke-InventoryFileWalk([string[]]$Roots, $Cursor, [string]$Stamp, $State, $Progress, [int]$Seconds) {
     $frames = [Collections.Generic.List[object]]::new()
     $rootIndex = 0
@@ -186,7 +322,7 @@ function Invoke-InventoryFileWalk([string[]]$Roots, $Cursor, [string]$Stamp, $St
                     $frame.items = $items
                     $frame.index = 0
                 } catch {
-                    $State.errors++
+                    Add-FileReadError $State $_
                     $frame.names = @()
                     $frame.index = 0
                 }
@@ -212,7 +348,7 @@ function Invoke-InventoryFileWalk([string[]]$Roots, $Cursor, [string]$Stamp, $St
                     }
                     $State.files_seen++
                 }
-            } catch { $State.errors++ }
+            } catch { Add-FileReadError $State $_ }
             $frame.after = $name
             $frame.index++
         }
@@ -245,102 +381,119 @@ if ($osSource -eq 'registry') {
         OSArchitecture=$(if ([Environment]::Is64BitOperatingSystem) {'64-bit'} else {'32-bit'})}
 }
 
-Read-InventorySource 'registry' {
-    param($state)
-    $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
-    try { Read-Uninstall $machine '' 'machine' $state } finally { $machine.Dispose() }
-}
+if (!$FileWalkOnly) {
+    Read-InventorySource 'registry' {
+        param($state)
+        $machine = [Microsoft.Win32.RegistryKey]::OpenBaseKey('LocalMachine', $view)
+        try { Read-Uninstall $machine '' 'machine' $state } finally { $machine.Dispose() }
+    }
 
-Read-InventorySource 'user_registry' {
-    param($state)
-    $users = [Microsoft.Win32.RegistryKey]::OpenBaseKey('Users', $view)
-    $state.profiles = 0
-    $state.profiles_unloaded = 0
-    try {
-        $loaded = $users.GetSubKeyNames()
-        foreach ($profile in Get-CimInstance Win32_UserProfile | Where-Object { -not $_.Special }) {
-            $state.profiles++
-            if ($profile.SID -notin $loaded) {
-                $state.profiles_unloaded++
-                continue
-            }
-            Read-Uninstall $users ($profile.SID + '\') $profile.SID $state
-        }
-    } finally { $users.Dispose() }
-}
-
-Read-InventorySource 'msi' {
-    param($state)
-    $installer = New-Object -ComObject WindowsInstaller.Installer
-    $products = Get-InstallerProperty $installer 'ProductsEx' @('', 'S-1-1-0', 7)
-    foreach ($product in $products) {
+    Read-InventorySource 'user_registry' {
+        param($state)
+        $users = [Microsoft.Win32.RegistryKey]::OpenBaseKey('Users', $view)
+        $state.profiles = 0
+        $state.profiles_unloaded = 0
+        $state.profiles_offline_read = 0
         try {
-            if ((Get-InstallerProperty $product 'InstallProperty' @('State')) -ne '5') { continue }
-            @{name=(Get-InstallerProperty $product 'InstallProperty' @('InstalledProductName'));
-              version=(Get-InstallerProperty $product 'InstallProperty' @('VersionString'));
-              vendor=(Get-InstallerProperty $product 'InstallProperty' @('Publisher'));
-              reference=(Get-InstallerProperty $product 'ProductCode' @())}
-        } catch { $state.errors++ }
-    }
-}
-
-function Read-AppxPackageManager($State) {
-    $manager = [Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()
-    $types = [Windows.Management.Deployment.PackageTypes,Windows.Management.Deployment,ContentType=WindowsRuntime]
-    $selected = $types::Main -bor $types::Framework -bor $types::Optional
-    foreach ($package in $manager.FindPackagesWithPackageTypes($selected)) {
-        try {
-            $id = $package.Id
-            # A package staged on disk may have no installed user registrations.
-            $installed = @($manager.FindUsers($id.FullName) | Where-Object InstallState -eq Installed).Count
-            if (!$installed) { continue }
-            $version = $id.Version
-            @{name=$id.Name; version=('{0}.{1}.{2}.{3}' -f $version.Major, $version.Minor, $version.Build, $version.Revision);
-              vendor=$id.Publisher; architecture=[string]$id.Architecture; reference=$id.FullName;
-              framework=[bool]$package.IsFramework; registrations=$installed}
-        } catch { $State.errors++ }
-    }
-}
-
-Read-InventorySource 'appx' {
-    param($state)
-    try {
-        # Buffer the command output so a failed query cannot duplicate recovered records.
-        $packages = @(Get-AppxPackage -AllUsers -PackageTypeFilter Main,Framework,Optional -ErrorAction Stop)
-    } catch {
-        Read-AppxPackageManager $state
-        return
-    }
-    $packages | ForEach-Object {
-        $installed = @($_.PackageUserInformation | Where-Object { $_.InstallState -eq 'Installed' }).Count
-        if ($installed) {
-            @{name=$_.Name; version=[string]$_.Version; vendor=$_.Publisher; architecture=[string]$_.Architecture;
-              reference=$_.PackageFullName; framework=[bool]$_.IsFramework; registrations=$installed}
-        }
-    }
-}
-
-Read-InventorySource 'services' {
-    param($state)
-    foreach ($service in Get-CimInstance Win32_Service) {
-        $record = @{name=$service.DisplayName; version=''; vendor=''; reference=$service.Name; scope=$service.State}
-        if ([string]$service.PathName -match '^\s*"?([^"]+?\.exe)(?:"|\s|$)') {
-            $binary = [Environment]::ExpandEnvironmentVariables($Matches[1])
-            if ($binary -notmatch '\\svchost\.exe$') {
-                try {
-                    $item = Get-LocalInventoryItem $binary
-                    if ($item -is [IO.FileInfo]) {
-                        $record.version = [string]$item.VersionInfo.ProductVersion
-                        if (-not $record.version) { $record.version = [string]$item.VersionInfo.FileVersion }
-                        $record.vendor = [string]$item.VersionInfo.CompanyName
+            $loaded = $users.GetSubKeyNames()
+            try { $profiles = Get-CimInstance Win32_UserProfile }
+            catch { $profiles = Get-WmiObject Win32_UserProfile }
+            foreach ($profile in $profiles | Where-Object { -not $_.Special }) {
+                $state.profiles++
+                if ($profile.SID -notin $loaded) {
+                    if (!$DeepLocalInventory) { $state.profiles_unloaded++; continue }
+                    try {
+                        # Resolve a local, non-reparse file before opening a process-private read-only hive.
+                        $file = Get-LocalInventoryItem (Join-Path $profile.LocalPath 'NTUSER.DAT')
+                        if ($file -isnot [IO.FileInfo]) { $state.profiles_unloaded++; continue }
+                        $errorsBefore = $state.errors
+                        Read-LocalUserUninstall $file.FullName $profile.SID $state
+                        if ($state.errors -eq $errorsBefore) { $state.profiles_offline_read++ }
+                        else { $state.profiles_unloaded++ }
+                    } catch {
+                        $state.profiles_unloaded++
+                        $state.errors++
                     }
-                } catch {
-                    # Keep the service registration even when its binary cannot be read.
-                    $state.errors++
+                    continue
+                }
+                Read-Uninstall $users ($profile.SID + '\') $profile.SID $state
+            }
+        } finally { $users.Dispose() }
+    }
+
+    Read-InventorySource 'msi' {
+        param($state)
+        $installer = New-Object -ComObject WindowsInstaller.Installer
+        $products = Get-InstallerProperty $installer 'ProductsEx' @('', 'S-1-1-0', 7)
+        foreach ($product in $products) {
+            try {
+                if ((Get-InstallerProperty $product 'InstallProperty' @('State')) -ne '5') { continue }
+                @{name=(Get-InstallerProperty $product 'InstallProperty' @('InstalledProductName'));
+                  version=(Get-InstallerProperty $product 'InstallProperty' @('VersionString'));
+                  vendor=(Get-InstallerProperty $product 'InstallProperty' @('Publisher'));
+                  reference=(Get-InstallerProperty $product 'ProductCode' @())}
+            } catch { $state.errors++ }
+        }
+    }
+
+    function Read-AppxPackageManager($State) {
+        $manager = [Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()
+        $types = [Windows.Management.Deployment.PackageTypes,Windows.Management.Deployment,ContentType=WindowsRuntime]
+        $selected = $types::Main -bor $types::Framework -bor $types::Optional
+        foreach ($package in $manager.FindPackagesWithPackageTypes($selected)) {
+            try {
+                $id = $package.Id
+                # A package staged on disk may have no installed user registrations.
+                $installed = @($manager.FindUsers($id.FullName) | Where-Object InstallState -eq Installed).Count
+                if (!$installed) { continue }
+                $version = $id.Version
+                @{name=$id.Name; version=('{0}.{1}.{2}.{3}' -f $version.Major, $version.Minor, $version.Build, $version.Revision);
+                  vendor=$id.Publisher; architecture=[string]$id.Architecture; reference=$id.FullName;
+                  framework=[bool]$package.IsFramework; registrations=$installed}
+            } catch { $State.errors++ }
+        }
+    }
+
+    Read-InventorySource 'appx' {
+        param($state)
+        try {
+            # Buffer the command output so a failed query cannot duplicate recovered records.
+            $packages = @(Get-AppxPackage -AllUsers -PackageTypeFilter Main,Framework,Optional -ErrorAction Stop)
+        } catch {
+            Read-AppxPackageManager $state
+            return
+        }
+        $packages | ForEach-Object {
+            $installed = @($_.PackageUserInformation | Where-Object { $_.InstallState -eq 'Installed' }).Count
+            if ($installed) {
+                @{name=$_.Name; version=[string]$_.Version; vendor=$_.Publisher; architecture=[string]$_.Architecture;
+                  reference=$_.PackageFullName; framework=[bool]$_.IsFramework; registrations=$installed}
+            }
+        }
+    }
+
+    Read-InventorySource 'services' {
+        param($state)
+        foreach ($service in Get-CimInstance Win32_Service) {
+            $record = @{name=$service.DisplayName; version=''; vendor=''; reference=$service.Name; scope=$service.State}
+            if ([string]$service.PathName -match '^\s*"?([^"]+?\.exe)(?:"|\s|$)') {
+                $binary = [Environment]::ExpandEnvironmentVariables($Matches[1])
+                if ($binary -notmatch '\\svchost\.exe$') {
+                    try {
+                        $item = Get-LocalInventoryItem $binary
+                        if ($item -is [IO.FileInfo]) {
+                            $record.version = [string]$item.VersionInfo.ProductVersion
+                            if (-not $record.version) { $record.version = [string]$item.VersionInfo.FileVersion }
+                            $record.vendor = [string]$item.VersionInfo.CompanyName
+                        }
+                    } catch {
+                        # Keep the service registration even when its binary cannot be read.
+                        $state.errors++
+                    }
                 }
             }
+            $record
         }
-        $record
     }
 }
 
@@ -358,12 +511,15 @@ if ($roots.Count -or $wholeDisk) {
         $pending = New-Object 'System.Collections.Generic.Stack[System.IO.DirectoryInfo]'
         $visited = 0
         $state.files_seen=0; $state.directories_seen=0; $state.binaries_seen=0; $state.reparse_skipped=0
+        $state.access_denied=0
         $extensions = @('.exe','.dll','.sys','.ocx','.cpl','.scr','.com')
-        $timeLimit = if ($wholeDisk) {420} else {20}
+        # The local agent's file scan leaves time to collect other sections and upload before the request expires.
+        $timeLimit = if ($wholeDisk -and $DeepLocalInventory) {110 * 60} elseif ($wholeDisk) {420} else {20}
         if ($wholeDisk -and $null -ne $filePolicy.file_walk) {
             $stamp = Get-InventoryDiskStamp $roots $os.BuildNumber $current.UBR
             if ($stamp) {
-                Invoke-InventoryFileWalk $roots $filePolicy.file_walk $stamp $state $fileWalkProgress $timeLimit
+                $passSeconds = if ($DeepLocalInventory) {45} else {$timeLimit}
+                Invoke-InventoryFileWalk $roots $filePolicy.file_walk $stamp $state $fileWalkProgress $passSeconds
                 return
             }
         }
@@ -373,7 +529,7 @@ if ($roots.Count -or $wholeDisk) {
                 $directory = Get-LocalInventoryItem $root
                 if ($directory -isnot [IO.DirectoryInfo]) { $state.errors++; continue }
                 $pending.Push($directory)
-            } catch { $state.errors++ }
+            } catch { Add-FileReadError $state $_ }
         }
         if (!$roots.Count -and $wholeDisk) { $state.errors++ }
         while ($pending.Count) {
@@ -397,11 +553,11 @@ if ($roots.Count -or $wholeDisk) {
                         try {
                             Get-InventoryFileEvidence $item $seenProducts
                         } catch {
-                            $state.errors++
+                            Add-FileReadError $state $_
                         }
                     }
                 }
-            } catch { $state.errors++ }
+            } catch { Add-FileReadError $state $_ }
         }
     }
     $coverage.files.roots = $roots
@@ -411,9 +567,11 @@ if ($roots.Count -or $wholeDisk) {
 }
 
 $updates = @()
-try {
-    $updates = @(Get-HotFix | Where-Object { $_.HotFixID } | ForEach-Object { [string]$_.HotFixID })
-} catch { $warnings.Add('updates_unavailable') }
+if (!$FileWalkOnly) {
+    try {
+        $updates = @(Get-HotFix | Where-Object { $_.HotFixID } | ForEach-Object { [string]$_.HotFixID })
+    } catch { $warnings.Add('updates_unavailable') }
+}
 
 @{platform='windows'; host=[string]$os.CSName; os=[string]$os.Caption; release=[string]$os.Version;
   build=[string]$os.BuildNumber; architecture=[string]$os.OSArchitecture; os_source=$osSource;

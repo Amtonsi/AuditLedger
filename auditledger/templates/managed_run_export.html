@@ -100,11 +100,12 @@
   {% endif %}
   {% if services %}
   <details id="services" open><summary>Метаданные сервисов</summary>
-  <ul>{% for row in services %}<li><code>{{ row.asset }}</code> · {{ row.kind | upper }}
+  <ul>{% for row in services %}<li><code>{{ row.asset }}</code> · {{ row.kind_label }}
     {% if row.port %}{{ row.port }}{% endif %}
-    · {{ {"complete": "Собрано", "timeout": "Истекло время сбора", "unavailable": "Недоступно"}[row.status] }}
+    · {{ row.status_label }}
     {% if row.product %} · {{ row.product }} {{ row.version }}{% endif %}
     {% if row.banner %} · {{ row.banner }}{% endif %}
+    {% if row.fact_rows %}<dl>{% for _, label, value in row.fact_rows %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>{% endif %}
   </li>{% endfor %}</ul></details>
   {% endif %}
   {% if catalogs %}

@@ -1,5 +1,6 @@
 """Read fixed audit exports through the operating system's authenticated session."""
 
+import gzip
 import hashlib
 import hmac
 import json
@@ -7,6 +8,8 @@ import os
 import re
 import subprocess
 import sys
+import zlib
+from io import BytesIO
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 from threading import BoundedSemaphore
@@ -19,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 from pydantic import Field, StringConstraints
 
 from .applicability import Text, normalize_asset
+from . import export_signature
 from .export_signature import CollectorKey
 from .model import StrictModel
 from .sources.base import CatalogError, json_document
@@ -33,7 +37,8 @@ Platform = Literal["windows", "linux"]
 LocalPath = Annotated[str, StringConstraints(min_length=1, max_length=1024, pattern=r"^[^\x00-\x1f]+$")]
 ExportFormat = Literal["oval-results", "oval-syschar", "inventory", "windows-snapshot"]
 EXPORT_NAME = re.compile(
-    r"(v4|v6)-([0-9a-f.]+)\.(windows|linux)\.(oval-results\.xml|oval-syschar\.xml|inventory\.json|windows-snapshot\.json)"
+    r"(v4|v6)-([0-9a-f.]+)\.(windows|linux)\."
+    r"(oval-results\.xml|oval-syschar\.xml|inventory\.json|windows-snapshot\.json(?:\.gz)?)"
 )
 
 
@@ -93,7 +98,38 @@ class SourceError(ValueError):
         self.status = status
 
 
-def read_manifest():
+def read_manifest(*, db=None):
+    manifest = read_configured_manifest()
+    collections = [group for group in manifest.collections if group.collector_keys]
+    if not collections or (db is None and not os.getenv("AUDIT_DATABASE_URL")):
+        return manifest
+    if db is None:
+        from .db import connect
+
+        with connect() as connection:
+            return apply_folder_paths(manifest, connection)
+    return apply_folder_paths(manifest, db)
+
+
+def apply_folder_paths(manifest, db):
+    rows = db.execute("SELECT project_id, collection_id, path FROM snapshot_folder_paths").fetchall()
+    paths = {(row["project_id"], row["collection_id"]): row["path"] for row in rows}
+    for group in manifest.collections:
+        if group.collector_keys:
+            group.path = paths.get((group.project_id, group.id), group.path)
+    return manifest
+
+
+def local_folder_path(value):
+    path = Path(value)
+    if (not path.is_absolute() or path.drive.startswith("\\") or
+            ".." in path.parts or any(ord(character) < 32 for character in value)):
+        raise SourceError("Укажите абсолютный путь к локальной папке на сервере.", 422)
+    run_reader("check-folder", str(path), MAX_COLLECTION_ENTRIES)
+    return str(path)
+
+
+def read_configured_manifest():
     configured = os.getenv("AUDIT_NODE_SOURCES_FILE")
     if not configured:
         return Manifest()
@@ -131,7 +167,8 @@ def match_export(group, name):
     if matched is None:
         return None
     version, token, platform, extension = matched.groups()
-    if extension == "windows-snapshot.json" and (platform != "windows" or not group.collector_keys):
+    kind = extension.removesuffix(".gz").rsplit(".", 1)[0]
+    if kind == "windows-snapshot" and (platform != "windows" or not group.collector_keys):
         return None
     try:
         if version == "v4":
@@ -148,7 +185,7 @@ def match_export(group, name):
         return None
     fingerprint = hashlib.sha256(f"{group.id}/{name}".encode("ascii")).hexdigest()[:30]
     return Source(id=f"fleet-{fingerprint}", project_id=group.project_id, name=group.name, asset=str(address),
-                  path=str(Path(group.path) / name), format=extension.rsplit(".", 1)[0],
+                  path=str(Path(group.path) / name), format=kind,
                   platform=platform, definitions=group.definitions.get(platform),
                   collector_keys=group.collector_keys, collection_id=group.id)
 
@@ -236,6 +273,39 @@ def run_reader(operation, path, limit):
 
 def read_export(source, limit):
     return run_reader("read", source.path, limit)
+
+
+def unpack_snapshot(data, limit):
+    if not data.startswith(b"\x1f\x8b"):
+        raise CatalogError("Ожидается снимок в формате gzip.")
+    try:
+        with gzip.GzipFile(fileobj=BytesIO(data)) as stream:
+            payload = stream.read(limit + 1)
+    except (OSError, EOFError, zlib.error) as exc:
+        raise CatalogError("Сжатый снимок повреждён.") from exc
+    if not 0 < len(payload) <= limit:
+        raise CatalogError("Распакованный снимок пуст или превышает допустимый размер.")
+    return payload
+
+
+def read_verified_export(source, limit):
+    compressed = source.format == "windows-snapshot" and source.filename.lower().endswith(".json.gz")
+    if compressed and not source.collector_keys:
+        raise CatalogError("Для сжатого снимка нужна подпись сборщика.")
+    data = read_export(source, limit)
+    if not source.collector_keys:
+        return data, None
+    try:
+        envelope = run_reader("read", str(export_signature.signature_path(source.path)),
+                              export_signature.MAX_SIGNATURE)
+    except SourceError as exc:
+        raise SourceError(f"Подпись сборщика. {exc}", exc.status) from exc
+    evidence = export_signature.verify(data, envelope, source)
+    if not compressed:
+        return data, evidence
+    payload = unpack_snapshot(data, limit)
+    return payload, {**evidence, "encoding": "gzip", "file_bytes": len(data), "payload_bytes": len(payload),
+                     "payload_sha256": hashlib.sha256(payload).hexdigest()}
 
 
 def read_definitions(config, limit, *, platform=None):

@@ -5,6 +5,7 @@ from .sources.base import CatalogError
 
 SEVERITIES = {"critical": "Критический", "high": "Высокий", "medium": "Средний", "low": "Низкий",
               "info": "Информация", "unknown": "Без уровня"}
+SEVERITY_KEYS = {name.casefold(): key for key, label in SEVERITIES.items() for name in (key, label)}
 SECTIONS = {"nodes": "Результаты по узлам", "findings": "Подробные находки", "services": "Метаданные сервисов",
             "catalogs": "Редакции источников"}
 
@@ -19,10 +20,15 @@ def configuration(name, severities, sections):
             "sections": [key for key in SECTIONS if key in sections]}
 
 
+def severity_level(finding):
+    # OVAL retains the catalog's severity label, while version matching stores a key.
+    value = finding.get("severity")
+    return SEVERITY_KEYS.get(value.strip().casefold(), "unknown") if isinstance(value, str) else "unknown"
+
+
 def selected_level(finding, template):
     levels = template.get("severities", ()) if template else ()
-    severity = finding.get("severity")
-    return not levels or (severity if severity in SEVERITIES else "unknown") in levels
+    return not levels or severity_level(finding) in levels
 
 
 def template_note(template):

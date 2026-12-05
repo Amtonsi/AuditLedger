@@ -1,0 +1,167 @@
+"""Fill gaps in a Windows audit from the project's verified offline exports."""
+
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+
+from . import managed_inventory, node_identity, snapshot_storage, windows_audit, windows_platform
+from .sources.base import CatalogError
+
+
+MAX_AGE = timedelta(hours=24)
+TRANSPORT_LABELS = {"rpc": "WMI/RPC", "winrm": "WinRM HTTPS", "winrm-http": "WinRM HTTP",
+                    "ssh": "SSH", "offline": "Подписанный снимок", "smb": "SMB", "agent": "Агент HTTPS"}
+REJECTION_LABELS = {"invalid": "не удалось прочитать снимок или проверить подпись",
+                    "identity": "имя или сборка Windows не совпали",
+                    "time": "время сбора отсутствует, снимок устарел или датирован будущим",
+                    "conflict": "есть разные снимки с одинаковым временем сбора"}
+
+
+def stored_sources(db, project, asset):
+    return db.execute("""
+        SELECT id, project_id, operation_id, host(asset) AS asset, report, sha256
+        FROM managed_inventory_snapshots
+        WHERE project_id = %s AND asset = %s AND origin_snapshot_id IS NULL AND transport = 'offline'
+          AND coalesce(facts_captured_at, captured_at) >= now() - %s
+        ORDER BY coalesce(facts_captured_at, captured_at) DESC, id
+    """, (project, asset, MAX_AGE)).fetchall()
+
+
+def missing_sections(report):
+    sections = report.get("audit", {}).get("sections", {})
+    return {key for key in windows_audit.SECTIONS if key != "build"
+            and sections.get(key, {}).get("status", "unavailable") == "unavailable"} if sections else set()
+
+
+def same_host(live, snapshot, observed_name):
+    current = windows_platform.from_report(live)
+    candidate = windows_platform.from_report(snapshot)
+    if not current or not candidate:
+        return False
+    for attribute in ("family", "build", "architecture", "role"):
+        if getattr(current, attribute) != getattr(candidate, attribute):
+            return False
+    for attribute in ("service_pack", "revision"):
+        left, right = getattr(current, attribute), getattr(candidate, attribute)
+        if left is not None and right is not None and left != right:
+            return False
+    host = live.get("host")
+    identity = snapshot["node_identity"]
+    if not (node_identity.dns_name(host) or node_identity.netbios_name(host)):
+        return False
+    if not node_identity.matches([host], identity):
+        return False
+    return not node_identity.dns_name(observed_name) or node_identity.matches([observed_name], identity)
+
+
+def fill(report, outcome, observed_name, sources, *, read_warning=False, now=None):
+    missing = missing_sections(report)
+    if not missing:
+        return
+    now = now or datetime.now(timezone.utc)
+    rejected = Counter()
+    candidate = None
+    conflict = False
+    for source in sources:
+        if source["asset"] != outcome["asset"]:
+            continue
+        try:
+            snapshot = snapshot_storage.open_snapshot(source)["report"]
+            proof = snapshot.get("input_signature")
+            if proof is None:
+                rejected["invalid"] += 1
+                continue
+            value = snapshot.get("facts_captured_at")
+            captured = datetime.fromisoformat(value) if value else None
+            signed = datetime.fromisoformat(proof["signed_at"])
+        except (CatalogError, KeyError, AttributeError, TypeError, ValueError):
+            rejected["invalid"] += 1
+            continue
+        if captured is None or not now - MAX_AGE <= captured <= now or captured > signed:
+            rejected["time"] += 1
+        elif not same_host(report, snapshot, observed_name):
+            rejected["identity"] += 1
+        elif candidate is None or captured > candidate[0]:
+            candidate = captured, proof, snapshot
+            conflict = False
+        elif captured == candidate[0]:
+            previous_proof = candidate[1]
+            if proof.get("payload_sha256", proof["sha256"]) != previous_proof.get("payload_sha256", previous_proof["sha256"]):
+                conflict = True
+    if candidate is None and not rejected and not read_warning:
+        return
+    receipt = report["collection"]
+    supplementary = receipt["supplement"] = {"rejected": dict(rejected), "read_warning": read_warning}
+    if candidate is None:
+        return
+    if conflict:
+        supplementary["rejected"]["conflict"] = 1
+        return
+    newest, proof, snapshot = candidate
+    original = receipt["sections"].copy()
+    audit = report["audit"]
+    sections = snapshot["audit"]["sections"]
+    adopted = [key for key in windows_audit.SECTIONS if key in missing and
+               sections[key]["status"] in ("collected", "partial")]
+    supplementary.update(captured_at=newest.isoformat(), signature=proof, adopted=adopted,
+                         sections={key: section["status"] for key, section in sections.items()},
+                         original=original, original_reasons={
+                             key: section["reason"] for key, section in audit["sections"].items()
+                             if key in adopted and section.get("reason")
+                         })
+    if not adopted:
+        return
+    audit["sections"].update({key: sections[key] for key in adopted})
+    audit["findings"] = windows_audit.findings(audit["sections"])
+    offline_ports = {key: sections[key] for key in ("tcp", "udp") if key in adopted}
+    if offline_ports:
+        audit["ports"].extend(windows_audit.describe_ports(
+            {**offline_ports, "smb": audit["sections"].get("smb", {})}, outcome["asset"], probe=False))
+    # Keep the base transport, with coverage and provenance for the combined result.
+    receipt["sections"].update({key: sections[key]["status"] for key in adopted})
+    if not missing_sections(report) and all(section["status"] != "partial" for section in audit["sections"].values()):
+        report["warnings"] = [item for item in report["warnings"] if item != "windows_audit_incomplete"]
+    outcome["status"] = "partial" if report["warnings"] else "complete"
+
+
+def coverage_rows(report, transport):
+    receipt = report.get("collection") or managed_inventory.inventory_receipt(report, transport)
+    supplement = receipt.get("supplement", {})
+    current = receipt["sections"]
+    original = supplement.get("original", current)
+    source = TRANSPORT_LABELS.get(receipt["transport"], receipt["transport"])
+    signed = supplement.get("sections", {})
+    audit = report.get("audit", {}).get("sections", {})
+    labels = {**windows_audit.SECTIONS, "system": "Идентификация узла", "updates": "Установленные обновления",
+              "software": "Инвентаризация ПО", "files.smb": "Файлы в общих папках",
+              "registry.wmi": "Чтение реестра Windows",
+              **{f"software.{key}": label for key, label in managed_inventory.WINDOWS_SOURCES.items()}}
+    statuses = {**managed_inventory.LABELS, **managed_inventory.SOFTWARE_COVERAGE_LABELS,
+                **windows_audit.SECTION_STATUS}
+    rows = []
+    for key, label in labels.items():
+        if key not in current:
+            continue
+        transport_label = {"files.smb": TRANSPORT_LABELS["smb"],
+                           "registry.wmi": TRANSPORT_LABELS["rpc"]}.get(key, source)
+        wmi_registry = report.get("wmi_registry", {})
+        primary_status = (wmi_registry["original"] if key == "software.registry" and wmi_registry.get("used")
+                          else original.get(key))
+        observations = [f"{transport_label} · {statuses.get(primary_status, '—')}"]
+        if key == "software.registry" and wmi_registry.get("used"):
+            observations.append(f"WMI/RPC · {statuses.get(current[key], '—')}")
+        if key in signed:
+            observations.append(f"{TRANSPORT_LABELS['offline']} · {statuses.get(signed[key], '—')}")
+        entry = audit.get(key, {})
+        note = windows_audit.SECTION_REASON.get(entry.get("reason"), "")
+        scope = entry.get("value", {}).get("scope")
+        if scope == "registry_sample":
+            note = "Список из реестра. Текущее состояние служб недоступно."
+        elif scope == "system_sample":
+            note = "Контрольная выборка системных файлов."
+        adopted = key in supplement.get("adopted", ())
+        original_reason = windows_audit.SECTION_REASON.get(supplement.get("original_reasons", {}).get(key))
+        if original_reason:
+            note = " · ".join(filter(None, (f"{source}: {original_reason}", note)))
+        rows.append({"label": label, "observations": observations, "status": statuses.get(current[key], "—"),
+                     "note": note, "adopted": adopted})
+    return rows

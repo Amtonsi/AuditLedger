@@ -68,6 +68,7 @@
   {% if report.input_signature %}
   <p class="muted">Подписанный снимок · {{ report.input_signature.name }} · {{ report.input_signature.signed_at }}</p>
   <p class="muted">SHA-256 входного файла <code>{{ report.input_signature.sha256 }}</code></p>
+  {% if report.input_signature.encoding == 'gzip' %}<p class="muted">Сжатый снимок gzip · {{ report.input_signature.file_bytes }} байт при передаче · {{ report.input_signature.payload_bytes }} байт после распаковки</p>{% endif %}
   {% endif %}
   {% if report.node_identity %}
   <p class="muted">{% if report.node_identity.dns_name %}DNS {{ report.node_identity.dns_name }} {% endif %}
@@ -227,6 +228,15 @@
     </tbody></table></div>
   </details>
   <details id="configuration"><summary>Конфигурация и парольная политика</summary><div class="interior">
+    {% if audit_coverage_rows %}
+    <h3>Покрытие аудита по источникам</h3>
+    {% set supplement = report.get('collection', {}).get('supplement', {}) %}
+    {% if supplement.adopted %}<p>Разделы дополнены подписанным снимком от <time datetime="{{ supplement.captured_at }}">{{ supplement.captured_at }}</time>.</p>{% endif %}
+    <div class="scroll"><table><thead><tr><th scope="col">Раздел</th><th scope="col">Источники и статусы</th><th scope="col">Результат</th></tr></thead><tbody>
+      {% for row in audit_coverage_rows %}<tr><th scope="row">{{ row.label }}</th><td>{{ row.observations | join(' / ') }}</td>
+        <td>{{ row.status }}{% if row.adopted %} · из снимка{% endif %}{% if row.note %}<br>{{ row.note }}{% endif %}</td></tr>{% endfor %}
+    </tbody></table></div>
+    {% endif %}
     {% for item in findings %}<details><summary><span class="level {{ item.severity }}">{{ severity[item.severity] }}</span> {{ item.title }}</summary><p>{{ item.evidence }}</p><p>{{ item.remediation }}</p></details>{% endfor %}
     <div class="scroll"><table><thead><tr><th>Параметр</th><th>Значение</th></tr></thead><tbody>
       {% for key,val in values.password_policy.get("values", {}).items() %}<tr><td>{{ key }}</td><td>{{ val }}</td></tr>{% endfor %}
@@ -249,8 +259,17 @@
     {% if scope and scope.all_local_disks %}<p>Фиксированные диски {{ scope.roots | join(", ") }} · {{ coverage_labels.get(scope.status, '—') }} · файлов {{ scope.files_seen }} · каталогов {{ scope.directories_seen }} · ошибок чтения {{ scope.errors | default(0) }} · точек перенаправления пропущено {{ scope.reparse_skipped }}.</p>
     {% if scope.passes %}<p>Проходов {{ scope.passes }} · данные собраны с {{ scope.started_at }} по {{ scope.observed_at }}.
     {% if scope.continuation_pending %}Следующий запуск продолжит обход с <code>{{ scope.continuation_directory }}</code>.{% endif %}</p>{% endif %}
+    {% elif scope and scope.scope == "wmi_directories" %}<p>Метаданные отдельных системных каталогов WMI.</p><ul>
+    {% for directory in scope.directories %}<li>{{ directory.path }} · {{ {"collected": "Прочитан", "partial": "Частично", "unavailable": "Недоступен", "skipped": "Пропущен"}[directory.status] }} · записей {{ directory.records }}</li>{% endfor %}</ul>
+    {% elif scope and scope.scope == "drive_roots" and scope.roots %}<p>Проверены только корни дисков · {{ scope.roots | join(", ") }}.</p>
     {% elif scope and scope.roots %}<p>Область файлового сбора · {{ scope.roots | join(", ") }}.</p>
     {% else %}<p>В снимке отсутствует подтверждение обхода фиксированных дисков.</p>{% endif %}
+    {% if report.smb_file_search %}
+    <p>Поиск файлов через SMB · {{ {'complete': 'Собрано', 'partial': 'Частично'}.get(report.smb_file_search.status, 'Недоступно') }}.</p>
+    {% for folder in report.smb_file_search.folders %}
+    <h3>Общий ресурс <code>{{ folder.share }}{% if folder.path %}\{{ folder.path }}{% endif %}</code></h3>
+    {% if folder.files %}<ul>{% for file in folder.files %}<li><code>{{ file.path }}</code> · {{ file.size }} байт</li>{% endfor %}</ul>{% endif %}
+    {% endfor %}{% endif %}
     <div class="scroll"><table><thead><tr><th>Продукт</th><th>Версия</th><th>Путь обнаружения</th><th>БДУ и CVE</th></tr></thead><tbody>
       {% for row in files %}{% set result=assessment_for(row) %}{% if result.ids or result.bdu_ids %}
       <tr><td>{{ row.name }}</td><td>{{ row.version }}</td><td>{% for item in row.evidence or [] %}<code>{{ item.reference }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{{ identifiers(result.ids,result.bdu_ids) }}</td></tr>
