@@ -1,4 +1,4 @@
-"""Request a fixed, read-only collection from manually enrolled endpoint agents."""
+"""Запрашивает строго определённый сбор данных только для чтения у вручную зарегистрированных агентов конечных узлов."""
 
 import base64
 import io
@@ -73,14 +73,17 @@ def enroll(db, project, asset, hostname, platform):
 
 def write_agent_files(archive, platform):
     files = ("collect_windows_snapshot.ps1", "windows_inventory.ps1", "windows_host_audit.ps1",
-             "windows_system_files.ps1", "windows_local_accounts.ps1", "endpoint_agent.ps1",
-             "install_endpoint_agent.ps1", "WindowsAgentService.cs", "WindowsAgentTrust.cs")
+             "windows_system_files.ps1", "windows_local_accounts.ps1", "install_endpoint_agent.ps1")
     if platform == "windows":
         for filename in files:
             raw = (ROOT / "auditledger" / filename).read_bytes()
             archive.writestr(filename, raw if raw.startswith(b"\xef\xbb\xbf") else b"\xef\xbb\xbf" + raw)
+        archive.writestr("auditledger-agent.exe",
+                         (ROOT / "windows-agent" / "target" / "release" / "auditledger-agent.exe").read_bytes())
     elif platform == "linux":
-        archive.writestr("endpoint_agent_linux.py", (ROOT / "auditledger" / "endpoint_agent_linux.py").read_bytes())
+        archive.writestr("auditledger-linux-agent", (
+            ROOT / "linux-agent" / "target" / "x86_64-unknown-linux-gnu" / "release" / "auditledger-linux-agent"
+        ).read_bytes())
         archive.writestr("linux_inventory.sh", managed_collectors.LINUX)
         archive.writestr("install_endpoint_agent_linux.sh",
                          (ROOT / "auditledger" / "install_endpoint_agent_linux.sh").read_bytes().replace(b"\r\n", b"\n"))
@@ -211,6 +214,27 @@ def lease(agent, *, file_walk=False, connection=None):
     return result
 
 
+def _registered_windows_matches(report, registered):
+    if not registered:
+        return True
+    if registered not in ("7", "XP", "10", "11") or report.get("role") != "workstation":
+        return False
+    release = report.get("release")
+    if not isinstance(release, str):
+        return False
+    try:
+        build = int(report["build"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    if registered == "7":
+        return release == "6.1.7601" and build == 7601
+    if registered == "XP":
+        return release == "5.1.2600" and build == 2600
+    if not release.startswith("10.0."):
+        return False
+    return build >= 22000 if registered == "11" else build < 22000
+
+
 def accept(agent, request_id, data, *, channel="https"):
     with connect() as db:
         if not db.execute("""
@@ -242,11 +266,8 @@ def accept(agent, request_id, data, *, channel="https"):
                                                 file_walk_previous=previous)
                 cursor = report.get("file_walk", {}).get("cursor")
                 continuation = bool(cursor and cursor != previous.get("file_walk", {}).get("cursor"))
-                if agent["windows_version"]:
-                    family = "11" if int(report["build"]) >= 22000 else "10"
-                    if (not report["release"].startswith("10.0.") or report.get("role") != "workstation"
-                            or family != agent["windows_version"]):
-                        raise CatalogError("Снимок не соответствует регистрации агента.")
+                if not _registered_windows_matches(report, agent["windows_version"]):
+                    raise CatalogError("Снимок не соответствует регистрации агента.")
             else:
                 document = json_document(raw)
                 if document["format"] != "auditledger-linux-agent/1":
@@ -268,7 +289,7 @@ def accept(agent, request_id, data, *, channel="https"):
             stored = snapshot_storage.seal(record, key) if key else report
         except (AttributeError, CatalogError, KeyError, TypeError, ValueError, OverflowError) as exc:
             raise HTTPException(422, "Получен недействительный снимок агента.") from exc
-        # Each accepted pass retires its receipt ID. A repeated upload cannot advance the cursor twice.
+        # Каждый принятый проход погашает свой ID квитанции. Повторная загрузка не может дважды продвинуть курсор.
         db.execute("""
             UPDATE endpoint_collection_requests SET status = %s, snapshot = %s, snapshot_sha256 = %s,
                 id = CASE WHEN %s THEN gen_random_uuid() ELSE id END
@@ -326,7 +347,7 @@ def collect(operation, candidate, platforms):
             with connect() as db:
                 received = db.execute(receipt_query, receipt_params).fetchone()
                 if received and received["overdue"] and received["status"] not in ("ready", "expired"):
-                    # Wait for any upload that acquired the receipt before the deadline.
+                    # Ожидать любую загрузку, получившую квитанцию до истечения срока.
                     received = db.execute(receipt_query + " FOR UPDATE OF r", receipt_params).fetchone()
                 if not received or received["status"] == "expired":
                     break

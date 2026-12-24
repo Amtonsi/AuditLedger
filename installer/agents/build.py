@@ -1,22 +1,18 @@
-"""Build stand-alone agent installers without enrollment profiles."""
+"""Собирает автономные установщики агентов без профилей регистрации."""
 
 import argparse
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 import subprocess
-import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
-from zipfile import ZipFile
 
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-sys.path.insert(0, str(ROOT))
-from auditledger.endpoint_agents import write_agent_files
 
 NOTICE = (
     "Агент AuditLedger собирает инвентаризацию на компьютере, где он установлен.\n"
@@ -24,22 +20,14 @@ NOTICE = (
 )
 
 
-def stage_agent(directory, platform, encoding):
-    contents = BytesIO()
-    with ZipFile(contents, "w") as archive:
-        write_agent_files(archive, platform)
-    directory.mkdir()
-    with ZipFile(contents) as archive:
-        for name in archive.namelist():
-            if not name or name in {".", ".."} or any(char in name for char in "/\\:"):
-                raise ValueError(f"Unexpected path in the generated agent package: {name!r}")
-            (directory / name).write_bytes(archive.read(name))
+def stage_agent(directory, platform, encoding, server):
+    subprocess.run([server, "agent-payload", directory, platform], check=True)
     (directory / "terms.txt").write_text(NOTICE + (ROOT / "LICENSE").read_text(encoding="utf-8"),
                                          encoding=encoding)
 
 
-def build_windows(staging, output, version, nsis):
-    stage_agent(staging, "windows", "utf-8-sig")
+def build_windows(staging, output, version, nsis, server):
+    stage_agent(staging, "windows", "utf-8-sig", server)
     with Image.open(ROOT / "auditledger" / "static" / "supernova.png") as art:
         art.save(staging / "AuditLedger.ico", sizes=[(16, 16), (24, 24), (32, 32), (48, 48),
                                                      (64, 64), (128, 128), (256, 256)])
@@ -47,8 +35,8 @@ def build_windows(staging, output, version, nsis):
                     f"/DPAYLOAD={staging}", f"/DOUTPUT={output}", HERE / "windows.nsi"], check=True)
 
 
-def build_linux(staging, output):
-    stage_agent(staging, "linux", "utf-8")
+def build_linux(staging, output, server):
+    stage_agent(staging, "linux", "utf-8", server)
     payload = BytesIO()
     with tarfile.open(fileobj=payload, mode="w:gz", format=tarfile.USTAR_FORMAT) as archive:
         for source in sorted(staging.iterdir()):
@@ -64,20 +52,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=lambda value: Path(value).resolve())
     parser.add_argument("--nsis", required=True, type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--server", required=True, type=lambda value: Path(value).resolve(strict=True))
+    parser.add_argument("--platform", choices=("all", "windows", "linux"), default="all")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    version = tomllib.loads((ROOT / "server" / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     windows = f"AuditLedger-Agent-{version}-Windows-Setup.exe"
     linux = f"AuditLedger-Agent-{version}-Linux-Setup.run"
     guide = "AuditLedger-Agent-Guide.md"
-    names = (windows, linux, guide)
+    platforms = ("windows", "linux") if args.platform == "all" else (args.platform,)
+    names = tuple({"windows": windows, "linux": linux}[platform] for platform in platforms) + (guide,)
     if any((args.output / name).exists() for name in (*names, "SHA256SUMS.txt")):
         parser.error("Choose an output directory without previously built agent installers.")
 
     with TemporaryDirectory(prefix="auditledger-agents-") as temp:
         root = Path(temp)
-        build_windows(root / "windows", root / windows, version, args.nsis)
-        build_linux(root / "linux", root / linux)
+        for platform in platforms:
+            if platform == "windows":
+                build_windows(root / "windows", root / windows, version, args.nsis, args.server)
+            else:
+                build_linux(root / "linux", root / linux, args.server)
         (root / guide).write_bytes((HERE / "README.md").read_bytes())
         checksums = []
         for name in names:
@@ -85,7 +79,8 @@ def main():
             checksums.append(f"{sha256(contents).hexdigest()}  {name}\n")
             with (args.output / name).open("xb") as artifact:
                 artifact.write(contents)
-        (args.output / linux).chmod(0o755)
+        if "linux" in platforms:
+            (args.output / linux).chmod(0o755)
         with (args.output / "SHA256SUMS.txt").open("x", encoding="ascii", newline="\n") as hashes:
             hashes.writelines(checksums)
     for name in names:

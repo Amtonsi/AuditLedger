@@ -1,4 +1,4 @@
-"""Import the multipart Windows OVAL feed published by BDU FSTEC."""
+"""Импортирует многокомпонентный поток Windows OVAL, публикуемый БДУ ФСТЭК."""
 
 import hashlib
 import json

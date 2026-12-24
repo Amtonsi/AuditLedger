@@ -1,4 +1,4 @@
-"""Manage the private CA and renewable HTTPS certificate for AuditLedger."""
+"""Управляет частным ЦС и перевыпускаемым HTTPS-сертификатом AuditLedger."""
 
 import os
 import ssl

@@ -3075,6 +3075,7 @@
           },
           "report": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "Report"
           }
@@ -3281,6 +3282,7 @@
           },
           "inventory": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "Inventory"
           }
@@ -3416,6 +3418,7 @@
           },
           "snapshot": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "Snapshot"
           }
@@ -3464,6 +3467,7 @@
           },
           "report": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "Report"
           }
@@ -3495,6 +3499,7 @@
           },
           "report": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "Report"
           }
@@ -3529,6 +3534,7 @@
           },
           "report": {
             "type": "string",
+            "format": "binary",
             "contentMediaType": "application/octet-stream",
             "title": "Report"
           }

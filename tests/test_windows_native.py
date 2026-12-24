@@ -112,6 +112,47 @@ try {
             )
         self.assertEqual(json.loads(result.stdout), {"uploads": ["AQID", "AQID", "AQID"], "collections": 1, "waits": [5, 2]})
 
+    def test_agent_retries_trust_failure_over_fallback_https_port(self):
+        fixture = r"""
+$ErrorActionPreference = 'Stop'
+function Get-WmiObject { @{Version='10.0.26300'} }
+function Invoke-RestMethod {
+    param([switch]$UseBasicParsing, $Method, $Headers, $MaximumRedirection, $Uri, $ContentType, $Body, $TimeoutSec)
+    $global:Uris += $Uri
+    if ($global:Uris.Count -eq 1) {
+        throw [Net.WebException]::new('fixture-trust', $null, [Net.WebExceptionStatus]::TrustFailure, $null)
+    }
+    return [pscustomobject]@{ request=$null }
+}
+function Start-Sleep { throw 'fixture-finished' }
+$global:Uris = @()
+try {
+    & (Join-Path $env:AUDIT_TEST_AGENT 'endpoint_agent.ps1') -State $env:AUDIT_TEST_AGENT
+} catch {
+    if ($_.Exception.Message -ne 'fixture-finished') { throw }
+}
+[pscustomobject]@{ uris=$global:Uris } | ConvertTo-Json -Compress
+"""
+        source = Path(managed_collectors.__file__).with_name("endpoint_agent.ps1")
+        trust = Path(managed_collectors.__file__).with_name("WindowsAgentTrust.cs")
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            (state / source.name).write_bytes(source.read_bytes())
+            (state / trust.name).write_bytes(trust.read_bytes())
+            (state / "agent.json").write_text(json.dumps({
+                "server": "https://127.0.0.1", "fallback_port": 8443,
+                "id": "fixture", "credential": "fixture",
+            }), encoding="utf-8")
+            result = subprocess.run(
+                [managed_collectors.powershell(), "-NoProfile", "-NonInteractive", "-EncodedCommand",
+                 managed_collectors.encoded(fixture)],
+                env={**os.environ, "AUDIT_TEST_AGENT": directory}, capture_output=True, check=True, timeout=15,
+            )
+        self.assertEqual(json.loads(result.stdout)["uris"], [
+            "https://127.0.0.1/api/v1/endpoint-agent/poll",
+            "https://127.0.0.1:8443/api/v1/endpoint-agent/poll",
+        ])
+
     def test_netstat_distinguishes_listeners_and_preserves_ipv6_owner(self):
         fixture = r"""
 $ErrorActionPreference = 'Stop'

@@ -20,6 +20,9 @@ ShowInstDetails show
 Var ServerAddress
 Var AddressField
 Var PowerShellPath
+Var CmdPath
+Var SetupErrorPath
+Var SetupStage
 
 !define MUI_ABORTWARNING
 !define MUI_ICON "${PAYLOAD}\AuditLedger.ico"
@@ -41,17 +44,20 @@ Page custom ShowAddress ReadAddress
 
 Function .onInit
   ${IfNot} ${AtLeastWin7}
-    MessageBox MB_ICONSTOP "Требуется Windows 7 SP1 или новее и Windows PowerShell 5.1." /SD IDOK
+    MessageBox MB_ICONSTOP "Требуется Windows 7 SP1 или новее и Windows PowerShell 2.0." /SD IDOK
     SetErrorLevel 2
     Abort
   ${EndIf}
   ${If} ${RunningX64}
-    StrCpy $PowerShellPath "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+    StrCpy $PowerShellPath "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+    StrCpy $CmdPath "$WINDIR\Sysnative\cmd.exe"
   ${Else}
     StrCpy $PowerShellPath "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+    StrCpy $CmdPath "$SYSDIR\cmd.exe"
   ${EndIf}
   ${GetParameters} $0
   ${GetOptions} $0 "/SERVER=" $ServerAddress
+  ${GetOptions} $0 "/ERRORLOG=" $SetupErrorPath
   IfSilent 0 done
   ${GetOptions} $0 "/ACCEPTMIT=" $1
   ${If} $1 != "1"
@@ -84,8 +90,8 @@ Function ReadAddress
   Call CheckAddress
 FunctionEnd
 
-; Only literal IP characters may be passed to the fixed PowerShell command.
-; The PowerShell installer also checks the syntax of the complete IP address.
+; В фиксированную команду PowerShell разрешается передавать только символы, допустимые в IP-адресе.
+; Установщик PowerShell также проверяет синтаксис полного IP-адреса.
 Function CheckAddress
   StrLen $0 $ServerAddress
   ${If} $0 == 0
@@ -108,11 +114,15 @@ Function CheckAddress
 FunctionEnd
 
 Function SaveSetupError
-  GetTempFileName $2
+  ${If} $SetupErrorPath != ""
+    StrCpy $2 $SetupErrorPath
+  ${Else}
+    GetTempFileName $2
+  ${EndIf}
   ClearErrors
   FileOpen $3 "$2" w
   ${IfNot} ${Errors}
-    FileWriteUTF16LE /BOM $3 "AuditLedger Agent (PowerShell: $0)$\r$\n$1"
+    FileWriteUTF16LE /BOM $3 "AuditLedger Agent (PowerShell: $0)$\r$\nNSIS stage: $SetupStage$\r$\nBootstrap: $PLUGINSDIR\install_endpoint_agent.ps1$\r$\n$1"
     FileClose $3
     DetailPrint "Журнал ошибки сохранён в $2"
   ${Else}
@@ -130,21 +140,33 @@ Section "Служба агента"
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File "${PAYLOAD}\*.ps1"
-  File "${PAYLOAD}\*.cs"
+  File "${PAYLOAD}\auditledger-agent.exe"
   DetailPrint "Проверяются профиль регистрации и требования Windows."
-  nsExec::ExecToStack /OEM '"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\install_endpoint_agent.ps1" -ProfilePath "$EXEDIR\agent.json" -ServerAddress "$ServerAddress" -CheckOnly'
+  StrCpy $SetupStage "CheckOnly"
+  Delete "$PLUGINSDIR\checkonly-output.txt"
+  nsExec::ExecToStack /OEM '"$CmdPath" /c ""$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\install_endpoint_agent.ps1" -ProfilePath "$EXEDIR\agent.json" -ServerAddress "$ServerAddress" -CheckOnly < NUL > "$PLUGINSDIR\checkonly-output.txt" 2>&1"'
   Pop $0
   Pop $1
+  nsExec::ExecToStack /OEM '"$CmdPath" /c type "$PLUGINSDIR\checkonly-output.txt"'
+  Pop $5
+  Pop $1
+  DetailPrint $1
   ${If} $0 != 0
     Call SaveSetupError
-    MessageBox MB_ICONSTOP "Проверка не пройдена. Проверьте IP, профиль этого компьютера, Windows PowerShell 5.1 и наличие ранее установленной службы.$\r$\n$2" /SD IDOK
+    MessageBox MB_ICONSTOP "Проверка не пройдена. Проверьте IP, профиль этого компьютера, Windows PowerShell 2.0 и наличие ранее установленной службы.$\r$\n$2" /SD IDOK
     SetErrorLevel 1
     Abort
   ${EndIf}
   DetailPrint "Устанавливается и запускается служба AuditLedger Agent."
-  nsExec::ExecToStack /OEM '"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\install_endpoint_agent.ps1" -ProfilePath "$EXEDIR\agent.json" -ServerAddress "$ServerAddress"'
+  StrCpy $SetupStage "Install"
+  Delete "$PLUGINSDIR\install-output.txt"
+  nsExec::ExecToStack /OEM '"$CmdPath" /c ""$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\install_endpoint_agent.ps1" -ProfilePath "$EXEDIR\agent.json" -ServerAddress "$ServerAddress" < NUL > "$PLUGINSDIR\install-output.txt" 2>&1"'
   Pop $0
   Pop $1
+  nsExec::ExecToStack /OEM '"$CmdPath" /c type "$PLUGINSDIR\install-output.txt"'
+  Pop $5
+  Pop $1
+  DetailPrint $1
   ${If} $0 != 0
     Call SaveSetupError
     MessageBox MB_ICONSTOP "Службу не удалось установить.$\r$\n$2" /SD IDOK

@@ -1,4 +1,4 @@
-"""Compare normalized OVAL results without treating missing evidence as a fix."""
+"""Сравнивает нормализованные результаты OVAL, не считая отсутствие материалов устранением проблемы."""
 
 from collections import Counter, defaultdict
 from datetime import datetime

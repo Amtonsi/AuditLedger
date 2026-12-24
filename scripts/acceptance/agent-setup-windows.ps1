@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][string]$SetupDirectory)
 
-# Run only in a disposable, disconnected Windows VM with no existing agent.
+# Запускать только в одноразовой, отключённой от сети виртуальной машине Windows без установленного агента.
 $ErrorActionPreference = 'Stop'
 $exe = Join-Path $SetupDirectory 'agent-setup.exe'
 $profile = Join-Path $SetupDirectory 'agent.json'

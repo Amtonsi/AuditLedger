@@ -1,1 +1,1 @@
-"""AuditLedger defensive assessment platform."""
+"""Платформа AuditLedger для оценки защищённости."""

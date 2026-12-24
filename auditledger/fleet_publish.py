@@ -1,4 +1,4 @@
-"""Publish a prepared export with a stable name for directory discovery."""
+"""Публикует подготовленный экспорт под постоянным именем для обнаружения в каталоге."""
 
 import gzip
 import ipaddress

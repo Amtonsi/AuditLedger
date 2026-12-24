@@ -4,7 +4,7 @@ from math import isfinite
 
 
 class CatalogError(ValueError):
-    """Catalog input failed validation or retrieval."""
+    """Входные данные каталога не прошли проверку или не были получены."""
 
 
 @dataclass(frozen=True)

@@ -1,4 +1,4 @@
-"""Run acceptance on the operator-approved Windows VM after a named snapshot."""
+"""Выполняет приёмку на одобренной оператором ВМ Windows после именованного снимка."""
 
 import argparse
 import hashlib

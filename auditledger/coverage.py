@@ -1,4 +1,4 @@
-"""Correlate existing audit evidence with project inventory and network observations."""
+"""Сопоставляет имеющиеся материалы аудита с инвентаризационными данными проекта и сетевыми наблюдениями."""
 
 import csv
 import io
@@ -93,7 +93,7 @@ def parse_inventory(data):
 
 def save_inventory(db, project_id, actor, kind, label, data):
     hosts, skipped = parse_inventory(data)
-    # Serialize feed creation and replacement before checking the per-project limit.
+    # Сериализовать создание и замену лент перед проверкой лимита для каждого проекта.
     db.execute("SELECT id FROM projects WHERE id = %s FOR NO KEY UPDATE", (project_id,)).fetchone()
     previous = db.execute("""
         SELECT id FROM network_inventory_feeds WHERE project_id = %s AND kind = %s AND label = %s

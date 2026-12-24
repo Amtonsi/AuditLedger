@@ -1,4 +1,4 @@
-"""Restore a laptop backup into a new disposable loopback PostgreSQL cluster."""
+"""Восстанавливает резервную копию ноутбука в новый одноразовый кластер PostgreSQL на loopback."""
 
 import argparse
 import base64
@@ -29,7 +29,7 @@ def counts(dsn):
 
 
 def restore(args, control, pg_bin):
-    # The elevated process can start outside the checkout with a different environment.
+    # Процесс с повышенными привилегиями может запуститься вне рабочей копии с другим окружением.
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     from auditledger import protected_files
 

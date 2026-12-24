@@ -5,9 +5,11 @@
 {% endblock %}
 {% block content %}
 <section class="login-screen" aria-labelledby="login-title">
-  <div class="login-art" aria-hidden="true">{% include "_supernova.html" %}</div>
+  <div class="login-art" aria-hidden="true">{% include "_sentinel.html" %}{% include "_supernova.html" %}</div>
   <div class="login">
+  <p class="eyebrow">AUTH / SECURE CHANNEL</p>
   <h1 id="login-title">Вход в AuditLedger</h1>
+  <p class="login-intro">Локальный контур аудита и контроль сетевой инфраструктуры.</p>
   <form class="stack" action="/login" method="post">
     <p class="alert" id="login-message" role="alert"{% if not message %} hidden{% endif %}>{{ message or "" }}</p>
     <label>Имя пользователя <input required name="username" maxlength="64" autocomplete="username" spellcheck="false" autocapitalize="none"></label>

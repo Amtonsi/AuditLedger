@@ -1,4 +1,4 @@
-"""Run persistent defensive project tasks and server maintenance requests."""
+"""Выполняет сохраняемые задачи оценки защищённости проектов и запросы на обслуживание сервера."""
 
 import logging
 import time
@@ -57,7 +57,7 @@ def enqueue(db, kind, user_id, *, project_id=None, task_id=None, payload=None):
 
 
 def queue_due(db):
-    # Later repeating runs may coalesce with an active run. An explicit first run stays due.
+    # Последующие повторяющиеся запуски могут объединяться с активным. Явно заданный первый запуск остаётся подлежащим постановке в очередь.
     due = db.execute("""
         SELECT t.id, t.project_id, t.scheduled_by, t.interval_minutes, t.scheduled_start,
                m.role = 'administrator' AND u.disabled_at IS NULL AND NOT u.must_change_password AS allowed
@@ -195,8 +195,8 @@ def execute(operation):
     if operation["kind"] == "snapshot-folder":
         from .app import collect_node_reports, node_report_access
 
-        # Recheck the requester and collection at execution time. A queued request
-        # only keeps IDs, so revoked access or trust cannot leak into a later run.
+        # При выполнении повторно проверять инициатора и сбор. Запрос в очереди
+        # хранит только ID, поэтому отозванные доступ или доверие не могут попасть в более поздний запуск.
         project = operation["project_id"]
         selection = operation["payload"]
         with connect() as db:
@@ -228,7 +228,7 @@ def execute(operation):
 
 
 def claim_project(db):
-    # A legacy scheduler takes this same lock exclusively for the entire operation.
+    # Устаревший планировщик удерживает эту же блокировку в монопольном режиме на протяжении всей операции.
     if not db.execute("SELECT pg_try_advisory_lock_shared(%s) AS held", (PROJECT_QUEUE_LOCK,)).fetchone()["held"]:
         return None
     for slot in PROJECT_SLOTS:
@@ -240,12 +240,19 @@ def claim_project(db):
 
     with db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(%s)", (PROJECT_CLAIM_LOCK,))
-        # A live worker holds its slot on the same connection until it saves the result.
+        # Активный рабочий процесс удерживает свой слот на том же соединении до сохранения результата.
         db.execute("""
             UPDATE server_operations
-            SET status = 'failed', finished_at = now(), error = %s, worker_slot = NULL
+            SET status = CASE WHEN kind = 'task' AND payload->>'mode' = 'managed_inventory'
+                              THEN 'queued' ELSE 'failed' END,
+                finished_at = CASE WHEN kind = 'task' AND payload->>'mode' = 'managed_inventory'
+                                   THEN NULL ELSE now() END,
+                error = CASE WHEN kind = 'task' AND payload->>'mode' = 'managed_inventory'
+                             THEN NULL ELSE %s END,
+                worker_slot = NULL
             WHERE kind IN ('task', 'snapshot-folder') AND status = 'running' AND (
-                worker_slot IS NULL OR pg_try_advisory_xact_lock(%s, worker_slot::integer)
+                (worker_slot IS NULL AND NOT (kind = 'task' AND coalesce(payload->>'mode', '') = 'managed_inventory'))
+                OR (worker_slot IS NOT NULL AND pg_try_advisory_xact_lock(%s, worker_slot::integer))
             )
         """, (INTERRUPTED, WORKER_SLOT_NAMESPACE))
         queue_due(db)
@@ -260,8 +267,12 @@ def claim_project(db):
                   AND NOT EXISTS (
                       SELECT FROM server_operations active
                       WHERE active.kind IN ('task', 'snapshot-folder') AND active.status = 'running'
-                        AND (active.project_id = q.project_id OR active.payload->>'exclusive' = 'true')
+                        AND active.payload->>'exclusive' = 'true'
                   )
+                  AND (NOT coalesce(q.payload->>'exclusive' = 'true', false) OR NOT EXISTS (
+                      SELECT FROM server_operations active
+                      WHERE active.kind IN ('task', 'snapshot-folder') AND active.status = 'running'
+                  ))
                 ORDER BY q.created_at, q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED
             )
             UPDATE server_operations AS q SET status = 'running', started_at = clock_timestamp(), worker_slot = %s

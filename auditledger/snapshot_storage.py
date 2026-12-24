@@ -1,4 +1,4 @@
-"""Authenticated encryption for managed-inventory snapshot contents."""
+"""Аутентифицированное шифрование содержимого снимков управляемой инвентаризации."""
 
 import base64
 import json

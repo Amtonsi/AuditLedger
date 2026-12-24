@@ -1,20 +1,28 @@
-[CmdletBinding(DefaultParameterSetName='File')]
+﻿[CmdletBinding(DefaultParameterSetName='File')]
 param(
     [Parameter(Mandatory=$true, ParameterSetName='File')][string]$Output,
     [Parameter(Mandatory=$true, ParameterSetName='Memory')][switch]$InMemory,
     [Parameter(ParameterSetName='Memory')][switch]$DeepLocalInventory,
     [Parameter(ParameterSetName='Memory')][object]$FileWalk,
+    [Parameter(ParameterSetName='Memory')][switch]$SkipFileWalk,
+    [Parameter(ParameterSetName='Memory')][switch]$RawGzip,
     [string[]]$FileRoots = @(),
     [Parameter(ParameterSetName='File')][switch]$Gzip
 )
 
 $ErrorActionPreference = 'Stop'
+if ($SkipFileWalk -and ($PSBoundParameters.ContainsKey('FileWalk') -or $FileRoots.Count)) {
+    throw 'SkipFileWalk cannot be combined with file roots or a continuation cursor.'
+}
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$fileScope = @{paths=@($FileRoots); all_local_disks=($FileRoots.Count -eq 0)}
+$fileScope = @{paths=@($FileRoots); all_local_disks=(!$SkipFileWalk -and $FileRoots.Count -eq 0)}
 if ($PSBoundParameters.ContainsKey('FileWalk')) { $fileScope.file_walk = $FileWalk }
 function Read-Collector([string]$Name) {
-    # Windows PowerShell 5.1 treats source without a BOM as ANSI when opened with -File.
+    # Windows PowerShell 5.1 при открытии через -File интерпретирует исходный файл без BOM как ANSI.
     [scriptblock]::Create([IO.File]::ReadAllText((Join-Path $root $Name), [Text.Encoding]::UTF8))
+}
+function Write-CollectorWarning([string]$Message) {
+    if ($RawGzip) { [Console]::Error.WriteLine($Message) } else { Write-Warning $Message }
 }
 
 $inventoryCollector = Read-Collector 'windows_inventory.ps1'
@@ -38,14 +46,14 @@ if (!$continuing) {
                 if ($key -ne 'host') { $sections[$key] = $result[$key] }
             }
         } catch {
-            Write-Warning ('Collector could not complete ' + $name + ' (' + $_.FullyQualifiedErrorId + ')')
+            Write-CollectorWarning ('Collector could not complete ' + $name + ' (' + $_.FullyQualifiedErrorId + ')')
         }
     }
 }
 $snapshot = @{
     format='auditledger-windows-offline/1'; platform='windows'; inventory=$inventory;
     sections=$sections; file_walk_only=$continuing;
-    captured_at=[DateTimeOffset]::UtcNow.ToString('o'); netbios_name=$env:COMPUTERNAME
+    captured_at=[DateTimeOffset]::UtcNow.ToString('o'); netbios_name=$inventory.host
 }
 try {
     $dns = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties()
@@ -54,7 +62,7 @@ try {
             $dns.HostName + '.' + $dns.DomainName
         } else { $dns.HostName }
     }
-} catch { Write-Warning 'The collector could not read the local DNS name.' }
+} catch { Write-CollectorWarning 'The collector could not read the local DNS name.' }
 $json = $snapshot | ConvertTo-Json -Depth 20 -Compress
 function Write-CompressedSnapshot([IO.Stream]$Stream) {
     $gzipStream = [IO.Compression.GZipStream]::new($Stream, [IO.Compression.CompressionMode]::Compress, $true)
@@ -67,7 +75,16 @@ if ($InMemory) {
     $buffer = New-Object IO.MemoryStream
     try {
         Write-CompressedSnapshot $buffer
-        return ,$buffer.ToArray()
+        $bytes = $buffer.ToArray()
+        if ($RawGzip) {
+            $stdout = [Console]::OpenStandardOutput()
+            try {
+                $stdout.Write($bytes, 0, $bytes.Length)
+                $stdout.Flush()
+            } finally { $stdout.Dispose() }
+            return
+        }
+        return ,$bytes
     } finally { $buffer.Dispose() }
 }
 
@@ -80,7 +97,7 @@ try {
     } else {
         [IO.File]::WriteAllText($temporary, $json, (New-Object System.Text.UTF8Encoding($false)))
     }
-    # Publish the finished file atomically in the destination directory.
+    # Атомарно публиковать готовый файл в целевом каталоге.
     [IO.File]::Move($temporary, $destination)
     Write-Output $destination
 } finally {

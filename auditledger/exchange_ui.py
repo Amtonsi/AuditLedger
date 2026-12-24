@@ -1,4 +1,4 @@
-"""Project-scoped pages for offline consolidation and SIEM templates."""
+"""Страницы проектов для автономной консолидации и шаблонов SIEM."""
 
 import os
 from pathlib import Path

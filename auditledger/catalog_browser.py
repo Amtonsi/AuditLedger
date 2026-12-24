@@ -1,4 +1,4 @@
-"""Read-side views over immutable catalog revisions and project evidence."""
+"""Представления только для чтения неизменяемых ревизий каталогов и материалов проекта."""
 
 import re
 from urllib.parse import urlencode, urlsplit
@@ -137,7 +137,7 @@ def text_match(expression, value):
     value = value.lower()
     folded = f"lower({expression})"
     if any(char in LOWER_RU for char in value):
-        # Some installations use the PostgreSQL C locale, which folds ASCII only.
+        # В некоторых установках PostgreSQL используется локаль C, в которой сравнение без учёта регистра работает только для ASCII.
         folded = f"translate({folded}, '{LOWER_RU.upper()}', '{LOWER_RU}')"
     return f"strpos({folded}, %s) > 0", value
 

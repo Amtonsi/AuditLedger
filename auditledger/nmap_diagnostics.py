@@ -1,4 +1,4 @@
-"""Operator-triggered Nmap diagnostics for the local AuditLedger installation."""
+"""Диагностика Nmap по команде оператора для локальной установки AuditLedger."""
 
 import os
 import subprocess

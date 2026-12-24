@@ -1,10 +1,11 @@
-"""Build the standalone AuditLedger edition and its exact source snapshot."""
+"""Собирает автономное издание AuditLedger и точный снимок исходников."""
 
 import argparse
 import base64
 import hashlib
 import html
 import json
+import os
 import re
 import subprocess
 import sys
@@ -15,7 +16,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 EDITION = Path(__file__).resolve().parent
 ROOT = EDITION.parents[2]
 sys.path.insert(0, str(EDITION.parent))
-from build import ROOT_FILES, SOURCE_ROOTS, TEXT_SUFFIXES, file_description, list_symbols
+from build import ROOT_FILES, TEXT_SUFFIXES, file_description, list_symbols, source_selected
 
 
 CHAPTERS = [
@@ -32,20 +33,49 @@ INCLUDES = {
     "security": EDITION / "04-security.md",
     "snapshots": EDITION / "04-snapshots.md",
     "changes": EDITION / "05-changes.md",
+    "testing": ROOT / "docs/testing.md",
 }
-SECRET = re.compile(rb"-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----|"
-                    rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{36,}|"
+SECRET = re.compile(rb"\b(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{36,}|"
                     rb"AKIA[A-Z0-9]{16}|AGE-SECRET-KEY-[A-Z0-9]{30,}|sk-proj-[A-Za-z0-9_-]{30,})\b")
+PRIVATE_KEY_BLOCK = re.compile(
+    rb"-----BEGIN (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----\r?\n(.*?)"
+    rb"-----END (?:RSA |EC |OPENSSH |ENCRYPTED )?PRIVATE KEY-----",
+    re.DOTALL,
+)
+QUOTED_SECRET = re.compile(
+    rb"(?<!, )\b(?:password|enrollment_token|csrf_token|csrftoken)\b[\"']?\s*[:=]\s*"
+    rb"[\"'][A-Za-z0-9._~+/=-]{16,}[\"']",
+    re.IGNORECASE,
+)
+LIVE_COOKIE = re.compile(
+    rb"(?:set-cookie:\s*)?(?:session|auditledger_session)=[A-Za-z0-9._~+/=-]{24,}",
+    re.IGNORECASE,
+)
+CLOUD_PATH = b"/One" b"Drive/"
 
 
 def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def contains_private_key(data):
+    """Отличает заполненный PEM от безобидного маркера в коде его разбора."""
+    for match in PRIVATE_KEY_BLOCK.finditer(data):
+        if len(re.sub(rb"[^A-Za-z0-9+/=]", b"", match[1])) >= 32:
+            return True
+    return False
+
+
 def safe_source(path, data):
-    own = {"docs/manuals/build.py", "docs/manuals/edition/build_edition.py", "tests/test_integration.py"}
-    if path not in own and SECRET.search(data):
-        raise ValueError(f"Review the secret marker in {path}")
+    """Запрещает секреты и пути текущей машины без исключений для отдельных файлов."""
+    if (SECRET.search(data) or QUOTED_SECRET.search(data) or LIVE_COOKIE.search(data)
+            or contains_private_key(data)):
+        raise ValueError(f"Обнаружен возможный секрет в {path}")
+    lowered = data.lower()
+    home = str(Path.home()).encode().lower()
+    home_posix = Path.home().as_posix().encode().lower()
+    if CLOUD_PATH.lower() in lowered.replace(b"\\", b"/") or home in lowered or home_posix in lowered:
+        raise ValueError(f"Обнаружен личный путь в {path}")
     return data
 
 
@@ -84,18 +114,13 @@ CAPTURES = {
 }
 
 def selected(path):
+    """Выбирает любой собственный текстовый исходник, кроме архивной приёмки."""
     parts = path.parts
-    if not parts or any(x in {".git", "__pycache__", "target", ".venv", ".playwright-cli"} for x in parts):
+    if not parts or not source_selected(path):
         return False
-    if path.suffix in {".pyc", ".key", ".age", ".pcap", ".pcapng", ".log", ".zip", ".exe"}:
+    if parts[0] == "docs" and len(parts) > 1 and parts[1] in {"acceptance", "manual"}:
         return False
-    if path.name in ROOT_FILES and len(parts) == 1:
-        return True
-    if parts[0] in (*SOURCE_ROOTS, "scripts"):
-        return True
-    if parts[0] == "docs" and parts[1] not in {"acceptance", "manual"}:
-        return True
-    return False
+    return True
 
 
 def git(*args):
@@ -103,24 +128,37 @@ def git(*args):
 
 
 def source_files(commit):
+    """Читает рабочее дерево напрямую либо точные байты указанного Git-коммита."""
     if commit:
         names = git("ls-tree", "-r", "--name-only", "-z", commit).decode("utf-8").split("\0")
         for name in names:
             if name and selected(Path(name)):
                 yield name, safe_source(name, git("show", f"{commit}:{name}"))
         return
-    names = git("ls-files", "-c", "-o", "--exclude-standard", "-z").decode("utf-8").split("\0")
-    for name in sorted(set(names)):
-        file = ROOT / name
-        if name and selected(Path(name)) and file.is_file() and not file.is_symlink():
-            yield name, safe_source(name, file.read_bytes())
+    for directory, dirnames, filenames in os.walk(ROOT):
+        current = Path(directory)
+        relative_dir = current.relative_to(ROOT)
+        dirnames[:] = sorted(
+            name for name in dirnames
+            if source_selected(relative_dir / name)
+        )
+        for filename in sorted(filenames):
+            file = current / filename
+            relative = file.relative_to(ROOT)
+            if selected(relative) and file.is_file() and not file.is_symlink():
+                name = relative.as_posix()
+                yield name, safe_source(name, file.read_bytes())
 
 
 def source_listing(source, output):
-    inventory, sections, links = [], [], {}
+    inventory, sections, links, binaries = [], [], {}, []
     sums = []
+    seen = set()
     with ZipFile(output / "source-snapshot.zip", "w", ZIP_DEFLATED, compresslevel=9) as archive:
         for offset, (name, data) in enumerate(source, 1):
+            if name in seen:
+                raise ValueError(f"Дубликат пути источника: {name}")
+            seen.add(name)
             path = Path(name)
             key = f"source-{offset}"
             label = html.escape(name)
@@ -130,6 +168,7 @@ def source_listing(source, output):
             archive.writestr(name, data)
             sums.append(f"{row['sha256']}  {name}\n")
             if path.suffix in TEXT_SUFFIXES | {".cmd", ".bat", ".lock", ".vbs", ".wxs"} or name in ROOT_FILES:
+                row["kind"] = "text"
                 original = data.decode("utf-8-sig")
                 shown = original.replace("\r\n", "\n").replace("\r", "\n")
                 eol = "CRLF" if b"\r\n" in data else "LF"
@@ -149,12 +188,23 @@ def source_listing(source, output):
                     lines = lines[:lines.rfind('<span ')]
                 body = (f'<p>{html.escape(description)}</p><p>{row["encoding"]} · {eol} · {row["lines"]} строк</p>'
                         f'<ul class="symbols">{notes}</ul><pre class="listing"><code>{lines}</code></pre>')
+                sections.append(f'<details class="source" id="{key}" data-path="{label}"><summary>{label}'
+                                f'</summary><div class="source-body"><p>{row["bytes"]} байт · '
+                                f'<code class="hash">{row["sha256"]}</code></p>{body}</div></details>')
             else:
-                body = "<p>Файл можно проверить и извлечь из архива исходного снимка.</p>"
-            sections.append(f'<details class="source" id="{key}" data-path="{label}"><summary>{label}'
-                            f'</summary><div class="source-body"><p>{row["bytes"]} байт · '
-                            f'<code class="hash">{row["sha256"]}</code></p>{body}</div></details>')
+                row["kind"] = "binary"
+                binaries.append(row)
             inventory.append(row)
+    if binaries:
+        rows = "".join(
+            f'<tr><td><code>{html.escape(item["path"])}</code></td><td>{html.escape(item["purpose"])}</td>'
+            f'<td>{item["bytes"]}</td><td><code class="hash">{item["sha256"]}</code></td></tr>'
+            for item in binaries
+        )
+        sections.append('<h3>Двоичные ресурсы (не вставлены как текст)</h3>'
+                        '<p>Точные байты находятся только в ZIP-снимке; путь, размер и SHA-256 приведены отдельно.</p>'
+                        '<div class="table"><table><thead><tr><th>Путь</th><th>Назначение</th><th>Байт</th>'
+                        '<th>SHA-256</th></tr></thead><tbody>' + rows + '</tbody></table></div>')
     json_file(output / "source-index.json", inventory)
     (output / "source-manifest.sha256").write_bytes("".join(sums).encode("utf-8"))
     return inventory, links, sections
@@ -264,6 +314,8 @@ class Renderer:
                 output.append(self.blocks(INCLUDES[match[1]]))
             elif line == "[[tests]]":
                 output.append(test_sections())
+            elif line == "[[final-qa]]":
+                output.append(final_qa_sections())
             elif match := re.fullmatch(r"(#{2,5}) (.+)", line):
                 self.heading_count += 1
                 level = min(len(match[1]) + 1, 6)
@@ -293,6 +345,71 @@ def test_sections():
         content.append(f'<section class="test" id="{code}"><h3>{code}. {html.escape(title)}</h3>'
                        f'<dl>{details}<dt>Статус</dt><dd><strong>PASS</strong></dd></dl>'
                        f'<p><a href="{url}" download="{evidence}">Скачать подтверждение</a></p></section>')
+    return "\n".join(content)
+
+
+def final_qa_evidence(code, row):
+    """Проверяет sanitized-флаг, безопасный путь и SHA-256 финального evidence."""
+    evidence = row.get("evidence")
+    if not evidence or row.get("sanitized") is not True:
+        raise ValueError(f"{code}: результат требует sanitized QA evidence")
+    expected = row.get("evidence_sha256", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+        raise ValueError(f"{code}: отсутствует корректный SHA-256 sanitized QA evidence")
+
+    external = evidence.startswith("qa/evidence/")
+    if external:
+        evidence_root = (ROOT.parent / "qa" / "evidence").resolve()
+        report = (ROOT.parent / evidence).resolve()
+    else:
+        evidence_root = (EDITION / "test-evidence").resolve()
+        report = (evidence_root / evidence).resolve()
+    if not report.is_relative_to(evidence_root) or not report.is_file() or report.is_symlink():
+        raise ValueError(f"{code}: sanitized QA evidence отсутствует или небезопасно")
+    data = report.read_bytes()
+    if sha(data) != expected:
+        raise ValueError(f"{code}: SHA-256 sanitized QA evidence не совпадает")
+    return report, data, external
+
+
+def final_qa_sections(rows=None):
+    """Выводит финальные проверки только как PENDING либо с sanitized evidence."""
+    if rows is None:
+        rows = json.loads((EDITION / "final-qa.json").read_text(encoding="utf-8"))["checks"]
+    content = [
+        "<h3>Места для финальных sanitized QA evidence</h3>",
+        "<p>Эти проверки не завершены в текущем реестре. Исторические результаты других сборок "
+        "и автоматические тесты не заменяют финальную приёмку.</p>",
+    ]
+    for row in rows:
+        code = row["id"]
+        status = row["status"].upper()
+        title = html.escape(row["title"])
+        note = html.escape(row.get("note", ""))
+        evidence_html = "<dd>Ожидается sanitized QA evidence; результат не заявлен.</dd>"
+        if status != "PENDING":
+            if status not in {"PASS", "FAIL", "BLOCKED"}:
+                raise ValueError(f"Неподдерживаемый статус финальной QA {code}: {status}")
+            report, data, external = final_qa_evidence(code, row)
+            evidence = row["evidence"]
+            if external:
+                # Внешний JSON проверен по хешу, но его машинные пути не встраиваются в HTML.
+                evidence_html = (
+                    f"<dd><code>{html.escape(evidence)}</code><br>SHA-256: "
+                    f"<code class=\"hash\">{row['evidence_sha256']}</code><br>"
+                    "Ссылка на sanitized QA evidence; содержимое не встраивается.</dd>"
+                )
+            else:
+                safe_source(report.name, data)
+                url = data_url(data, "application/json")
+                evidence_html = (f'<dd><a href="{url}" download="{html.escape(evidence, quote=True)}">'
+                                 "Скачать sanitized QA evidence</a></dd>")
+        content.append(
+            f'<section class="test final-qa" id="final-{html.escape(code, quote=True)}">'
+            f"<h3>{html.escape(code)}. {title}</h3><dl><dt>Статус</dt>"
+            f"<dd><strong>{status}</strong></dd><dt>Подтверждение</dt>{evidence_html}"
+            f"<dt>Что необходимо зафиксировать</dt><dd>{note}</dd></dl></section>"
+        )
     return "\n".join(content)
 
 

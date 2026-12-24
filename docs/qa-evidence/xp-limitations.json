@@ -1,0 +1,17 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "XP-LIMITATIONS",
+  "title": "Ограничения Windows XP без ScanOVAL comparison",
+  "status": "PASS",
+  "source_evidence_sha256": "6076cb9be670809e36e30930d26811eb1aca056177beb6b9196730014375feb8",
+  "result": {
+    "success": true,
+    "processes": "partial",
+    "msi": "partial",
+    "msi_errors": 1,
+    "process_executable_paths_unavailable": 7,
+    "scanoval_comparison": "not_run_windows_xp"
+  },
+  "note": "Импорт подписанного Windows XP-снимка завершён с success=true и успешной очисткой. MSI остаётся partial с одной ошибкой ProductsEx, processes — partial: для семи процессов путь исполняемого файла недоступен. ScanOVAL comparison не выполнялся и не заявляется для Windows XP."
+}

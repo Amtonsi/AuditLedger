@@ -27,7 +27,7 @@ class MirrorTemporaryDirectory(tempfile.TemporaryDirectory):
             try:
                 super().cleanup()
             except OSError as error:
-                # Windows may briefly retain a deleted directory entry while a reader closes it.
+                # Windows может ненадолго сохранять запись удалённого каталога, пока читающий процесс закрывает её.
                 if getattr(error, "winerror", None) != 145 or attempt == 4:
                     raise
                 time.sleep(0.1 * 2**attempt)
@@ -37,7 +37,7 @@ class MirrorTemporaryDirectory(tempfile.TemporaryDirectory):
 
 class ProfileAndMirrorTests(unittest.TestCase):
     def test_managed_mirror_preparation_and_signed_packages(self):
-        with tempfile.TemporaryDirectory() as temp:
+        with MirrorTemporaryDirectory() as temp:
             root = Path(temp)
             state = root / "state"
             key = Ed25519PrivateKey.generate()

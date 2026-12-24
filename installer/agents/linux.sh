@@ -35,13 +35,14 @@ main() {
 
     umask 077
     work=$(mktemp -d)
-    trap 'rm -f -- "$work/terms.txt" "$work/agent.json" "$work/install_endpoint_agent_linux.sh" "$work/endpoint_agent_linux.py" "$work/linux_inventory.sh"; rmdir -- "$work"' EXIT
+    trap 'rm -f -- "$work/terms.txt" "$work/agent.json" "$work/install_endpoint_agent_linux.sh" "$work/auditledger-linux-agent" "$work/linux_inventory.sh"; rmdir -- "$work"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     line=$(awk '/^__AUDITLEDGER_AGENT_ARCHIVE__$/ { print NR + 1; exit }' "$0")
     [ -n "$line" ] || { echo 'Не найден архив компонентов установщика.' >&2; return 2; }
     tail -n "+$line" "$0" | tar -xzf - -C "$work" -- \
-        terms.txt install_endpoint_agent_linux.sh endpoint_agent_linux.py linux_inventory.sh
+        terms.txt install_endpoint_agent_linux.sh auditledger-linux-agent linux_inventory.sh
+    chmod 0755 -- "$work/auditledger-linux-agent"
 
     if [ -z "$accepted" ]; then
         cat "$work/terms.txt"

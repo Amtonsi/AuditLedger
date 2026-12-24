@@ -25,7 +25,7 @@
     <tr>
       <td>{{ agent.hostname }} <code>{{ agent.asset }}</code></td>
       <td>{{ agent.detected_os or ('Linux' if agent.platform == 'linux' else ('Windows ' ~ agent.windows_version if agent.windows_version else 'Windows')) }}</td>
-      <td>{{ agent.last_seen.strftime('%d.%m.%Y %H:%M %Z') if agent.last_seen else 'Ещё не подключался' }}</td>
+      <td>{{ agent.last_seen or 'Ещё не подключался' }}</td>
       <td>{% if agent.enabled %}
         <form method="post" action="{{ path }}/{{ agent.id }}/disable">
           <input type="hidden" name="csrf" value="{{ user.csrf }}"><button class="secondary">Отключить</button>

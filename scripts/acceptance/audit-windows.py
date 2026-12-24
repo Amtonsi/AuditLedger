@@ -1,4 +1,4 @@
-"""Exercise a normal authenticated audit on a single authorized Windows VM."""
+"""Выполняет обычный аутентифицированный аудит одной авторизованной виртуальной машины Windows."""
 
 import argparse
 import json

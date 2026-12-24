@@ -1,4 +1,4 @@
-/* Read-only Windows Script Host inventory. Run with cscript //nologo. */
+/* Инвентаризация Windows Script Host только для чтения. Запускать с cscript //nologo. */
 var shell = WScript.CreateObject("WScript.Shell");
 var network = WScript.CreateObject("WScript.Network");
 var inventory = {
@@ -15,14 +15,14 @@ var inventory = {
     coverage: {}
 };
 
-// The TCP/IP DNS suffix is distinct from the domain or workgroup name in WMI.
+// DNS-суффикс TCP/IP отличается от имени домена или рабочей группы в WMI.
 try {
     var tcpip = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\";
     var dnsHost = String(shell.RegRead(tcpip + "Hostname"));
     var dnsSuffix = "";
-    try { dnsSuffix = String(shell.RegRead(tcpip + "Domain")); } catch (error) { /* Workgroup without a DNS suffix. */ }
+    try { dnsSuffix = String(shell.RegRead(tcpip + "Domain")); } catch (error) { /* Рабочая группа без DNS-суффикса. */ }
     if (dnsHost) { inventory.dns_name = dnsSuffix ? dnsHost + "." + dnsSuffix : dnsHost; }
-} catch (error) { /* NetBIOS and the other inventory sections remain available. */ }
+} catch (error) { /* NetBIOS и остальные разделы инвентаризации остаются доступными. */ }
 
 function json(value) {
     if (value === null) { return "null"; }
@@ -176,7 +176,7 @@ function readRegistry(view, userState) {
         readUninstall(hklm, path, "registry", "machine");
         return;
     }
-    // Identify ordinary loaded user hives and record profiles that need another source.
+    // Определять обычные загруженные кусты пользователей и записывать профили, требующие другого источника.
     var sidPattern = /^S-1-5-21-(?:[0-9]+-){3}[0-9]+$/i;
     var loaded = keys(hku, "");
     var registered = keys(hklm, "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList");
@@ -219,8 +219,8 @@ if (completedViews || userRegistry.records) {
     userRegistry.status = userRegistry.errors || userRegistry.profiles_unloaded ? "partial" : "complete";
 }
 inventory.software_coverage.user_registry = userRegistry;
-// Windows Installer's read-only API includes per-user and per-machine registrations.
-var msi = {status: "unavailable", records: 0, errors: 0};
+// API Windows Installer только для чтения включает регистрации для пользователя и компьютера.
+var msi = {status: "unavailable", records: 0, errors: 0, stage: "CreateObject"};
 function addMsiProduct(name, version, publisher, code, scope) {
     name = text(name, 320);
     if (!name) { msi.errors++; return; }
@@ -232,12 +232,13 @@ function addMsiProduct(name, version, publisher, code, scope) {
 }
 var installer;
 function optionalMsiPublisher(read) {
-    // ARPPUBLISHER is optional. A missing value must not discard an installed product.
+    // ARPPUBLISHER необязателен. Отсутствие значения не должно приводить к исключению установленного продукта.
     try { return read(); }
     catch (error) { return ""; }
 }
 try {
     installer = WScript.CreateObject("WindowsInstaller.Installer");
+    msi.stage = "ProductsEx";
     var products = new Enumerator(installer.ProductsEx("", "S-1-1-0", 7));
     for (; !products.atEnd(); products.moveNext()) {
         try {
@@ -250,10 +251,13 @@ try {
     msi.status = msi.errors ? "partial" : "complete";
 } catch (error) {
     msi.errors++;
+    if (error && typeof error.number === "number") { msi.hresult = error.number; }
     msi.status = msi.records ? "partial" : "unavailable";
 }
 if (installer && msi.status === "unavailable") {
-    // Older Installer versions can enumerate registrations visible to the current user.
+    // Старые версии Installer могут перечислять регистрации, видимые текущему пользователю.
+    msi.fallback = "Installer.Products";
+    msi.scope = "machine/current-user";
     try {
         var codes = new Enumerator(installer.Products);
         for (; !codes.atEnd(); codes.moveNext()) {
@@ -314,26 +318,27 @@ inventory.configuration = {
     smb: {server_sign: registryFlag(server + "RequireSecuritySignature"),
         client_sign: registryFlag(client + "RequireSecuritySignature")},
     remote_desktop: {enabled: denyRdp === null ? null : !denyRdp,
-        nla: registryFlag(terminal + "WinStations\\RDP-Tcp\\UserAuthentication")}
+        nla: parseInt(inventory.release, 10) < 6 ? "not_applicable" :
+            registryFlag(terminal + "WinStations\\RDP-Tcp\\UserAuthentication")}
 };
 
+var systemFilePaths = ["System32\\netapi32.dll", "System32\\drivers\\mrxsmb.sys"];
 inventory.system_files = [];
-// Use the native System32 view. WOW64 would return different binaries.
+// Использовать собственное представление System32. WOW64 вернёт другие двоичные файлы.
 if (!environment("PROCESSOR_ARCHITEW6432")) {
     try {
         var filesystem = WScript.CreateObject("Scripting.FileSystemObject");
         var windows = shell.ExpandEnvironmentStrings("%WINDIR%");
-        var paths = ["System32\\netapi32.dll", "System32\\drivers\\mrxsmb.sys"];
-        for (var file = 0; file < paths.length; file++) {
-            var absolute = filesystem.BuildPath(windows, paths[file]);
+        for (var file = 0; file < systemFilePaths.length; file++) {
+            var absolute = filesystem.BuildPath(windows, systemFilePaths[file]);
             try {
                 var version = filesystem.GetFileVersion(absolute);
                 if (version) {
-                    inventory.system_files.push({relative_path: paths[file], path: absolute, version: version});
+                    inventory.system_files.push({relative_path: systemFilePaths[file], path: absolute, version: version});
                 }
-            } catch (error) { /* The corresponding OVAL object will be uncollected. */ }
+            } catch (error) { /* Соответствующий объект OVAL не будет собран. */ }
         }
-    } catch (error) { /* The file system provider is unavailable. */ }
+    } catch (error) { /* Провайдер файловой системы недоступен. */ }
 }
 
 function readLocalFiles() {
@@ -393,8 +398,8 @@ function readLocalFiles() {
     return state;
 }
 
-// Use the same signed-snapshot envelope as PowerShell while retaining the
-// legacy format for existing callers. Stock XP and 7 only need cscript.exe.
+// Использовать ту же оболочку подписанного снимка, что и PowerShell, сохраняя
+// прежний формат для существующих вызывающих сторон. В штатных XP и 7 достаточно cscript.exe.
 function offlineSnapshot() {
     var sections = {};
     var filesystem = WScript.CreateObject("Scripting.FileSystemObject");
@@ -419,9 +424,17 @@ function offlineSnapshot() {
             two(now.getUTCHours()) + ":" + two(now.getUTCMinutes()) + ":" + two(now.getUTCSeconds()) + "Z";
     }
     function putRegistryEvidence(name, flags) {
-        var count = 0;
-        for (var key in flags) { if (flags[key] !== null) { count++; } }
-        sections[name] = count ? evidence(flags, true) : {status: "unavailable"};
+        var count = 0, missing = [], values = {};
+        for (var key in flags) {
+            if (!Object.prototype.hasOwnProperty.call(flags, key)) { continue; }
+            values[key] = flags[key];
+            if (flags[key] === "not_applicable") { continue; }
+            if (flags[key] === null || typeof flags[key] === "undefined") { missing.push(key); }
+            else { count++; }
+        }
+        values.missing = missing;
+        sections[name] = count ? evidence(values, missing.length > 0) :
+            {status: "unavailable", value: values};
     }
     function collectPasswordPolicy() {
         var prefix = filesystem.BuildPath(filesystem.GetSpecialFolder(2), filesystem.GetTempName());
@@ -442,7 +455,7 @@ function offlineSnapshot() {
             }
             if (count) { return evidence({source: "secedit /export", values: values}, exitCode !== 0 || count < 9); }
         } catch (error) {
-            // The local net accounts command can report a subset without an export.
+            // Локальная команда net accounts может сообщить подмножество без экспорта.
         } finally {
             if (stream) { stream.Close(); }
             if (filesystem.FileExists(cfg)) { filesystem.DeleteFile(cfg); }
@@ -453,7 +466,7 @@ function offlineSnapshot() {
             var cmd = '"' + filesystem.BuildPath(nativeSystem, "cmd.exe") + '" /d /s /c ""' +
                 filesystem.BuildPath(nativeSystem, "net.exe") + '" accounts > "' + output + '""';
             if (shell.Run(cmd, 0, true) !== 0) { throw new Error("net accounts failed"); }
-            // External console programs write in the OEM code page, not the Windows ANSI code page.
+            // Внешние консольные программы пишут в кодовой странице OEM, а не ANSI Windows.
             var oem = shell.RegRead("HKLM\\SYSTEM\\CurrentControlSet\\Control\\Nls\\CodePage\\OEMCP");
             reader = WScript.CreateObject("ADODB.Stream");
             reader.Type = 2;
@@ -516,8 +529,19 @@ function offlineSnapshot() {
 
     sections.build = evidence({version: inventory.release, build: inventory.build,
         service_pack: inventory.service_pack, revision: inventory.revision}, false);
-    sections.system_files = inventory.system_files.length ?
-        evidence({files: inventory.system_files}, true) : {status: "unavailable"};
+    var systemFilesSeen = {}, systemFilesMissing = [];
+    for (i = 0; i < inventory.system_files.length; i++) {
+        item = inventory.system_files[i];
+        if (item.relative_path && item.version) { systemFilesSeen[item.relative_path] = true; }
+    }
+    for (i = 0; i < systemFilePaths.length; i++) {
+        if (!systemFilesSeen[systemFilePaths[i]]) { systemFilesMissing.push(systemFilePaths[i]); }
+    }
+    sections.system_files = {
+        status: !systemFilesMissing.length ? "collected" : inventory.system_files.length ? "partial" : "unavailable",
+        value: {files: inventory.system_files, source: "FileSystemObject.GetFileVersion",
+            scope: "system_sample", expected: systemFilePaths.slice(0), missing: systemFilesMissing}
+    };
     var serviceEntries = [], accounts = [], item, rid, defender = null;
     for (i = 0; i < inventory.services.length; i++) {
         item = inventory.services[i];
@@ -578,14 +602,27 @@ function offlineSnapshot() {
             return {description: text(field(row, "Description"), 200),
                 addresses: variantArray(field(row, "IPAddress")), dhcp: field(row, "DHCPEnabled")};
         });
-        return evidence(system, true);
+        return evidence(system, false);
     });
     collect("processes", function () {
         var rows = sectionRows("SELECT Name, ProcessId, ParentProcessId, ExecutablePath FROM Win32_Process", function (row) {
             return {name: text(field(row, "Name"), 256), pid: Number(field(row, "ProcessId")),
                 parent: Number(field(row, "ParentProcessId")), path: text(field(row, "ExecutablePath"), 384)};
         });
-        return evidence({total: rows.length, entries: rows}, true);
+        var missing = [], notApplicable = [];
+        for (var index = 0; index < rows.length; index++) {
+            if (rows[index].path) {
+                rows[index].path_status = "collected";
+            } else if (rows[index].pid === 0 || rows[index].pid === 4) {
+                rows[index].path_status = "not_applicable";
+                notApplicable.push(rows[index].pid);
+            } else {
+                rows[index].path_status = "unavailable";
+                missing.push(rows[index].pid);
+            }
+        }
+        return evidence({total: rows.length, entries: rows, enumeration: "complete",
+            missing_executable_path: missing, executable_path_not_applicable: notApplicable}, missing.length > 0);
     });
     collect("tcp", function () {
         var netstat = shell.Exec('"' + filesystem.BuildPath(nativeSystem, "netstat.exe") + '" -ano');
@@ -599,7 +636,7 @@ function offlineSnapshot() {
             var protocol = fields[0];
             if ((protocol !== "TCP" && protocol !== "UDP") || fields.length < 4) { continue; }
             end = /^(.+):(\d+)$/.exec(fields[1]);
-            // The foreign endpoint of a listener has port zero, independent of display language.
+            // Внешняя конечная точка прослушивателя имеет нулевой порт независимо от языка отображения.
             if (!end || (protocol === "TCP" && !/:0$/.test(fields[2]))) { continue; }
             socket = {ip: end[1].replace(/^\[|\]$/g, ""), port: Number(end[2]),
                 pid: Number(fields[fields.length - 1])};

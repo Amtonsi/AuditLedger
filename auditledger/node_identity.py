@@ -1,4 +1,4 @@
-"""Normalize names from signed exports and correlate them with already observed nodes."""
+"""Нормализует имена из подписанных экспортов и сопоставляет их с уже обнаруженными узлами."""
 
 import re
 from ipaddress import ip_address
@@ -41,8 +41,8 @@ def matches(observed, snapshot):
         return True
     dns = snapshot["dns_name"]
     full = {name for name in names if "." in name}
-    # An exact DNS suffix disagreement can indicate a reassigned address.
-    # Only fall back to a short host name when one side lacks a complete DNS name.
+    # Точное несовпадение DNS-суффиксов может указывать на переназначенный адрес.
+    # Возвращаться к короткому имени узла, только если у одной стороны нет полного DNS-имени.
     if full and "." in dns:
         return dns in full
     labels = {name.split(".", 1)[0] for name in names}
@@ -52,7 +52,7 @@ def matches(observed, snapshot):
 
 
 def enrich(db, project, nodes):
-    """Attach the most recent folder report by project, address and compatible names."""
+    """Связывает последний отчёт папки с узлом по проекту, адресу и совместимым именам."""
     if not nodes:
         return
     rows = db.execute("""

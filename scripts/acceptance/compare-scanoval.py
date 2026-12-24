@@ -1,4 +1,4 @@
-"""Compare AuditLedger to ScanOVAL using the same collected facts and rules."""
+"""Сравнивает AuditLedger со ScanOVAL на одних и тех же собранных фактах и правилах."""
 
 import argparse
 import json
@@ -16,7 +16,7 @@ RESULTS = f"{{{oval.NS['r']}}}"
 
 
 def indexed_results(source):
-    """Keep the definition version and variable instance in the comparison key."""
+    """Сохраняет версию определения и экземпляр переменной в ключе сравнения."""
     stack, found = [], {}
     expected = [RESULTS + name for name in ("oval_results", "results", "system", "definitions")]
     for event, element in iterparse(source, events=("start", "end"), forbid_dtd=True):

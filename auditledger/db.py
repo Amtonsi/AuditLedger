@@ -13,7 +13,7 @@ RUNTIME_ROLE = "audit_runtime"
 
 
 class DatabaseUnavailable(psycopg.OperationalError):
-    """A PostgreSQL connection could not be opened."""
+    """Не удалось открыть соединение с PostgreSQL."""
 
 
 def connect(*, autocommit=False):

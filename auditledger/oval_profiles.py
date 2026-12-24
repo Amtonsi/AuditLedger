@@ -1,4 +1,4 @@
-"""Versioned Windows and Linux OVAL definitions from trusted publishers."""
+"""Версионированные определения OVAL для Windows и Linux от доверенных издателей."""
 
 import bz2
 import gzip

@@ -110,6 +110,10 @@ class IntegrationTests(unittest.TestCase):
         with ZipFile(BytesIO(bundle.content)) as archive:
             self.assertIn("install_endpoint_agent.ps1", archive.namelist())
             self.assertIn("collect_windows_snapshot.ps1", archive.namelist())
+            self.assertIn("auditledger-agent.exe", archive.namelist())
+            self.assertTrue(archive.read("auditledger-agent.exe").startswith(b"MZ"))
+            self.assertNotIn("endpoint_agent.ps1", archive.namelist())
+            self.assertNotIn("WindowsAgentService.cs", archive.namelist())
             config = json.loads(archive.read("agent.json"))
             self.assertNotIn("server", config)
             self.assertNotIn("windows_version", config)
@@ -254,7 +258,10 @@ class IntegrationTests(unittest.TestCase):
         })
         self.assertEqual(reply.status_code, 200)
         with ZipFile(BytesIO(reply.content)) as archive:
-            self.assertIn("endpoint_agent_linux.py", archive.namelist())
+            self.assertIn("auditledger-linux-agent", archive.namelist())
+            self.assertTrue(archive.read("auditledger-linux-agent").startswith(b"\x7fELF"))
+            self.assertNotIn("endpoint_agent_linux.py", archive.namelist())
+            self.assertFalse(any(name.endswith(".py") for name in archive.namelist()))
             self.assertIn("linux_inventory.sh", archive.namelist())
             config = json.loads(archive.read("agent.json"))
         headers = {"Authorization": f"Bearer {config['id']}.{config['credential']}"}
@@ -1045,7 +1052,7 @@ class IntegrationTests(unittest.TestCase):
                     INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform, interval_minutes)
                     VALUES (%s, %s, %s, 'QA', 'inventory', 'windows', 0) RETURNING id
                 """, (target, actor, actor)).fetchone()["id"]
-                # The search fixture represents saved results and should stay out of the scheduler queue.
+                # Фикстура поиска представляет сохранённые результаты и не должна попадать в очередь планировщика.
                 run = db.execute("""
                     INSERT INTO server_operations(kind, project_id, task_id, requested_by, status, finished_at)
                     VALUES ('task', %s, %s, %s, 'completed', now()) RETURNING id
@@ -1080,7 +1087,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(hosts(invalid), [])
         self.assertIn("Укажите подсеть в формате CIDR", invalid.text)
 
-        # A late transfer of old facts must not replace a more recent capture.
+        # Отложенная передача устаревших фактов не должна заменять более поздний снимок.
         with connect() as db:
             snapshots = []
             for label, captured_at in (("Актуальный узел", "2026-11-01T13:00:00Z"),
@@ -1355,7 +1362,7 @@ class IntegrationTests(unittest.TestCase):
     def reset_mfa_policy(self):
         with connect() as db:
             db.execute("UPDATE administrator_mfa_policy SET required = NULL WHERE singleton")
-        # Enabling MFA also revokes the project owner's shared fixture session.
+        # Включение MFA также отзывает общую фикстурную сессию владельца проекта.
         cls = type(self)
         token, _ = auth.login("owner", cls.password, "192.0.2.83")
         cls.client.cookies.set(auth.COOKIE, token, domain="127.0.0.1", path="/")
@@ -1648,16 +1655,23 @@ class IntegrationTests(unittest.TestCase):
                     names = {"range_size": 256, "scheduled": 256, "checked": 256,
                              "hosts": [{"asset": "10.42.0.12", "hostname": "lab-first"}]}
                     with patch.object(managed_inventory, "discover", return_value=names) as resolve, \
-                         patch.object(managed_collectors, "read_rpc") as no_login, \
+                         patch.object(managed_collectors, "read_rpc", return_value=("collected", fixture)) as collect_rpc, \
                          patch.object(managed_collectors, "read_winrm") as no_winrm:
                         self.assertTrue(server_jobs.process_next())
                     self.assertTrue(resolve.call_args.kwargs["names_only"])
-                    no_login.assert_not_called()
+                    collect_rpc.assert_called_once()
+                    profile, candidate = collect_rpc.call_args.args
+                    self.assertEqual((profile.username, candidate["asset"]), ("LocalAudit", "10.42.0.12"))
                     no_winrm.assert_not_called()
+                    with connect() as db:
+                        discovered_result = db.execute("SELECT result FROM server_operations WHERE task_id = %s ORDER BY created_at DESC LIMIT 1",
+                                                       (rpc_id,)).fetchone()["result"]["managed_inventory"]
+                    self.assertEqual((discovered_result["received"], discovered_result["outcomes"][0]["transport"]), (1, "rpc"))
+                    self.assertEqual(discovered_result["checked"], 256)
+                    self.assertNotIn("discovery_only", discovered_result)
                     discovery_page = admin.get(discovery.headers["location"])
-                    self.assertIn("Показаны имена из DNS.", discovery_page.text)
-                    self.assertIn("lab-first", discovery_page.text)
-                    self.assertNotIn("Снимки не получены", discovery_page.text.split("Сохранённые задания", 1)[0])
+                    self.assertNotIn("Показаны имена из DNS.", discovery_page.text)
+                    self.assertIn("WORKSTATION", discovery_page.text)
 
                     inventory = tasks.removesuffix("/tasks") + "/network/coverage/inventory"
                     upload = {"csrf": csrf, "kind": "cmdb", "name": "QA Windows registry"}
@@ -1955,20 +1969,22 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(accepted.json(), {"location": "/welcome"})
             self.assertIn("HttpOnly", accepted.headers["set-cookie"])
             welcome = browser.get("/welcome")
-            self.assertIn("Любая клавиша", welcome.text)
+            self.assertIn('data-motion-toggle', welcome.text)
+            self.assertIn('data-sentinel', welcome.text)
             self.assertIn('id="available-projects"', welcome.text)
             self.assertIn("script-src 'self'", welcome.headers["content-security-policy"])
             home = browser.get("/")
             self.assertEqual(home.headers["referrer-policy"], "same-origin")
             self.assertIn('class="workspace"', home.text)
             self.assertIn("Последние обследования", home.text)
-            self.assertIn("/static/portal-depth.js", home.text)
+            self.assertIn("/static/sentinel.js", home.text)
             self.assertIn("script-src 'self' 'wasm-unsafe-eval'", home.headers["content-security-policy"])
             self.assertIn("connect-src 'self'", home.headers["content-security-policy"])
             self.assertIn("font-src 'self'", home.headers["content-security-policy"])
-            engine = browser.get("/static/supernova.wasm")
-            self.assertEqual(engine.status_code, 200)
-            self.assertTrue(engine.content.startswith(b"\0asm"))
+            sentinel = browser.get("/static/sentinel.js")
+            self.assertEqual(sentinel.status_code, 200)
+            self.assertIn("auditledger.motion.paused", sentinel.text)
+            self.assertIn("prefers-reduced-motion: reduce", sentinel.text)
 
     def test_coverage_inventory_settings_and_collector_signature(self):
         project = add_project("Изолированная проверка покрытия", "owner")
@@ -2353,7 +2369,7 @@ class IntegrationTests(unittest.TestCase):
             db.execute("UPDATE managed_inventory_snapshots SET report = '{}' WHERE id = %s", (report_id,))
         self.assertEqual(self.client.get(f"{endpoint}/{report_id}/download").status_code, 409)
         self.assertEqual(self.client.get(export).status_code, 409)
-        # An active job entering a blackout keeps prior results and opens no new sessions.
+        # Активное задание, попавшее в период запрета, сохраняет прежние результаты и не открывает новых сессий.
         with patch.dict(os.environ, {"AUDIT_MANAGED_INVENTORY_FILE": str(self.managed_manifest), **encryption}), \
              patch.object(managed_inventory, "discover", side_effect=lambda *args: discovered()), \
              patch.object(managed_inventory, "check_job", side_effect=[True, True, False, False]), \
@@ -2437,7 +2453,7 @@ class IntegrationTests(unittest.TestCase):
         location = accepted.headers["location"]
         self.assertIn("Пакет принят", self.client.get(location).text)
         first = location.split("report=")[1].split("&")[0]
-        # Large multipart bodies are allowed on the package endpoint, with no duplicate rows.
+        # Конечная точка пакетов принимает большие multipart-тела без создания дублирующихся строк.
         duplicate = upload(exported.content + b" " * (300 * 1024))
         self.assertEqual(duplicate.status_code, 303)
         self.assertIn("imported=duplicate", duplicate.headers["location"])
@@ -2735,7 +2751,7 @@ class IntegrationTests(unittest.TestCase):
             overview = admin.get(f"/projects/{project}/tasks/reports/{saved['operation_id']}", params={"format": "xml"})
             self.assertIn("Исходный снимок", overview.text)
 
-            # Repeat the two tasks with the capture window closed for the whole week.
+            # Повторяем оба задания с закрытым на всю неделю окном сбора.
             policy = {**open_window, "deny": [[0, 10080]]}
             with connect() as db:
                 closed_run = server_jobs.enqueue(db, "task", actor, project_id=collection_project,
@@ -2755,7 +2771,7 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(completed, 2)
                 self.assertEqual(db.execute("SELECT status FROM server_operations WHERE id = %s",
                                             (closed_run,)).fetchone()["status"], "queued")
-                # Simulate a worker stopped after saving a checkpoint and losing its PostgreSQL session.
+                # Имитируем остановку исполнителя после сохранения контрольной точки и потери сеанса PostgreSQL.
                 db.execute("""
                     UPDATE server_operations SET status = 'running', worker_slot = 2, result = %s WHERE id = %s
                 """, (Jsonb({"partial": True}), closed_run))
@@ -2763,7 +2779,7 @@ class IntegrationTests(unittest.TestCase):
             with connect() as db:
                 interrupted = db.execute("SELECT status, worker_slot, result FROM server_operations WHERE id = %s",
                                          (closed_run,)).fetchone()
-                self.assertEqual(interrupted, {"status": "failed", "worker_slot": None, "result": {"partial": True}})
+                self.assertEqual(interrupted, {"status": "queued", "worker_slot": None, "result": {"partial": True}})
             deleted = admin.post(f"/projects/{project}/tasks/{task}/delete", data={"csrf": self.csrf, "confirmed": "1"})
             self.assertEqual(deleted.status_code, 303)
             archived = admin.get(base, params={"report": origin})
@@ -2878,6 +2894,38 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(r.status_code, 201, r.text)
         return r.json()["id"]
 
+    def test_task_and_profile_parallelism_accept_positive_i32_values(self):
+        tasks = f"/projects/{self.project}/tasks"
+        for value in (1000, 2_147_483_647):
+            with self.subTest(endpoint="task", parallelism=value):
+                response = self.client.post(tasks, data={
+                    "csrf": self.csrf, "name": f"Parallel {value}", "mode": "inventory", "parallelism": value,
+                })
+                self.assertEqual(response.status_code, 303, response.text)
+            with self.subTest(endpoint="profile", parallelism=value):
+                response = self.client.post(tasks + "/profiles", data={
+                    "csrf": self.csrf, "name": f"Profile {value}", "mode": "inventory", "parallelism": value,
+                })
+                self.assertEqual(response.status_code, 303, response.text)
+        with connect() as db:
+            saved_tasks = db.execute("""
+                SELECT name, parallelism FROM project_tasks WHERE project_id = %s AND name LIKE 'Parallel %%'
+            """, (self.project,)).fetchall()
+            saved_profiles = db.execute("""
+                SELECT name, parallelism FROM assessment_profiles WHERE project_id = %s AND name LIKE 'Profile %%'
+            """, (self.project,)).fetchall()
+        expected = {f"Parallel {value}": value for value in (1000, 2_147_483_647)}
+        self.assertEqual({row["name"]: row["parallelism"] for row in saved_tasks}, expected)
+        self.assertEqual({row["name"]: row["parallelism"] for row in saved_profiles},
+                         {name.replace("Parallel", "Profile"): value for name, value in expected.items()})
+        for endpoint, prefix in ((tasks, "Rejected parallel"), (tasks + "/profiles", "Rejected profile")):
+            for value in (0, -1):
+                with self.subTest(endpoint=endpoint, parallelism=value):
+                    response = self.client.post(endpoint, data={
+                        "csrf": self.csrf, "name": f"{prefix} {value}", "mode": "inventory", "parallelism": value,
+                    })
+                    self.assertEqual(response.status_code, 422)
+
     def test_040_server_tasks_permissions_queue_and_schedule(self):
         path = f"/projects/{self.project}/tasks"
         form = {"csrf": self.csrf, "name": "Инфраструктура офиса", "mode": "inventory",
@@ -2990,6 +3038,254 @@ class IntegrationTests(unittest.TestCase):
                                           data={"csrf": self.csrf, "operation_id": operation_id}).status_code, 303)
         self.assertEqual(self.client.post(f"{path}/{task}/start", data={"csrf": self.csrf}).status_code, 303)
         self.assertTrue(server_jobs.process_next())
+
+    def test_claim_project_allows_two_ordinary_tasks_from_one_project(self):
+        project = add_project("Два обычных задания одного проекта", "owner")
+        with connect() as db:
+            actor = db.execute("SELECT id FROM users WHERE username = 'owner'").fetchone()["id"]
+            tasks = []
+            for name in ("Обычное задание 1", "Обычное задание 2"):
+                task = db.execute("""
+                    INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform, interval_minutes)
+                    VALUES (%s,%s,%s,%s,'inventory','any',0) RETURNING id
+                """, (project, actor, actor, name)).fetchone()["id"]
+                server_jobs.enqueue(db, "task", actor, project_id=project, task_id=task)
+                tasks.append(task)
+        try:
+            with connect(autocommit=True) as first_db, connect(autocommit=True) as second_db:
+                first = server_jobs.claim_project(first_db)
+                second = server_jobs.claim_project(second_db)
+                self.assertIsNotNone(first)
+                self.assertIsNotNone(second)
+                self.assertEqual({first["task_id"], second["task_id"]}, set(tasks))
+        finally:
+            with connect() as db:
+                db.execute("""
+                    UPDATE server_operations SET status = 'cancelled', worker_slot = NULL
+                    WHERE task_id IN (%s, %s) AND status IN ('queued', 'running')
+                """, tasks)
+
+    def test_claim_project_skips_blocked_exclusive_for_later_ordinary(self):
+        projects = [add_project(name, "owner") for name in
+                    ("Активный ordinary", "Ранний exclusive", "Поздний ordinary")]
+        with connect() as db:
+            actor = db.execute("SELECT id FROM users WHERE username = 'owner'").fetchone()["id"]
+            tasks = []
+            for project, name, exclusive in zip(projects, ("Активный", "Эксклюзивный", "Обычный"), (False, True, False)):
+                task = db.execute("""
+                    INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform,
+                                              interval_minutes, exclusive)
+                    VALUES (%s,%s,%s,%s,'inventory','any',0,%s) RETURNING id
+                """, (project, actor, actor, name, exclusive)).fetchone()["id"]
+                tasks.append(task)
+            active = db.execute("""
+                INSERT INTO server_operations(kind, project_id, task_id, requested_by, status, started_at,
+                                              worker_slot, payload, created_at)
+                VALUES ('task',%s,%s,%s,'running',now(),1,'{"exclusive":false}',now() - interval '3 minutes')
+                RETURNING id
+            """, (projects[0], tasks[0], actor)).fetchone()["id"]
+            exclusive = server_jobs.enqueue(db, "task", actor, project_id=projects[1], task_id=tasks[1])["id"]
+            ordinary = server_jobs.enqueue(db, "task", actor, project_id=projects[2], task_id=tasks[2])["id"]
+            db.execute("UPDATE server_operations SET created_at = now() - interval '2 minutes' WHERE id = %s",
+                       (exclusive,))
+            db.execute("UPDATE server_operations SET created_at = now() - interval '1 minute' WHERE id = %s",
+                       (ordinary,))
+        try:
+            with connect(autocommit=True) as holder, connect(autocommit=True) as claimant:
+                holder.execute("SELECT pg_advisory_lock(%s, %s)",
+                               (server_jobs.WORKER_SLOT_NAMESPACE, 1))
+                claimed = server_jobs.claim_project(claimant)
+                self.assertIsNotNone(claimed)
+                self.assertEqual(claimed["id"], ordinary)
+                self.assertEqual(claimed["task_id"], tasks[2])
+        finally:
+            with connect() as db:
+                db.execute("""
+                    UPDATE server_operations SET status = 'cancelled', worker_slot = NULL
+                    WHERE id IN (%s, %s, %s) AND status IN ('queued', 'running')
+                """, (active, exclusive, ordinary))
+
+    def test_claim_project_preserves_delegated_managed_running_without_slot(self):
+        project = add_project("Делегированный managed и обычный orphan", "owner")
+        with connect() as db:
+            actor = db.execute("SELECT id FROM users WHERE username = 'owner'").fetchone()["id"]
+            managed_task = db.execute("""
+                INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform,
+                                          interval_minutes, inventory_group)
+                VALUES (%s,%s,%s,'Делегированный сбор','managed_inventory','linux',0,'agents') RETURNING id
+            """, (project, actor, actor)).fetchone()["id"]
+            ordinary_task = db.execute("""
+                INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform, interval_minutes)
+                VALUES (%s,%s,%s,'Обычный orphan','inventory','any',0) RETURNING id
+            """, (project, actor, actor)).fetchone()["id"]
+            managed = db.execute("""
+                INSERT INTO server_operations(kind, project_id, task_id, requested_by, status, started_at,
+                                              worker_slot, payload)
+                VALUES ('task',%s,%s,%s,'running',now(),NULL,%s) RETURNING id
+            """, (project, managed_task, actor, Jsonb({"mode": "managed_inventory"}))).fetchone()["id"]
+            ordinary = db.execute("""
+                INSERT INTO server_operations(kind, project_id, task_id, requested_by, status, started_at,
+                                              worker_slot, payload)
+                VALUES ('task',%s,%s,%s,'running',now(),1,%s) RETURNING id
+            """, (project, ordinary_task, actor, Jsonb({"mode": "inventory"}))).fetchone()["id"]
+        try:
+            with connect(autocommit=True) as claimant:
+                self.assertIsNone(server_jobs.claim_project(claimant))
+            with connect() as db:
+                managed_state = db.execute("""
+                    SELECT status, error, worker_slot, finished_at FROM server_operations WHERE id = %s
+                """, (managed,)).fetchone()
+                ordinary_state = db.execute("""
+                    SELECT status, error, worker_slot, finished_at FROM server_operations WHERE id = %s
+                """, (ordinary,)).fetchone()
+            self.assertEqual(managed_state,
+                             {"status": "running", "error": None, "worker_slot": None, "finished_at": None})
+            self.assertEqual(ordinary_state["status"], "failed")
+            self.assertEqual(ordinary_state["error"], server_jobs.INTERRUPTED)
+            self.assertIsNone(ordinary_state["worker_slot"])
+            self.assertIsNotNone(ordinary_state["finished_at"])
+        finally:
+            with connect() as db:
+                db.execute("""
+                    UPDATE server_operations SET status = 'cancelled', worker_slot = NULL WHERE id IN (%s, %s)
+                """, (managed, ordinary))
+
+    def test_claim_project_requeues_managed_orphan_without_finishing_it(self):
+        project = add_project("Managed orphan возвращается в очередь", "owner")
+        with connect() as db:
+            actor = db.execute("SELECT id FROM users WHERE username = 'owner'").fetchone()["id"]
+            managed_task = db.execute("""
+                INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform,
+                                          interval_minutes, inventory_group, exclusive)
+                VALUES (%s,%s,%s,'Осиротевший managed','managed_inventory','linux',0,'agents',true) RETURNING id
+            """, (project, actor, actor)).fetchone()["id"]
+            ordinary_task = db.execute("""
+                INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform, interval_minutes)
+                VALUES (%s,%s,%s,'Активный ordinary','inventory','any',0) RETURNING id
+            """, (project, actor, actor)).fetchone()["id"]
+            managed = db.execute("""
+                INSERT INTO server_operations(kind, project_id, task_id, requested_by, status, started_at,
+                                              worker_slot, payload)
+                VALUES ('task',%s,%s,%s,'running',now(),1,%s) RETURNING id
+            """, (project, managed_task, actor,
+                  Jsonb({"mode": "managed_inventory", "exclusive": True}))).fetchone()["id"]
+            ordinary = db.execute("""
+                INSERT INTO server_operations(kind, project_id, task_id, requested_by, status, started_at,
+                                              worker_slot, payload)
+                VALUES ('task',%s,%s,%s,'running',now(),2,%s) RETURNING id
+            """, (project, ordinary_task, actor, Jsonb({"mode": "inventory", "exclusive": False}))).fetchone()["id"]
+        try:
+            with connect(autocommit=True) as holder, connect(autocommit=True) as claimant:
+                holder.execute("SELECT pg_advisory_lock(%s, %s)", (server_jobs.WORKER_SLOT_NAMESPACE, 2))
+                self.assertIsNone(server_jobs.claim_project(claimant))
+            with connect() as db:
+                managed_state = db.execute("""
+                    SELECT status, error, worker_slot, finished_at FROM server_operations WHERE id = %s
+                """, (managed,)).fetchone()
+                ordinary_state = db.execute("""
+                    SELECT status, worker_slot FROM server_operations WHERE id = %s
+                """, (ordinary,)).fetchone()
+            self.assertEqual(managed_state,
+                             {"status": "queued", "error": None, "worker_slot": None, "finished_at": None})
+            self.assertEqual(ordinary_state, {"status": "running", "worker_slot": 2})
+        finally:
+            with connect() as db:
+                db.execute("""
+                    UPDATE server_operations SET status = 'cancelled', worker_slot = NULL WHERE id IN (%s, %s)
+                """, (managed, ordinary))
+
+    def test_claim_project_recovers_ordinary_null_slot_but_preserves_delegated_managed(self):
+        project = add_project("Ordinary и delegated managed без slot", "owner")
+        with connect() as db:
+            actor = db.execute("SELECT id FROM users WHERE username = 'owner'").fetchone()["id"]
+            ordinary_task = db.execute("""
+                INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform, interval_minutes)
+                VALUES (%s,%s,%s,'Ordinary без slot','inventory','any',0) RETURNING id
+            """, (project, actor, actor)).fetchone()["id"]
+            managed_task = db.execute("""
+                INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform,
+                                          interval_minutes, inventory_group)
+                VALUES (%s,%s,%s,'Delegated managed без slot','managed_inventory','linux',0,'agents') RETURNING id
+            """, (project, actor, actor)).fetchone()["id"]
+            ordinary = db.execute("""
+                INSERT INTO server_operations(kind, project_id, task_id, requested_by, status, started_at,
+                                              worker_slot, payload)
+                VALUES ('task',%s,%s,%s,'running',now(),NULL,%s) RETURNING id
+            """, (project, ordinary_task, actor, Jsonb({"mode": "inventory"}))).fetchone()["id"]
+            managed = db.execute("""
+                INSERT INTO server_operations(kind, project_id, task_id, requested_by, status, started_at,
+                                              worker_slot, payload)
+                VALUES ('task',%s,%s,%s,'running',now(),NULL,%s) RETURNING id
+            """, (project, managed_task, actor, Jsonb({"mode": "managed_inventory"}))).fetchone()["id"]
+        try:
+            with connect(autocommit=True) as claimant:
+                self.assertIsNone(server_jobs.claim_project(claimant))
+            with connect() as db:
+                ordinary_state = db.execute("""
+                    SELECT status, error, worker_slot, finished_at FROM server_operations WHERE id = %s
+                """, (ordinary,)).fetchone()
+                managed_state = db.execute("""
+                    SELECT status, error, worker_slot, finished_at FROM server_operations WHERE id = %s
+                """, (managed,)).fetchone()
+            self.assertEqual(ordinary_state["status"], "failed")
+            self.assertEqual(ordinary_state["error"], server_jobs.INTERRUPTED)
+            self.assertIsNone(ordinary_state["worker_slot"])
+            self.assertIsNotNone(ordinary_state["finished_at"])
+            self.assertEqual(managed_state,
+                             {"status": "running", "error": None, "worker_slot": None, "finished_at": None})
+        finally:
+            with connect() as db:
+                db.execute("""
+                    UPDATE server_operations SET status = 'cancelled', worker_slot = NULL WHERE id IN (%s, %s)
+                """, (ordinary, managed))
+
+    def test_inventory_reassessment_preserves_source_task_exclusive(self):
+        from fastapi.testclient import TestClient
+        from auditledger.app import application
+
+        project = add_project("Эксклюзивный пересчёт снимка", "owner")
+        key_file = Path(self.logs.name) / "exclusive-reassessment-storage.key"
+        snapshot_storage.create_key(key_file)
+        config = {snapshot_storage.KEY_SETTING: str(key_file)}
+        report = {"platform": "windows", "host": "EXCLUSIVE",
+                  "audit": {"sections": {"build": {"status": "collected", "value": {"build": "19045"}}}}}
+        digest = sha256(canonical(report)).hexdigest()
+        with patch.dict(os.environ, config), connect() as db:
+            actor = db.execute("SELECT id FROM users WHERE username = 'owner'").fetchone()["id"]
+            task = db.execute("""
+                INSERT INTO project_tasks(project_id, created_by, scheduled_by, name, mode, platform,
+                                          interval_minutes, inventory_group, exclusive)
+                VALUES (%s,%s,%s,'Эксклюзивный сбор','managed_inventory','windows',0,'office',true) RETURNING id
+            """, (project, actor, actor)).fetchone()["id"]
+            operation = db.execute("""
+                INSERT INTO server_operations(kind, project_id, task_id, requested_by, status)
+                VALUES ('task',%s,%s,%s,'completed') RETURNING id
+            """, (project, task, actor)).fetchone()["id"]
+            protected = snapshot_storage.seal(
+                {"project_id": project, "operation_id": operation, "asset": "192.0.2.45",
+                 "report": report, "sha256": digest}, snapshot_storage.load_key())
+            origin = db.execute("""
+                INSERT INTO managed_inventory_snapshots(project_id, operation_id, asset, hostname, platform,
+                    transport, identity, report, sha256)
+                VALUES (%s,%s,'192.0.2.45','exclusive.test','windows','agent','AuditLedger',%s,%s) RETURNING id
+            """, (project, operation, Jsonb(protected), digest)).fetchone()["id"]
+        try:
+            with patch.dict(os.environ, config), TestClient(application, base_url=self.base,
+                    cookies=self.client.cookies, follow_redirects=False) as admin:
+                submitted = admin.post(f"/projects/{project}/network/managed-inventory/{origin}/reassess",
+                                       data={"csrf": self.csrf})
+            self.assertEqual(submitted.status_code, 303, submitted.text)
+            with connect() as db:
+                queued = db.execute("""
+                    SELECT id, payload FROM server_operations WHERE task_id = %s AND status = 'queued'
+                """, (task,)).fetchone()
+            self.assertIs(queued["payload"].get("exclusive"), True)
+        finally:
+            with connect() as db:
+                db.execute("""
+                    UPDATE server_operations SET status = 'cancelled', worker_slot = NULL
+                    WHERE task_id = %s AND status IN ('queued', 'running')
+                """, (task,))
 
     def test_045_dependency_and_exclusive_job_wait_for_their_prerequisites(self):
         project = add_project("Зависимые задания", "owner")
@@ -3112,7 +3408,7 @@ class IntegrationTests(unittest.TestCase):
             original = db.execute("SELECT id, result FROM server_operations WHERE task_id = %s",
                                   (prerequisite,)).fetchone()
 
-        # Run the same database predicate on previously stored report shapes.
+        # Выполняем тот же предикат базы данных для ранее сохранённых форм отчётов.
         cases = (
             ({"managed_inventory": {"received": 0, "discovery_only": True}}, True),
             ({"managed_inventory": {"received": 0, "services": [{"status": "partial"}]}}, True),

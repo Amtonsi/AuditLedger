@@ -1,4 +1,4 @@
-"""Read and assess the Windows host executing the administrative CLI."""
+"""Читает и оценивает узел Windows, на котором выполняется административный CLI."""
 
 import ctypes
 import os

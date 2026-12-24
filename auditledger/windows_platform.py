@@ -1,4 +1,4 @@
-"""Identify Windows platforms from independent operating-system facts."""
+"""Определяет платформы Windows по независимым фактам об операционной системе."""
 
 import re
 from dataclasses import dataclass
@@ -93,8 +93,8 @@ def identify(release, build, architecture, role, caption, *, service_pack=None, 
     if role == "workstation":
         profile = CLIENT_BUILDS.get(version, {}).get(number)
         if profile is None and major >= 10 and (reported := CLIENT_CAPTION.search(caption)):
-            # Use the reported release for new builds. A base build can be
-            # shared by more than one release in different servicing channels.
+            # Использовать указанный выпуск для новых сборок. Одна базовая сборка может
+            # использоваться несколькими выпусками в разных каналах обслуживания.
             observed = str(display_version).strip().upper()
             profile = (reported[0].title(), observed if DISPLAY_VERSION.fullmatch(observed) else "")
         if (not profile or arch == "ia64" or (version == (5, 1) and arch != "x86")
@@ -136,7 +136,7 @@ def from_report(report):
     build = report.get("build") or facts.get("build")
     architecture = report.get("architecture")
     caption = report.get("os") or ""
-    # Older stored Windows 10 reports supplied only the independently measured build section.
+    # В старых сохранённых отчётах Windows 10 был только независимо измеренный раздел сборки.
     if role in (None, "unknown") and not release and build == 19045 and facts.get("display_version") == "22H2":
         role, release, caption = "workstation", "10.0.19045", "Windows 10"
     revision = report.get("revision", facts.get("revision"))

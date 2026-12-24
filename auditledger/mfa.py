@@ -1,4 +1,4 @@
-"""Local administrator enrollment, TOTP verification and one-time recovery codes."""
+"""Регистрация локального администратора, проверка TOTP и одноразовые коды восстановления."""
 
 import base64
 import hashlib
@@ -120,7 +120,7 @@ def store_factor(db, user_id, secret, key, codes, *, step=None):
 
 
 def method(db, user, code, *, enrollment=False):
-    """Consume one valid TOTP time step or one recovery code while holding the account lock."""
+    """Принимает один действительный временной шаг TOTP или один код восстановления, удерживая блокировку учётной записи."""
     row = db.execute("""SELECT *, pending_until > now() AS pending
                        FROM account_mfa WHERE user_id = %s FOR UPDATE""", (user["id"],)).fetchone()
     if not row:
@@ -168,7 +168,7 @@ def prepare(username, output, *, replace=False):
         store_factor(db, user["id"], secret, key, codes)
         db.execute("DELETE FROM sessions WHERE user_id = %s", (user["id"],))
         db.execute("INSERT INTO audit_events(user_id, event) VALUES (%s, 'mfa_prepared')", (user["id"],))
-        # Keep the seed and recovery material out of process arguments, logs and HTTP responses.
+        # Не допускать попадания секретного начального значения и данных восстановления в аргументы процесса, журналы и HTTP-ответы.
         def private_file(name, flags):
             return os.open(name, flags, 0o600)
 

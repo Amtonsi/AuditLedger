@@ -1,4 +1,4 @@
-"""Check saved VM range acceptance evidence without contacting the test nodes."""
+"""Проверяет сохранённые материалы приёмки диапазона ВМ, не обращаясь к тестовым узлам."""
 
 import argparse
 from hashlib import file_digest

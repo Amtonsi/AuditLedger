@@ -1,4 +1,4 @@
-"""Evaluate OVAL definitions against already collected system characteristics."""
+"""Выполняет определения OVAL по уже собранным характеристикам системы."""
 
 import os
 import re

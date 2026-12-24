@@ -56,7 +56,7 @@ function Read-InventorySource([string]$Name, [scriptblock]$Read) {
             $_.vendor = Get-InventoryText $_.vendor 320
             $_.reference = Get-InventoryText $_.reference 384
             if ($_.scope) { $_.scope = Get-InventoryText $_.scope 192 }
-            # Allow for JSON escaping and leave space for coverage and update metadata.
+            # Учитывать экранирование JSON и оставлять место для метаданных покрытия и обновления.
             $size = 220 + 6 * ($_.name.Length + $_.version.Length + $_.vendor.Length + $_.reference.Length + $_.scope.Length)
             if (($Name -eq 'files' -or $state.records -lt 1500) -and $software.Count -lt 6000 -and ($output.estimatedBytes + $size) -le 5MB) {
                 $software.Add($_)
@@ -403,7 +403,7 @@ if (!$FileWalkOnly) {
                 if ($profile.SID -notin $loaded) {
                     if (!$DeepLocalInventory) { $state.profiles_unloaded++; continue }
                     try {
-                        # Resolve a local, non-reparse file before opening a process-private read-only hive.
+                        # Разрешать локальный файл без точек повторной обработки перед открытием куста только для чтения, доступного лишь этому процессу.
                         $file = Get-LocalInventoryItem (Join-Path $profile.LocalPath 'NTUSER.DAT')
                         if ($file -isnot [IO.FileInfo]) { $state.profiles_unloaded++; continue }
                         $errorsBefore = $state.errors
@@ -443,7 +443,7 @@ if (!$FileWalkOnly) {
         foreach ($package in $manager.FindPackagesWithPackageTypes($selected)) {
             try {
                 $id = $package.Id
-                # A package staged on disk may have no installed user registrations.
+                # Пакет, размещённый на диске, может не иметь пользовательских регистраций установки.
                 $installed = @($manager.FindUsers($id.FullName) | Where-Object InstallState -eq Installed).Count
                 if (!$installed) { continue }
                 $version = $id.Version
@@ -457,7 +457,7 @@ if (!$FileWalkOnly) {
     Read-InventorySource 'appx' {
         param($state)
         try {
-            # Buffer the command output so a failed query cannot duplicate recovered records.
+            # Буферизовать вывод команды, чтобы неудачный запрос не дублировал восстановленные записи.
             $packages = @(Get-AppxPackage -AllUsers -PackageTypeFilter Main,Framework,Optional -ErrorAction Stop)
         } catch {
             Read-AppxPackageManager $state
@@ -487,7 +487,7 @@ if (!$FileWalkOnly) {
                             $record.vendor = [string]$item.VersionInfo.CompanyName
                         }
                     } catch {
-                        # Keep the service registration even when its binary cannot be read.
+                        # Сохранять регистрацию службы, даже если её двоичный файл нельзя прочитать.
                         $state.errors++
                     }
                 }
@@ -513,7 +513,7 @@ if ($roots.Count -or $wholeDisk) {
         $state.files_seen=0; $state.directories_seen=0; $state.binaries_seen=0; $state.reparse_skipped=0
         $state.access_denied=0
         $extensions = @('.exe','.dll','.sys','.ocx','.cpl','.scr','.com')
-        # The local agent's file scan leaves time to collect other sections and upload before the request expires.
+        # Сканирование файлов локальным агентом оставляет время для сбора остальных разделов и отправки до истечения срока запроса.
         $timeLimit = if ($wholeDisk -and $DeepLocalInventory) {110 * 60} elseif ($wholeDisk) {420} else {20}
         if ($wholeDisk -and $null -ne $filePolicy.file_walk) {
             $stamp = Get-InventoryDiskStamp $roots $os.BuildNumber $current.UBR

@@ -93,6 +93,60 @@ def evaluate(facts, definitions, **options):
     return report
 
 
+def recorded_set_fixture(kind="file", action="include", variable_filter=False):
+    options = {
+        "file": ("version", "2.0", "1.5", "less than", "version", WIN_DEF, WIN_FACTS, "company"),
+        "registry": ("value", "enabled", "enabled", "equals", "string", WIN_DEF, WIN_FACTS, "name"),
+        "textfilecontent54": ("subexpression", "^4[.]1$", "4.1", "pattern match", "string", IND_DEF,
+                              IND_FACTS, "text"),
+    }
+    field, expected, observed, operation, datatype, definition_ns, facts_ns, filter_field = options[kind]
+    facts, rules = fixture(kind, field, expected, observed, operation=operation, datatype=datatype,
+                           definitions_namespace=definition_ns, facts_namespace=facts_ns)
+    objects = rules.find(f"{DEF}objects")
+    set_object = objects[0]
+    for child in list(set_object):
+        set_object.remove(child)
+    outer = SubElement(set_object, f"{DEF}set")
+    selection = SubElement(outer, f"{DEF}set")
+    for reference in ("oval:fixture:obj:2", "oval:fixture:obj:3"):
+        SubElement(selection, f"{DEF}object_reference").text = reference
+    if action:
+        SubElement(selection, f"{DEF}filter", action=action).text = "oval:fixture:ste:2"
+    for identifier in ("oval:fixture:obj:2", "oval:fixture:obj:3"):
+        child = SubElement(objects, f"{definition_ns}{kind}_object", id=identifier, version="1")
+        if kind == "file":
+            SubElement(child, f"{definition_ns}filepath").text = r"C:\Example.dll"
+        elif kind == "registry":
+            SubElement(child, f"{definition_ns}hive").text = "HKEY_LOCAL_MACHINE"
+            SubElement(child, f"{definition_ns}key").text = r"SOFTWARE\Example"
+            SubElement(child, f"{definition_ns}name").text = "Enabled"
+        else:
+            SubElement(child, f"{definition_ns}filepath").text = r"C:\Example.txt"
+    states = rules.find(f"{DEF}states")
+    filter_state = SubElement(states, f"{definition_ns}{kind}_state", id="oval:fixture:ste:2", version="1")
+    wanted = SubElement(filter_state, f"{definition_ns}{filter_field}", operation="equals")
+    if variable_filter:
+        wanted.set("var_ref", "oval:fixture:var:1")
+        wanted.set("var_check", "at least one")
+        variables = SubElement(rules, f"{DEF}variables")
+        variable = SubElement(variables, f"{DEF}constant_variable", id="oval:fixture:var:1", version="1",
+                              datatype="string")
+        SubElement(variable, f"{DEF}value").text = "Other"
+        SubElement(variable, f"{DEF}value").text = "Expected"
+    else:
+        wanted.text = "Expected"
+    collected = facts.find(f"{SC}collected_objects")
+    collected[0].set("id", "oval:fixture:obj:2")
+    absent = SubElement(collected, f"{SC}object", id="oval:fixture:obj:3", version="1", flag="does not exist")
+    SubElement(absent, f"{SC}reference", item_ref="2")
+    data = facts.find(f"{SC}system_data")
+    SubElement(data[0], f"{facts_ns}{filter_field}").text = "Expected"
+    item_kind = "textfilecontent" if kind == "textfilecontent54" else kind
+    SubElement(data, f"{facts_ns}{item_kind}_item", id="2", status="does not exist")
+    return facts, rules, facts_ns, filter_field
+
+
 class AltexTests(unittest.TestCase):
     def test_completed_evaluation_releases_its_xml_without_waiting_for_cyclic_gc(self):
         facts, rules = fixture()
@@ -395,3 +449,143 @@ class AltexTests(unittest.TestCase):
             record[0].set("name", "manufacturer")
             self.assertEqual(evaluate(facts, definitions)["counts"], {"error": 1})
             external.assert_not_called()
+
+    def test_wmi_record_field_without_datatype_uses_actual_scalar_type(self):
+        facts, rules = fixture("wmi57", "result", None, None, datatype="record",
+                               definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        state = rules.find(f"{DEF}states")[0][0]
+        SubElement(state, f"{DEF}field", name="domainrole").text = "1"
+        item = facts.find(f"{SC}system_data")[0]
+        record = SubElement(item, f"{WIN_FACTS}result", datatype="record")
+        observed = SubElement(record, f"{SC}field", name="domainrole", datatype="int")
+        observed.text = "0"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+        observed.text = "1"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+        state[0].set("datatype", "string")
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"unknown": 1})
+
+    def test_wmi_pattern_match_uses_text_without_erasing_explicit_type_mismatches(self):
+        facts, rules = fixture("wmi57", "result", None, None, datatype="record",
+                               definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        state = rules.find(f"{DEF}states")[0][0]
+        SubElement(state, f"{DEF}field", name="domainrole", operation="pattern match").text = "^[4-5]$"
+        item = facts.find(f"{SC}system_data")[0]
+        record = SubElement(item, f"{WIN_FACTS}result", datatype="record")
+        observed = SubElement(record, f"{SC}field", name="domainrole", datatype="int")
+        observed.text = "0"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+        observed.text = "4"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+        state[0].set("datatype", "string")
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"unknown": 1})
+
+    def test_xmlfilecontent_recorded_error_precedes_unsupported_xpath_semantics(self):
+        facts, rules = fixture("xmlfilecontent", "xpath", "/root/value", None, flag="error",
+                               definitions_namespace=IND_DEF, facts_namespace=IND_FACTS)
+        result = evaluate(facts, rules, platform="windows")
+        self.assertEqual(result["counts"], {"error": 1})
+        self.assertEqual(result["results"][0]["tests"][0]["reason"], "collection")
+        rules.find(f"{DEF}objects")[0].set("var_ref", "oval:fixture:var:1")
+        SubElement(facts.find(f"{SC}collected_objects")[0], f"{SC}variable_value",
+                   variable_id="oval:fixture:var:1").text = "/root/value"
+        result = evaluate(facts, rules, platform="windows")
+        self.assertEqual(result["counts"], {"error": 1})
+        self.assertEqual(result["results"][0]["tests"][0]["reason"], "collection")
+
+        facts, rules = fixture("xmlfilecontent", "xpath", "/root/value", None,
+                               definitions_namespace=IND_DEF, facts_namespace=IND_FACTS)
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"not evaluated": 1})
+
+    def test_set_object_references_apply_include_filters_without_losing_provenance(self):
+        with patch.object(oval_evaluator, "openscap_results") as external:
+            for kind in ("file", "registry", "textfilecontent54"):
+                with self.subTest(kind=kind, outcome="selected"):
+                    facts, rules, _, _ = recorded_set_fixture(kind)
+                    result = evaluate(facts, rules, platform="windows")
+                    self.assertEqual(result["counts"], {"true": 1})
+                    self.assertEqual(result["results"][0]["tests"][0]["reason"], "comparison")
+                with self.subTest(kind=kind, outcome="filtered"):
+                    facts, rules, facts_ns, filter_field = recorded_set_fixture(kind)
+                    item = facts.find(f"{SC}system_data")[0]
+                    item.find(f"{facts_ns}{filter_field}").text = "Other"
+                    result = evaluate(facts, rules, platform="windows")
+                    self.assertEqual(result["counts"], {"false": 1})
+                    self.assertEqual(result["results"][0]["tests"][0]["reason"], "collection")
+            external.assert_not_called()
+
+    def test_set_object_exclude_and_variable_filters(self):
+        facts, rules, _, _ = recorded_set_fixture(action="exclude")
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+        facts, rules, facts_ns, filter_field = recorded_set_fixture(action="exclude")
+        facts.find(f"{SC}system_data")[0].find(f"{facts_ns}{filter_field}").text = "Other"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+
+        facts, rules, _, _ = recorded_set_fixture(variable_filter=True)
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+        facts.find(f"{SC}system_data")[0].find(f"{WIN_FACTS}company").text = "Unmatched"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+
+    def test_set_object_resolution_preserves_unknown_and_merges_variable_instances(self):
+        facts, rules, facts_ns, filter_field = recorded_set_fixture()
+        item = facts.find(f"{SC}system_data")[0]
+        item.remove(item.find(f"{facts_ns}{filter_field}"))
+        result = evaluate(facts, rules, platform="windows")
+        self.assertEqual(result["counts"], {"unknown": 1})
+        self.assertEqual(result["results"][0]["tests"][0]["reason"], "collection")
+
+        facts, rules, _, _ = recorded_set_fixture()
+        collected = facts.find(f"{SC}collected_objects")
+        collected[0].set("flag", "does not exist")
+        data = facts.find(f"{SC}system_data")
+        data[0].set("status", "does not exist")
+        second = SubElement(collected, f"{SC}object", id="oval:fixture:obj:2", version="1", flag="complete",
+                            variable_instance="2")
+        SubElement(second, f"{SC}reference", item_ref="3")
+        SubElement(second, f"{SC}variable_value", variable_id="oval:fixture:var:path").text = "second"
+        item = SubElement(data, f"{WIN_FACTS}file_item", id="3", status="exists")
+        SubElement(item, f"{WIN_FACTS}version", datatype="version").text = "1.5"
+        SubElement(item, f"{WIN_FACTS}company").text = "Expected"
+        result = evaluate(facts, rules, platform="windows")
+        self.assertEqual(result["counts"], {"true": 1})
+        self.assertEqual(result["results"][0]["tests"][0]["reason"], "comparison")
+
+        facts, rules, _, _ = recorded_set_fixture()
+        collected = facts.find(f"{SC}collected_objects")
+        collected.remove(collected[0])
+        result = evaluate(facts, rules, platform="windows")
+        self.assertEqual(result["counts"], {"unknown": 1})
+        self.assertEqual(result["results"][0]["tests"][0]["reason"], "object_missing")
+
+        facts, rules, _, _ = recorded_set_fixture()
+        collected = facts.find(f"{SC}collected_objects")
+        collected[0].remove(collected[0].find(f"{SC}reference"))
+        result = evaluate(facts, rules, platform="windows")
+        self.assertEqual(result["counts"], {"unknown": 1})
+        self.assertEqual(result["results"][0]["tests"][0]["reason"], "item_missing")
+
+        facts, rules, _, _ = recorded_set_fixture()
+        outer = rules.find(f"{DEF}objects")[0][0]
+        SubElement(outer, f"{DEF}set")
+        result = evaluate(facts, rules, platform="windows")
+        self.assertEqual(result["counts"], {"not evaluated": 1})
+        self.assertEqual(result["results"][0]["tests"][0]["reason"], "unsupported")
+
+    def test_set_object_merges_its_own_recorded_variable_instances(self):
+        facts, rules, _, _ = recorded_set_fixture()
+        collected = facts.find(f"{SC}collected_objects")
+        first = SubElement(collected, f"{SC}object", id="oval:fixture:obj:1", version="1",
+                           flag="does not exist", variable_instance="1")
+        SubElement(first, f"{SC}reference", item_ref="2")
+        SubElement(first, f"{SC}variable_value", variable_id="oval:fixture:var:path").text = "first"
+        second = SubElement(collected, f"{SC}object", id="oval:fixture:obj:1", version="1", flag="complete",
+                            variable_instance="2")
+        SubElement(second, f"{SC}reference", item_ref="3")
+        SubElement(second, f"{SC}variable_value", variable_id="oval:fixture:var:path").text = "second"
+        data = facts.find(f"{SC}system_data")
+        item = SubElement(data, f"{WIN_FACTS}file_item", id="3", status="exists")
+        SubElement(item, f"{WIN_FACTS}version", datatype="version").text = "1.5"
+        SubElement(item, f"{WIN_FACTS}company").text = "Expected"
+        result = evaluate(facts, rules, platform="windows")
+        self.assertEqual(result["counts"], {"true": 1})
+        self.assertEqual(result["results"][0]["tests"][0]["reason"], "comparison")

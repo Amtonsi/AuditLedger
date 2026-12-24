@@ -149,17 +149,36 @@ mod tests {
         let rule = &serde_json::from_str::<Value>(include_str!("../../checks/core.json")).unwrap()
             ["rules"][0];
         let cases = [
-            ("windows", false, json!({"state":"observed","value":false}), Status::Detected),
-            ("windows", false, json!({"state":"observed","value":true}), Status::NotDetected),
+            (
+                "windows",
+                false,
+                json!({"state":"observed","value":false}),
+                Status::Detected,
+            ),
+            (
+                "windows",
+                false,
+                json!({"state":"observed","value":true}),
+                Status::NotDetected,
+            ),
             ("linux", false, Value::Null, Status::NotApplicable),
             ("windows", false, json!({"state":"denied"}), Status::Unknown),
             ("windows", false, Value::Null, Status::Unknown),
             ("windows", false, json!({"state":"error"}), Status::Error),
-            ("windows", false, json!({"state":"observed","value":0}), Status::Error),
+            (
+                "windows",
+                false,
+                json!({"state":"observed","value":0}),
+                Status::Error,
+            ),
             ("windows", true, Value::Null, Status::Skipped),
         ];
         for (platform, disabled, fact, status) in cases {
-            let facts = if fact.is_null() { json!({}) } else { json!({"windows.firewall.domain":fact}) };
+            let facts = if fact.is_null() {
+                json!({})
+            } else {
+                json!({"windows.firewall.domain":fact})
+            };
             let input: Input = serde_json::from_value(json!({
                 "rules": [rule],
                 "disabled": if disabled { vec!["WIN-FW-DOMAIN"] } else { vec![] },
@@ -184,7 +203,8 @@ mod tests {
                 let input: Input = serde_json::from_value(json!({
                     "rules": [rule], "disabled": [],
                     "snapshot": {"schema_version":1,"platform":rule["platforms"][0],"facts":facts}
-                })).unwrap();
+                }))
+                .unwrap();
                 let outcome = serde_json::to_value(&evaluate(&input).unwrap()[0]).unwrap();
                 assert_eq!(outcome["status"], example["status"], "{}", rule["id"]);
             }

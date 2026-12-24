@@ -1,4 +1,4 @@
-"""Read-only directory discovery and explicitly configured service metadata."""
+"""Обнаружение каталогов в режиме только для чтения и явно настроенных метаданных служб."""
 
 import asyncio
 import json
@@ -121,7 +121,7 @@ def telnet_metadata(config):
             banner = sock.recv(1024)
         except TimeoutError:
             banner = b""
-    # IAC negotiations are control bytes. This listener never writes to the socket.
+    # Согласования IAC — это управляющие байты. Этот слушатель никогда не пишет в сокет.
     banner = re.sub(rb"\xff[\xfb-\xfe].", b"", banner)
     printable = "".join(chr(value) if 32 <= value <= 126 else " " for value in banner)
     return {"port": port, "banner": " ".join(printable.split())[:240]}
@@ -146,7 +146,7 @@ def snmp_metadata(config):
         raise CatalogError("Для SNMPv3 нужны Net-SNMP и каталог с snmp.conf.")
     port = config.port or 161
     address = f"udp:{config.asset}:{port}" if config.asset.version == 4 else f"udp6:[{config.asset}]:{port}"
-    # Query a fixed set of scalar MIB-II values over authenticated, encrypted SNMPv3.
+    # Запрашивать фиксированный набор скалярных значений MIB-II по аутентифицированному и зашифрованному SNMPv3.
     status, output, _ = managed_collectors.bounded_command(
         [executable, "-v", "3", "-l", "authPriv", "-u", config.snmp_user, "-a", "SHA-256", "-x", "AES",
          "-t", "2", "-r", "1", "-On", "-OQ", address, *SNMP_FIELDS],
@@ -186,7 +186,7 @@ async def read_snmp_system(config, community):
     transport = UdpTransportTarget if config.asset.version == 4 else Udp6TransportTarget
     target = await transport.create((str(config.asset), port), timeout=2, retries=1)
     auth = CommunityData(community, mpModel=model)
-    # In v1 one unknown OID rejects the entire GET, so request each scalar separately.
+    # В v1 один неизвестный OID отклоняет весь GET, поэтому запрашивать каждый скаляр отдельно.
     requests = [(oid,) for oid in SNMP_FIELDS] if model == 0 else [tuple(SNMP_FIELDS)]
     with SnmpEngine() as engine:
         responses = await asyncio.gather(*(get_cmd(
@@ -264,5 +264,5 @@ if __name__ == "__main__":
     except TimeoutError:
         sys.exit(SERVICE_TIMEOUT_EXIT)
     except Exception:
-        # Driver diagnostics can contain connection strings. Return a generic failure to the worker.
+        # Диагностика драйверов может содержать строки подключения. Возвращать рабочему процессу общую ошибку.
         sys.exit(1)

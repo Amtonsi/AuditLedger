@@ -1,4 +1,4 @@
-"""Weekly local start windows for recurring and manual audit tasks."""
+"""Еженедельные локальные окна запуска для повторяющихся и ручных задач аудита."""
 
 import re
 from datetime import datetime

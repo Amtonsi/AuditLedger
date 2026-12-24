@@ -1,4 +1,4 @@
-"""Normalize external network observations without executing embedded input."""
+"""Нормализует внешние сетевые наблюдения, не выполняя содержащийся в них ввод."""
 
 import csv
 import io
@@ -22,7 +22,7 @@ TCP_HANDSHAKE = re.compile(r"S[a-zA-Z]*h[a-zA-Z]*A")
 
 
 class ReportError(ValueError):
-    """A network report cannot be imported."""
+    """Не удалось импортировать сетевой отчёт."""
 
 
 def parse_report(source, data):
@@ -68,7 +68,7 @@ def network_identity(hostname=None, mac=None):
 
 
 def parse_nmap(content):
-    # Nmap writes an inert doctype. Reject any remaining DTD and entity declarations.
+    # Nmap записывает инертный doctype. Отклонять любые оставшиеся объявления DTD и сущностей.
     root = fromstring(NMAP_DOCTYPE.sub("", content, count=1), forbid_dtd=True,
                       forbid_entities=True, forbid_external=True)
     if root.tag != "nmaprun" or root.get("scanner") != "nmap":
@@ -214,7 +214,7 @@ def parse_zeek(content):
 
 
 def tcp_evidence(row, src, dst, line):
-    # Only treat complete handshake evidence with a clear originator as directional.
+    # Считать направленными только полные свидетельства рукопожатия с однозначным инициатором.
     state, history, port = row.get("conn_state"), row.get("history"), row.get("id.resp_p")
     if (row.get("proto") != "tcp" or src.version != dst.version or state not in TCP_ESTABLISHED
             or type(port) is not int or not 1 <= port <= 65535
@@ -252,7 +252,7 @@ def parse_osquery(content):
 
 
 def parse_capinfos(content):
-    # capinfos -T -m -Q -r -c -s emits filename, packet count and file size.
+    # capinfos -T -m -Q -r -c -s выводит имя файла, число пакетов и размер файла.
     rows = [row for row in csv.reader(io.StringIO(content, newline=""), strict=True) if row]
     if len(rows) != 1 or len(rows[0]) != 3 or not rows[0][0]:
         raise ReportError("Ожидается одна строка CSV, экспортированная capinfos без заголовка.")

@@ -1,4 +1,4 @@
-"""Server-side continuation and per-pass provenance for Windows file inventory."""
+"""Продолжение инвентаризации файлов Windows на стороне сервера и происхождение данных каждого прохода."""
 
 from datetime import datetime, timedelta, timezone
 from ntpath import basename, dirname, normcase, splitdrive
@@ -9,22 +9,53 @@ from .sources.base import CatalogError
 
 
 MAX_AGE = timedelta(days=7)
-MAX_FILE_EVIDENCE = 12_000
+# Предел согласован с остальными downstream file-evidence коллекциями.
+MAX_FILE_EVIDENCE = 32_768
+MAX_FAILURES = 4096
+MAX_COUNT = 2**63 - 1
 COUNTERS = ("files_seen", "directories_seen", "binaries_seen", "reparse_skipped", "errors", "access_denied")
-NAME = re.compile(r'[^\\/:*?"<>|\x00-\x1f\x7f]{1,255}\Z')
+SUM_METRICS = ("directory_batches", "directory_entries_scanned", "elapsed_ms")
+LATEST_METRICS = {"effective_directory_entries": "directory_entries", "effective_records": "records",
+                  "pass_in_run": None}
+STOP_REASONS = frozenset(("complete", "deadline", "directory_batch", "record_count", "record_bytes"))
+FAILURE_OPERATIONS = frozenset((
+    "directory_metadata", "directory_required", "read_dir", "read_dir_entry", "entry_metadata",
+    "depth_limit", "path_limit", "evidence_open", "version_info_size", "version_info_read",
+))
+NAME = re.compile(r'[^\\/:*?"<>|\x00-\x1f\x7f]+\Z')
 DEVICE = re.compile(r"(?i)^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\.|$)")
 
 
+def utf16_units(value):
+    try:
+        return len(value.encode("utf-16-le")) // 2
+    except UnicodeEncodeError:
+        return None
+
+
 def local_name(value):
-    return isinstance(value, str) and NAME.fullmatch(value) and value[-1] not in " ." and not DEVICE.match(value)
+    return (isinstance(value, str) and (units := utf16_units(value)) is not None and units <= 255
+            and NAME.fullmatch(value) and value[-1] not in " ." and not DEVICE.match(value))
 
 
 def local_path(value):
-    if not isinstance(value, str) or len(value) > 384:
+    if not isinstance(value, str) or (units := utf16_units(value)) is None or units > 384:
         return False
     drive, path = splitdrive(value)
     return (re.fullmatch(r"[A-Za-z]:", drive) and path.startswith("\\")
             and (path == "\\" or all(local_name(part) for part in path[1:].split("\\"))))
+
+
+def validated_failure(value):
+    if not isinstance(value, dict) or set(value) != {"operation", "path", "raw_os_error"}:
+        return None
+    operation = value["operation"]
+    path = value["path"]
+    code = value["raw_os_error"]
+    if (operation not in FAILURE_OPERATIONS or not local_path(path)
+            or not (code is None or type(code) is int and -2**31 <= code < 2**31)):
+        return None
+    return {"operation": operation, "path": path, "raw_os_error": code}
 
 
 def validated_cursor(value):
@@ -70,7 +101,7 @@ def previous_pass(db, operation, candidate, scope_key, *, now=None):
         if started.tzinfo is not None and now - MAX_AGE <= started <= now:
             return report
     except (CatalogError, TypeError, ValueError):
-        # An unusable checkpoint cannot prevent a new authorized inspection.
+        # Непригодная контрольная точка не должна препятствовать новой авторизованной проверке.
         return None
     return None
 
@@ -105,6 +136,56 @@ def keep_previous_files(software, previous, started_at):
     return False
 
 
+def count(value):
+    return value if type(value) is int and 0 <= value <= MAX_COUNT else None
+
+
+def merge_failures(files, old_files):
+    previous = old_files.get("failures") if isinstance(old_files.get("failures"), list) else []
+    current = files.get("failures") if isinstance(files.get("failures"), list) else []
+    if "failures" in old_files or "failures" in files:
+        retained = previous + current
+        overflow = max(0, len(retained) - MAX_FAILURES)
+        files["failures"] = retained[:MAX_FAILURES]
+    else:
+        overflow = 0
+    old_dropped = count(old_files.get("failures_dropped"))
+    current_dropped = count(files.get("failures_dropped"))
+    if old_dropped is not None or current_dropped is not None or overflow:
+        files["failures_dropped"] = min(
+            MAX_COUNT, (old_dropped or 0) + (current_dropped or 0) + overflow)
+
+
+def merge_progress_metrics(files, progress, old_files):
+    for field in SUM_METRICS:
+        current = count(progress.get(field))
+        previous = count(old_files.get(field))
+        if current is not None or previous is not None:
+            files[field] = min(MAX_COUNT, (current or 0) + (previous or 0))
+    limits = progress.get("limits") if isinstance(progress.get("limits"), dict) else {}
+    for field, limit in LATEST_METRICS.items():
+        current = count(progress.get(field))
+        if current is None and limit is not None:
+            current = count(limits.get(limit))
+        previous = count(old_files.get(field))
+        if current is not None:
+            files[field] = current
+        elif previous is not None:
+            files[field] = previous
+    reasons = {}
+    if isinstance(old_files.get("stop_reasons"), dict):
+        reasons = {reason: value for reason in STOP_REASONS
+                   if (value := count(old_files["stop_reasons"].get(reason))) is not None and value > 0}
+    reason = progress.get("stop_reason")
+    if reason in STOP_REASONS:
+        reasons[reason] = min(MAX_COUNT, reasons.get(reason, 0) + 1)
+        files["stop_reason"] = reason
+    elif old_files.get("stop_reason") in STOP_REASONS:
+        files["stop_reason"] = old_files["stop_reason"]
+    if reasons or isinstance(old_files.get("stop_reasons"), dict):
+        files["stop_reasons"] = reasons
+
+
 def apply_pass(report, progress, previous, scope_key, *, now=None):
     files = report.get("software_coverage", {}).get("files")
     if (not files or not files.get("all_local_disks") or not isinstance(progress, dict)
@@ -127,12 +208,14 @@ def apply_pass(report, progress, previous, scope_key, *, now=None):
     started_at = prior["started_at"] if resumed else timestamp
     files.update(passes=prior["passes"] + 1 if resumed else 1, resumed=resumed, started_at=started_at,
                  observed_at=timestamp, continuation_pending=cursor is not None)
+    old_files = previous["software_coverage"]["files"] if resumed else {}
+    merge_failures(files, old_files)
+    merge_progress_metrics(files, progress, old_files)
     for row in report["software"]:
         if row["kind"] == "file":
             for item in row["evidence"]:
                 item["observed_at"] = timestamp
     if resumed:
-        old_files = previous["software_coverage"]["files"]
         for field in COUNTERS:
             files[field] = files.get(field, 0) + old_files.get(field, 0)
         if keep_previous_files(report["software"], previous, started_at) or old_files.get("records_limited"):

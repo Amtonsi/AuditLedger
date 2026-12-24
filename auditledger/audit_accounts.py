@@ -1,4 +1,4 @@
-"""Project-scoped passwords used by preapproved Windows WinRM profiles."""
+"""Пароли в рамках проекта для предварительно утверждённых профилей Windows WinRM."""
 
 import hmac
 import os

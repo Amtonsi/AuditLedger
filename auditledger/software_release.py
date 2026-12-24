@@ -1,4 +1,4 @@
-"""Prepare authenticated offline releases for a server managed by its operator."""
+"""Подготавливает аутентифицированные автономные выпуски для сервера, управляемого его оператором."""
 
 import hashlib
 import os
@@ -167,15 +167,15 @@ def run(directory, command):
     release = selected(directory)
     if not release:
         raise CatalogError("Сначала выберите выпуск через software-activate.")
-    # Reverify into a private directory so the executed tree is exactly what was signed.
+    # Повторно проверять в отдельном закрытом каталоге, чтобы исполняемое дерево точно соответствовало подписанному.
     with tempfile.TemporaryDirectory(prefix=".run-", dir=directory) as temporary:
         source = Path(temporary) / "source"
         info = inspect(directory / "archives" / (release + ".zip"), extract=source)
         if info["version"] != release:
             raise CatalogError("Версия выбранного выпуска изменилась.")
         import subprocess
-        # Resolve the package only in the verified tree. Embedded Python can
-        # otherwise import the installed copy even when it starts in that tree.
+        # Разрешать пакет только в проверенном дереве. Встроенный Python иначе
+        # может импортировать установленную копию даже при запуске из этого дерева.
         launch = (
             "from importlib.machinery import PathFinder\n"
             "from importlib.util import module_from_spec\n"

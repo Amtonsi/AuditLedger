@@ -1,4 +1,4 @@
-"""Export the persisted results of one import and assessment run."""
+"""Экспортирует сохранённые результаты одного запуска импорта и оценки."""
 
 from datetime import timezone
 from html import escape

@@ -163,13 +163,13 @@ if (workbench?.dataset.statusUrl) {
       if (!response.ok) return;
       const {revision} = await response.json();
       if (revision === workbench.dataset.revision || editingRole()) return;
-      try { sessionStorage.setItem(stateKey, JSON.stringify(viewState())); } catch { /* Optional browser storage. */ }
+      try { sessionStorage.setItem(stateKey, JSON.stringify(viewState())); } catch { /* Браузерное хранилище необязательно. */ }
       const target = new URL(location.href);
       target.searchParams.set("refresh", "1");
       if (target.href === location.href) location.reload();
       else location.replace(target);
     } catch {
-      // The last observed map stays visible during a temporary server outage.
+      // Последняя наблюдавшаяся карта остаётся видимой при временном сбое сервера.
     } finally {
       clearTimeout(timer);
       pending = false;

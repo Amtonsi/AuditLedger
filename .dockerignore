@@ -5,3 +5,5 @@
 target
 **/__pycache__
 *.dump
+!windows-agent/target/release/auditledger-agent.exe
+!linux-agent/target/x86_64-unknown-linux-gnu/release/auditledger-linux-agent

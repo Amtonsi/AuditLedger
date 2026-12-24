@@ -1,4 +1,4 @@
-"""Graphite and gold styling for printed reports."""
+"""Графитово-золотое оформление печатных отчётов."""
 
 from reportlab.lib.colors import HexColor
 

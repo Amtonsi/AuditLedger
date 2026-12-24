@@ -1,0 +1,16 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "LINUX",
+  "title": "Linux agent: soak, recovery и snapshots",
+  "status": "PASS",
+  "source_evidence_sha256": "af6d222123247d2066f096c81ca9b74d278633b89f968ec26fffffd05af8df35",
+  "result": {
+    "real_process_soak_seconds": 3601,
+    "soak_samples": 121,
+    "inventory_cycles_passed": 6,
+    "service_recovery": "passed",
+    "scope": "Debian 12 x86_64 systemd"
+  },
+  "note": "PASS относится только к реальному soak одного Debian 12 x86_64 agent, шести циклам inventory/snapshots и восстановлению службы после SIGKILL. Это не общий Linux PASS: downgrade вынесен отдельно в BLOCKED; остановка во время активного сбора или передачи, полный regression, ScanOVAL parity и другие платформы этим результатом не подтверждены."
+}

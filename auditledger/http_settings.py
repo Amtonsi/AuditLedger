@@ -1,4 +1,4 @@
-"""Listen on loopback by default and require TLS for explicit network endpoints."""
+"""По умолчанию принимает подключения на loopback и требует TLS для явно заданных сетевых конечных точек."""
 
 import ipaddress
 import os
@@ -18,10 +18,10 @@ class ConnectionCleanupProtocol(AutoHTTPProtocol):
         try:
             super().connection_lost(exc)
         finally:
-            # On a reset, Uvicorn can leave a timer that still references the closed connection.
+            # После сброса Uvicorn может оставить таймер, который всё ещё ссылается на закрытое соединение.
             self._unset_keepalive_if_required()
             if isinstance(exc, ConnectionError):
-                # Windows asyncio socket errors can retain the closed transport through their frames.
+                # Ошибки сокетов asyncio в Windows могут сохранять закрытый транспорт через свои кадры стека.
                 exc.__traceback__ = None
 
 

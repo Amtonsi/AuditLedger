@@ -1,4 +1,4 @@
-"""Versioned XML for importing AuditLedger assessment events into a SIEM."""
+"""Версионированный XML для импорта событий оценки AuditLedger в SIEM."""
 
 from typing import Literal
 from xml.etree.ElementTree import Element, SubElement, indent, tostring

@@ -1,4 +1,4 @@
-"""Create answer and test media for a new, isolated VMware Windows guest."""
+"""Создаёт носители с ответным файлом и тестами для новой изолированной гостевой ОС Windows в VMware."""
 
 import argparse
 import hashlib

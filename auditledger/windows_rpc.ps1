@@ -102,7 +102,7 @@ function Write-RpcRootFileEvidence {
             $drive = $disk.DeviceID
             if ($drive -notmatch '\A[A-Za-z]:\z' -or $budget.Elapsed.TotalSeconds -ge 6) { continue }
             try {
-                # Scope the provider to the root of a local fixed drive.
+                # Ограничивать поставщика корнем локального фиксированного диска.
                 foreach ($file in (Read-WmiFact 'CIM_DataFile' ('Name','Version','Extension') "Drive='$drive' AND Path='\\'")) {
                     if (-not $file.Name -or [IO.Path]::GetDirectoryName([string]$file.Name) -ne "$drive\") { continue }
                     if ($file.Version -and $file.Extension -in 'exe','dll','sys','ocx','cpl','scr','com') {
@@ -135,7 +135,7 @@ function Write-RpcDirectoryFileEvidence([string]$WindowsDirectory) {
         if ($budget.Elapsed.TotalSeconds -lt 12) {
             $wqlPath = ($directory.Substring(2) + '\').Replace('\','\\')
             try {
-                # Query only direct children in a known local system directory.
+                # Запрашивать только непосредственных потомков в известном локальном системном каталоге.
                 Read-WmiFact 'CIM_DataFile' ('Name','Version','Extension') "Drive='$drive' AND Path='$wqlPath'" |
                     ForEach-Object {
                         if ($budget.Elapsed.TotalSeconds -ge 12) { throw [TimeoutException]::new() }
@@ -252,7 +252,7 @@ function Write-RpcSoftwareEvidence {
     $msi=@{status='unavailable'; records=0; errors=0}
     $machineProducts='SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UserData\S-1-5-18\Products'
     $msiEntries=@(Read-RpcProgramEntries @($machineProducts) ([uint32]2147483650) 'msi' $msi)
-    # Registry evidence covers machine registrations only.
+    # Свидетельства реестра охватывают только регистрации компьютера.
     if ($msi.enumerated) { $msi.status='partial' }
     $evidence=@{software=@($userEntries+$msiEntries); coverage=@{user_registry=$userCoverage; msi=$msi}}
     [Console]::WriteLine('AUDIT_RPC_SOFTWARE ' + ($evidence | ConvertTo-Json -Depth 5 -Compress))
@@ -309,7 +309,7 @@ $stage = 'AUDIT_RPC_SESSION_FAILED'
 try {
     $null = Get-AuditScope 'root\cimv2'
     $stage = 'AUDIT_RPC_OS_FAILED'
-    # Older Windows providers lack OSArchitecture, so do not request it in a projection.
+    # Старые поставщики Windows не имеют OSArchitecture, поэтому не запрашивать его в проекции.
     $os = Read-WmiFact 'Win32_OperatingSystem'
     if (-not $os.CSName -or ($data.computer -and $os.CSName -ne $data.computer)) {
         [Console]::WriteLine('AUDIT_WRONG_HOST')
@@ -414,7 +414,7 @@ try {
         $record
     }
     if ([version]$os.Version -ge [version]'6.2') {
-        # These providers expose the local socket table. No connections are opened to the reported ports.
+        # Эти поставщики предоставляют таблицу локальных сокетов. Соединения с указанными портами не открываются.
         try {
             $null=Get-AuditScope 'root\StandardCimv2'
             Read-AuditSection 'tcp' 'collected' {
@@ -463,7 +463,7 @@ try {
       service_pack=[int]$os.ServicePackMajorVersion; role=$(if ($os.ProductType -eq 1) {'workstation'} else {'server'});
       software=$configured.software; updates=$updates; update_scope='wmi_qfe'; warnings=$warnings; rpc_sections=$sections;
       software_coverage=@{registry=$configured.coverage}}
-    # Keep verified inventory when an additional provider exceeds the deadline.
+    # Сохранять проверенные инвентарные данные, если дополнительный поставщик превышает предельный срок.
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
     if ([version]$os.Version -ge [version]'6.3') {
         $sections.defender = @{status='unavailable'; reason='timeout'}

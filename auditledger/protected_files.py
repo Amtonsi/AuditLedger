@@ -1,4 +1,4 @@
-"""Recipient-encrypted reports and streaming PostgreSQL backups using age."""
+"""Отчёты с шифрованием для получателя и потоковые резервные копии PostgreSQL с использованием age."""
 
 import os
 import re
@@ -165,7 +165,7 @@ def restore(path, identity, *, pg_bin=None):
     pg_restore = postgres_binary("pg_restore", pg_bin)
     command = [age_binary(), "--decrypt", "-i", str(identity)]
     env = postgres_environment(empty=True)
-    # Only ciphertext is staged. Verify the whole stream before opening a restore transaction.
+    # Во временное хранилище помещается только шифртекст. Проверять весь поток перед открытием транзакции восстановления.
     with path.open("rb") as source, tempfile.TemporaryFile() as staged:
         shutil.copyfileobj(source, staged)
         staged.seek(0)

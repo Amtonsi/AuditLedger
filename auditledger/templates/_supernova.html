@@ -1,6 +1,6 @@
-<div class="portal-star">
+<div class="portal-star" data-supernova data-supernova-state="idle" data-supernova-running="false" data-supernova-frames="0">
   <div class="portal-remnant">
-    <canvas class="portal-canvas"></canvas>
+    <canvas class="portal-canvas" aria-hidden="true"></canvas>
     <div class="portal-plasma">
       <img class="portal-photo" src="{{ url_for('static', path='/supernova.png') }}" alt="" width="1254" height="1254" fetchpriority="high">
       {% for flare in range(5) %}

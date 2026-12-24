@@ -1,4 +1,4 @@
-"""Conservative fallback for a literal Linux OS CPE reported by the node."""
+"""Консервативный запасной вариант для буквального CPE ОС Linux, сообщённого узлом."""
 
 import re
 from uuid import UUID
@@ -92,7 +92,7 @@ def evaluate(db, cpe):
             old_timeout = db.execute("SELECT current_setting('statement_timeout') AS value").fetchone()["value"]
             db.execute("SELECT set_config('statement_timeout', '5s', true)")
             mapped = dictionary_matches(db, cpe)
-            # Inspect each CVE's match entries once, even when a CPE maps to many criteria.
+            # Проверять элементы соответствия каждого CVE один раз, даже если CPE соответствует многим критериям.
             documents = db.execute("""
                 SELECT external_id, normalized FROM catalog_records
                 WHERE revision_id = %s AND kind = 'vulnerability' AND EXISTS (

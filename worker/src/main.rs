@@ -30,6 +30,62 @@ struct Heartbeat {
     cancel: bool,
 }
 
+#[derive(Debug)]
+struct WorkerError {
+    category: &'static str,
+    stage: &'static str,
+    http_status: Option<u16>,
+}
+
+impl WorkerError {
+    fn new(category: &'static str, stage: &'static str) -> Self {
+        Self {
+            category,
+            stage,
+            http_status: None,
+        }
+    }
+
+    fn classify(stage: &'static str, error: &(dyn Error + 'static)) -> Self {
+        if let Some(error) = error.downcast_ref::<Self>() {
+            return Self {
+                category: error.category,
+                stage: error.stage,
+                http_status: error.http_status,
+            };
+        }
+        if let Some(ureq::Error::StatusCode(status)) = error.downcast_ref::<ureq::Error>() {
+            return Self {
+                category: "http",
+                stage,
+                http_status: Some(*status),
+            };
+        }
+        let category = if error.is::<ureq::Error>() {
+            "transport"
+        } else if error.is::<io::Error>() {
+            "io"
+        } else if error.is::<serde_json::Error>() {
+            "serialization"
+        } else {
+            "internal"
+        };
+        Self::new(category, stage)
+    }
+}
+
+impl std::fmt::Display for WorkerError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "category={} stage={}", self.category, self.stage)?;
+        if let Some(status) = self.http_status {
+            write!(formatter, " http_status={status}")?;
+        }
+        Ok(())
+    }
+}
+
+impl Error for WorkerError {}
+
 struct Client {
     agent: ureq::Agent,
     endpoint: SocketAddr,
@@ -48,13 +104,19 @@ impl Client {
             return Err("Worker only accepts a loopback API address".into());
         }
         let token = env::var("AUDIT_WORKER_TOKEN")?;
-        if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+        if token.len() < 32
+            || !token
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
         {
             return Err("Invalid worker token configuration".into());
         }
         let worker = env::var("AUDIT_WORKER_NAME").unwrap_or_else(|_| "local-worker".into());
-        if worker.is_empty() || worker.len() > 48
-            || !worker.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        if worker.is_empty()
+            || worker.len() > 48
+            || !worker
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
         {
             return Err("Invalid worker name".into());
         }
@@ -72,44 +134,71 @@ impl Client {
         })
     }
 
-    fn post<T: DeserializeOwned>(&self, path: &str, body: &Value) -> Result<T, Box<dyn Error>> {
-        let mut response = self.agent
+    fn post<T: DeserializeOwned>(
+        &self,
+        stage: &'static str,
+        path: &str,
+        body: &Value,
+    ) -> Result<T, Box<dyn Error>> {
+        let mut response = self
+            .agent
             .post(format!("http://{}/internal/v1/{path}", self.endpoint))
             .header("Authorization", self.token.as_str())
-            .send_json(body)?;
+            .send_json(body)
+            .map_err(|error| WorkerError::classify(stage, &error))?;
         if !response.status().is_success() {
-            return Err("Unexpected response status".into());
+            return Err(WorkerError {
+                category: "http",
+                stage,
+                http_status: Some(response.status().as_u16()),
+            }
+            .into());
         }
         let mut payload = Vec::new();
-        response.body_mut().as_reader().take(MAX_BODY + 1).read_to_end(&mut payload)?;
+        response
+            .body_mut()
+            .as_reader()
+            .take(MAX_BODY + 1)
+            .read_to_end(&mut payload)
+            .map_err(|error| WorkerError::classify(stage, &error))?;
         if payload.len() as u64 > MAX_BODY {
-            return Err("API response too large".into());
+            return Err(WorkerError::new("response", stage).into());
         }
-        Ok(serde_json::from_slice(&payload)?)
+        Ok(serde_json::from_slice(&payload)
+            .map_err(|error| WorkerError::classify(stage, &error))?)
     }
 
     fn one(&self) -> Result<bool, Box<dyn Error>> {
         let call = json!({"protocol":PROTOCOL,"engine_version":ENGINE,"worker":self.worker});
-        let LeaseResponse { job } = self.post("lease", &call)?;
+        let LeaseResponse { job } = self.post("lease", "lease", &call)?;
         let Some(job) = job else {
             return Ok(false);
         };
-        if job.protocol != PROTOCOL || job.engine_version != ENGINE || job.fencing_token == 0
+        if job.protocol != PROTOCOL
+            || job.engine_version != ENGINE
+            || job.fencing_token == 0
             || job.run_id.len() != 36
-            || !job.run_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            || !job
+                .run_id
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b'-')
         {
-            return Err("Invalid lease contract".into());
+            return Err(WorkerError::new("protocol", "lease").into());
         }
         let path = format!("runs/{}", job.run_id);
         let mut payload = call;
         payload["fencing_token"] = json!(job.fencing_token);
-        let heartbeat: Heartbeat = self.post(&format!("{path}/heartbeat"), &payload)?;
+        let heartbeat: Heartbeat =
+            self.post("heartbeat", &format!("{path}/heartbeat"), &payload)?;
         payload["results"] = if heartbeat.cancel {
             json!([])
         } else {
-            serde_json::to_value(evaluate(&job.input)?)?
+            let results =
+                evaluate(&job.input).map_err(|_| WorkerError::new("evaluation", "evaluation"))?;
+            serde_json::to_value(results)
+                .map_err(|error| WorkerError::classify("evaluation", &error))?
         };
-        let _: Value = self.post(&format!("{path}/complete"), &payload)?;
+        let _: Value = self.post("completion", &format!("{path}/complete"), &payload)?;
         Ok(true)
     }
 }
@@ -118,7 +207,10 @@ fn run() -> Result<(), Box<dyn Error>> {
     match env::args().nth(1).as_deref() {
         Some("evaluate") => {
             let mut data = Vec::new();
-            io::stdin().lock().take(MAX_BODY + 1).read_to_end(&mut data)?;
+            io::stdin()
+                .lock()
+                .take(MAX_BODY + 1)
+                .read_to_end(&mut data)?;
             if data.len() as u64 > MAX_BODY {
                 return Err("Assessment input too large".into());
             }
@@ -133,8 +225,9 @@ fn run() -> Result<(), Box<dyn Error>> {
                 match client.one() {
                     Ok(true) => continue,
                     Ok(false) => thread::sleep(Duration::from_millis(750)),
-                    Err(_) => {
-                        eprintln!("Worker request or evaluation failed");
+                    Err(error) => {
+                        let error = WorkerError::classify("request", error.as_ref());
+                        eprintln!("Worker request or evaluation failed: {error}");
                         thread::sleep(Duration::from_secs(3));
                     }
                 }
@@ -148,5 +241,54 @@ fn main() {
     if let Err(error) = run() {
         eprintln!("{error}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorkerError;
+    use std::error::Error;
+    use std::fmt;
+
+    #[derive(Debug)]
+    struct SensitiveError;
+
+    impl fmt::Display for SensitiveError {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str(
+                "Authorization: Bearer super-secret-token; response_body={\"secret\":true}; \
+                 snapshot={\"private\":true}; dsn=postgres://user:password@example/db",
+            )
+        }
+    }
+
+    impl Error for SensitiveError {}
+
+    #[test]
+    fn generic_errors_are_classified_and_sanitized() {
+        let rendered = WorkerError::classify("evaluation", &SensitiveError).to_string();
+
+        assert_eq!(rendered, "category=internal stage=evaluation");
+        for secret in [
+            "Authorization",
+            "Bearer",
+            "super-secret-token",
+            "response_body",
+            "snapshot",
+            "postgres://",
+            "password",
+        ] {
+            assert!(!rendered.contains(secret));
+        }
+    }
+
+    #[test]
+    fn http_errors_include_only_safe_diagnostics() {
+        let error = ureq::Error::StatusCode(503);
+
+        assert_eq!(
+            WorkerError::classify("lease", &error).to_string(),
+            "category=http stage=lease http_status=503"
+        );
     }
 }

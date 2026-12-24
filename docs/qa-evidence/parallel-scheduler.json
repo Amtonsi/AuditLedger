@@ -1,0 +1,14 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "PARALLEL-SCHEDULER",
+  "title": "Параллельный планировщик",
+  "status": "PASS",
+  "source_evidence_sha256": "12d7e503d20d42af072b06142de5db5b26d88b56623d1b84c36b1679b096b73a",
+  "result": {
+    "both_running_observed": true,
+    "active_operations_at_observation": 2,
+    "operations_completed": 2
+  },
+  "note": "Live-проверка подтвердила одновременное выполнение двух operations и последующий статус completed у обеих. Результат относится только к этому сценарию параллельного claim и не заявляет завершение остальных нагрузочных или recovery-проверок."
+}

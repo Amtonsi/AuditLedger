@@ -18,7 +18,7 @@ def linux_fact(path):
 
 
 def _windows_system_directory():
-    # Resolve the executable directory through Windows, independent of the caller's environment.
+    # Определять каталог исполняемого файла через Windows независимо от окружения вызывающего процесса.
     get_directory = ctypes.WinDLL("kernel32", use_last_error=True).GetSystemDirectoryW
     get_directory.argtypes = (ctypes.c_wchar_p, ctypes.c_uint)
     get_directory.restype = ctypes.c_uint

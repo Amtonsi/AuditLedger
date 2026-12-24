@@ -1,4 +1,4 @@
-"""Render a comparison of two persisted runs with their source evidence."""
+"""Формирует сравнение двух сохранённых запусков с исходными материалами."""
 
 from html import escape
 from io import BytesIO

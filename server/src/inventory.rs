@@ -1,0 +1,1208 @@
+use serde_json::{Map, Value, json};
+
+use crate::auth::AuthError;
+
+fn text(value: &str, limit: usize) -> String {
+    value
+        .chars()
+        .map(|character| {
+            if character == ' ' || (!character.is_control() && !character.is_whitespace()) {
+                character
+            } else {
+                ' '
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(limit)
+        .collect()
+}
+
+fn push_release_fact(report: &mut Value, path: &str, value: &str) {
+    let facts = report
+        .as_object_mut()
+        .expect("report object")
+        .entry("release_facts")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .expect("release facts object");
+    facts
+        .entry(path)
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+        .expect("release fact list")
+        .push(json!(value));
+}
+
+pub(crate) fn linux_report(raw: &[u8]) -> Result<Value, AuthError> {
+    let mut report = json!({"host": "", "os": "", "release": "", "build": "", "architecture": "",
+        "manager": "", "role": "unknown", "warnings": [], "software": [], "updates": []});
+    for row in String::from_utf8_lossy(raw).lines() {
+        let fields: Vec<&str> = row.split('\t').collect();
+        match fields.as_slice() {
+            ["pkg", name, version, architecture] => {
+                let name = text(name, 320);
+                if !name.is_empty() {
+                    report["software"].as_array_mut().expect("software list").push(json!({
+                        "name": name, "version": text(version, 320), "architecture": text(architecture, 320),
+                    }));
+                }
+            }
+            ["release_fact", path, value]
+                if matches!(
+                    *path,
+                    "/etc/os-release"
+                        | "/etc/astra_version"
+                        | "/etc/astra/build_version"
+                        | "/etc/astra/hotfix_version"
+                        | "/etc/astra_license"
+                ) =>
+            {
+                push_release_fact(
+                    &mut report,
+                    path,
+                    &value.chars().take(512).collect::<String>(),
+                );
+            }
+            [key, value] => {
+                let value = text(value, 320);
+                match *key {
+                    "host" | "os" | "release" | "architecture" | "manager" => {
+                        report[*key] = json!(value)
+                    }
+                    "PRETTY_NAME" => {
+                        report["distribution"] =
+                            json!(value.trim_matches(|character| matches!(character, '"' | '\'')))
+                    }
+                    "VERSION_ID" => {
+                        report["distribution_version"] =
+                            json!(value.trim_matches(|character| matches!(character, '"' | '\'')));
+                        push_release_fact(
+                            &mut report,
+                            "/etc/os-release",
+                            &format!("VERSION_ID={}", value.chars().take(512).collect::<String>()),
+                        );
+                    }
+                    "ID" => {
+                        report["distribution_id"] = json!(
+                            value
+                                .trim_matches(|character| matches!(character, '"' | '\''))
+                                .to_lowercase()
+                        )
+                    }
+                    "NAME" => push_release_fact(
+                        &mut report,
+                        "/etc/os-release",
+                        &format!("NAME={}", value.chars().take(512).collect::<String>()),
+                    ),
+                    "warning" if value == "software_unavailable" => report["warnings"]
+                        .as_array_mut()
+                        .expect("warnings list")
+                        .push(json!(value)),
+                    "CPE_NAME" => report["cpe"] = json!(value),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    if report["os"] != "Linux" || report["host"].as_str().unwrap_or("").is_empty() {
+        return Err(AuthError::InvalidInput(
+            "Ответ SSH не содержит идентификацию Linux.".into(),
+        ));
+    }
+    if report["manager"].as_str().unwrap_or("").is_empty()
+        && !report["warnings"].as_array().is_some_and(|warnings| {
+            warnings
+                .iter()
+                .any(|warning| warning == "software_unavailable")
+        })
+    {
+        report["warnings"]
+            .as_array_mut()
+            .expect("warnings list")
+            .push(json!("software_unavailable"));
+    }
+    Ok(report)
+}
+
+fn value_text(value: Option<&Value>, limit: usize) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|value| text(value, limit))
+        .unwrap_or_default()
+}
+
+fn unsigned(value: Option<&Value>, maximum: u64) -> Option<u64> {
+    value
+        .and_then(Value::as_u64)
+        .filter(|value| *value <= maximum)
+}
+
+pub(crate) fn windows_software(
+    rows: Option<&Value>,
+    with_sources: bool,
+    install_location_capability: bool,
+) -> Vec<Value> {
+    let mut software: Vec<Value> = Vec::new();
+    let mut identities: std::collections::BTreeMap<
+        (String, String, String, String, String),
+        usize,
+    > = std::collections::BTreeMap::new();
+    for item in rows.and_then(Value::as_array).into_iter().flatten() {
+        let Some(item) = item.as_object() else {
+            continue;
+        };
+        let name = value_text(item.get("name"), 320);
+        if name.is_empty() {
+            continue;
+        }
+        let version = value_text(item.get("version"), 160);
+        let vendor = value_text(item.get("vendor"), 320);
+        if !with_sources {
+            software.push(json!({"name": name, "version": version, "vendor": vendor}));
+            continue;
+        }
+        let Some(source) = item.get("source").and_then(Value::as_str).filter(|source| {
+            matches!(
+                *source,
+                "registry" | "user_registry" | "msi" | "appx" | "services" | "files"
+            )
+        }) else {
+            continue;
+        };
+        let reference = value_text(item.get("reference"), 384);
+        let mut evidence = json!({"source": source, "reference": reference});
+        let value = value_text(item.get("value"), 384);
+        if !value.is_empty() {
+            evidence["value"] = json!(value);
+        }
+        let install_home = value_text(item.get("install_home"), 384);
+        if !install_home.is_empty() {
+            evidence["install_home"] = json!(install_home);
+        }
+        let install_location = value_text(item.get("install_location"), 384);
+        if source == "registry" && install_location_capability && !install_location.is_empty() {
+            evidence["install_location"] = json!(install_location);
+        }
+        let product_version = value_text(item.get("product_version"), 160);
+        if source == "files" && !product_version.is_empty() {
+            evidence["product_version"] = json!(product_version);
+        }
+        let file_version = value_text(item.get("file_version"), 160);
+        if source == "files" && !file_version.is_empty() {
+            evidence["file_version"] = json!(file_version);
+        }
+        let arch = value_text(item.get("architecture"), 12).to_lowercase();
+        if matches!(source, "appx" | "files") && matches!(arch.as_str(), "x86" | "x64" | "arm64") {
+            evidence["architecture"] = json!(arch);
+        }
+        let scope = value_text(item.get("scope"), 192);
+        if !scope.is_empty() {
+            evidence["scope"] = json!(scope);
+        }
+        if source == "appx" {
+            if let Some(registrations) =
+                unsigned(item.get("registrations"), u64::MAX).filter(|value| *value > 0)
+            {
+                evidence["registrations"] = json!(registrations);
+            }
+        }
+        let kind = match source {
+            "appx" if item.get("framework").and_then(Value::as_bool) == Some(true) => "framework",
+            "appx" => "appx",
+            "services" => "service",
+            "files" => "file",
+            _ => "application",
+        };
+        let extra = if matches!(kind, "appx" | "framework" | "service") {
+            reference.to_lowercase()
+        } else {
+            String::new()
+        };
+        let identity = (
+            kind.into(),
+            name.to_lowercase(),
+            version.to_lowercase(),
+            vendor.to_lowercase(),
+            extra,
+        );
+        if let Some(index) = identities.get(&identity).copied() {
+            let entries = software[index]["evidence"]
+                .as_array_mut()
+                .expect("evidence list");
+            if !entries.contains(&evidence) {
+                entries.push(evidence);
+            }
+        } else {
+            identities.insert(identity, software.len());
+            software.push(json!({"name": name, "version": version, "vendor": vendor, "kind": kind, "evidence": [evidence]}));
+        }
+    }
+    software
+}
+
+fn windows_file_failure(value: &Value) -> Option<Value> {
+    let failure = value.as_object()?;
+    if failure.len() != 3 {
+        return None;
+    }
+    let operation = failure.get("operation")?.as_str()?;
+    if !matches!(
+        operation,
+        "directory_metadata"
+            | "directory_required"
+            | "read_dir"
+            | "read_dir_entry"
+            | "entry_metadata"
+            | "depth_limit"
+            | "path_limit"
+            | "evidence_open"
+            | "version_info_size"
+            | "version_info_read"
+    ) {
+        return None;
+    }
+    let path = failure.get("path")?.as_str()?;
+    if !crate::file_inventory::local_path(path) {
+        return None;
+    }
+    let code = failure.get("raw_os_error")?;
+    if !code.is_null()
+        && !code
+            .as_i64()
+            .is_some_and(|code| i32::try_from(code).is_ok())
+    {
+        return None;
+    }
+    Some(json!({"operation":operation, "path":path, "raw_os_error":code}))
+}
+
+fn windows_msi_failure(value: &Value) -> Option<Value> {
+    let failure = value.as_object()?;
+    if failure.len() != 2 {
+        return None;
+    }
+    let property = failure.get("property")?.as_str()?;
+    if !matches!(
+        property,
+        "InstallState" | "InstalledProductName" | "VersionString" | "Publisher"
+    ) {
+        return None;
+    }
+    let native_status = failure.get("native_status")?.as_u64()?;
+    if native_status > u32::MAX as u64 {
+        return None;
+    }
+    Some(json!({"property":property, "native_status":native_status}))
+}
+
+fn local_windows_path(value: &Value) -> bool {
+    value.as_str().is_some_and(|path| {
+        let bytes = path.as_bytes();
+        bytes.len() >= 4
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+            && !path.chars().any(|ch| ch.is_control())
+    })
+}
+
+fn firefox_registry_root(value: &Value, hive: &str) -> Option<Value> {
+    let root = value.as_object()?;
+    if root.len() != 3 || root["hive"] != hive {
+        return None;
+    }
+    let key = root["key"].as_str()?;
+    let path = root["value"].as_str()?;
+    let suffix = if hive == "HKEY_LOCAL_MACHINE" {
+        key.strip_prefix(r"Software\Mozilla\Mozilla Firefox\")?
+    } else {
+        key.split_once('\\')?
+            .1
+            .strip_prefix(r"Software\Mozilla\Mozilla Firefox\")?
+    };
+    if key.len() > 384
+        || !key.is_ascii()
+        || suffix.is_empty()
+        || suffix.contains(['\\', '/'])
+        || key.chars().any(char::is_control)
+        || path.len() > 384
+        || !path.is_ascii()
+        || !local_windows_path(&json!(path))
+        || path.split('\\').skip(1).any(|part| {
+            part.is_empty()
+                || matches!(part, "." | "..")
+                || part.ends_with(['.', ' '])
+                || part.bytes().any(|byte| byte <= 0x1f || byte == 0x7f)
+        })
+    {
+        return None;
+    }
+    Some(json!({"hive":hive, "key":key, "value":path}))
+}
+
+fn nodejs_registry_root(value: &Value) -> Option<Value> {
+    let root = value.as_object()?;
+    if root.len() != 3
+        || root["hive"] != "HKEY_LOCAL_MACHINE"
+        || !root["key"]
+            .as_str()
+            .is_some_and(|key| key.eq_ignore_ascii_case(r"SOFTWARE\Node.js"))
+    {
+        return None;
+    }
+    let path = root["value"].as_str()?.trim_end_matches('\\');
+    if !(4..=384).contains(&path.len())
+        || !path.is_ascii()
+        || !local_windows_path(&json!(path))
+        || !path.split('\\').skip(1).all(|part| {
+            !part.is_empty()
+                && !matches!(part, "." | "..")
+                && !part.ends_with(['.', ' '])
+                && part.bytes().all(|byte| byte > 0x1f && byte != 0x7f)
+        })
+    {
+        return None;
+    }
+    Some(json!({"hive":"HKEY_LOCAL_MACHINE", "key":r"SOFTWARE\Node.js", "value":root["value"]}))
+}
+
+fn nodejs_home_facts(value: Option<&Value>) -> Option<Value> {
+    let fact = value?.as_object()?;
+    if fact.len() != 3
+        || !matches!(
+            fact["status"].as_str(),
+            Some("complete" | "partial" | "error" | "unavailable")
+        )
+    {
+        return None;
+    }
+    let mut normalized = Map::new();
+    for field in ["native", "wow64"] {
+        let value = &fact[field];
+        normalized.insert(
+            field.into(),
+            if value.is_null() {
+                Value::Null
+            } else {
+                nodejs_registry_root(value)?
+            },
+        );
+    }
+    normalized.insert("status".into(), fact["status"].clone());
+    Some(Value::Object(normalized))
+}
+
+fn nodejs_package_facts(value: Option<&Value>) -> Option<Value> {
+    let fact = value?.as_object()?;
+    (fact.len() == 1
+        && matches!(
+            fact["status"].as_str(),
+            Some("complete" | "partial" | "error" | "unavailable")
+        ))
+    .then(|| json!({"status":fact["status"]}))
+}
+
+fn firefox_home_facts(value: Option<&Value>) -> Option<Value> {
+    let fact = value?.as_object()?;
+    if fact.len() != 4 || fact["status"] != "complete" {
+        return None;
+    }
+    let mut normalized = Map::new();
+    for field in ["native", "wow64"] {
+        let value = &fact[field];
+        normalized.insert(
+            field.into(),
+            if value.is_null() {
+                Value::Null
+            } else {
+                firefox_registry_root(value, "HKEY_LOCAL_MACHINE")?
+            },
+        );
+    }
+    let users = fact["users"].as_array()?;
+    if users.len() > 32 {
+        return None;
+    }
+    let mut saved = Vec::new();
+    for value in users {
+        saved.push(firefox_registry_root(value, "HKEY_USERS")?);
+    }
+    normalized.insert("users".into(), Value::Array(saved));
+    normalized.insert("status".into(), json!("complete"));
+    Some(Value::Object(normalized))
+}
+
+pub(crate) fn windows_coverage(
+    raw: Option<&Value>,
+    platform: Option<&crate::windows_platform::Platform>,
+) -> Value {
+    let empty = json!({});
+    let raw = raw.and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut coverage = serde_json::Map::new();
+    for source in [
+        "registry",
+        "user_registry",
+        "msi",
+        "appx",
+        "services",
+        "files",
+    ] {
+        let item = raw
+            .get(source)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        if source == "appx"
+            && platform.is_some_and(|platform| (platform.major, platform.minor) < (6, 2))
+            && item.get("records").and_then(Value::as_u64).unwrap_or(0) == 0
+        {
+            coverage.insert(
+                source.into(),
+                json!({"status": "not_applicable", "records": 0}),
+            );
+            continue;
+        }
+        let mut status = item
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unavailable");
+        if !matches!(
+            status,
+            "complete" | "partial" | "unavailable" | "not_configured"
+        ) || (status == "not_configured" && source != "files")
+        {
+            status = "unavailable";
+        }
+        let mut section = json!({"status": status, "records": 0});
+        for field in [
+            "records",
+            "errors",
+            "profiles",
+            "profiles_unloaded",
+            "profiles_offline_read",
+        ] {
+            let maximum = if source == "files" && matches!(field, "records" | "errors") {
+                i64::MAX as u64
+            } else {
+                12_000
+            };
+            if let Some(value) = unsigned(item.get(field), maximum) {
+                section[field] = json!(value);
+            }
+        }
+        if item.get("limited").and_then(Value::as_bool) == Some(true) {
+            section["limited"] = json!(true);
+        }
+        if source == "msi" {
+            let mut overflow = 0_u64;
+            if let Some(failures) = item.get("failures").and_then(Value::as_array) {
+                section["failures"] = Value::Array(
+                    failures
+                        .iter()
+                        .take(32)
+                        .filter_map(windows_msi_failure)
+                        .collect(),
+                );
+                overflow = failures.len().saturating_sub(32) as u64;
+            }
+            let dropped = unsigned(item.get("failures_dropped"), u32::MAX as u64);
+            if let Some(dropped) = dropped {
+                section["failures_dropped"] =
+                    json!(dropped.saturating_add(overflow).min(u32::MAX as u64));
+            } else if overflow > 0 {
+                section["failures_dropped"] = json!(overflow);
+            }
+        }
+        if source == "files" {
+            let mut overflow = 0_u64;
+            if let Some(failures) = item.get("failures").and_then(Value::as_array) {
+                section["failures"] = Value::Array(
+                    failures
+                        .iter()
+                        .take(64)
+                        .filter_map(windows_file_failure)
+                        .collect(),
+                );
+                overflow = failures.len().saturating_sub(64) as u64;
+            }
+            let dropped = unsigned(item.get("failures_dropped"), i64::MAX as u64);
+            if let Some(dropped) = dropped {
+                section["failures_dropped"] =
+                    json!(dropped.saturating_add(overflow).min(i64::MAX as u64));
+            } else if overflow > 0 {
+                section["failures_dropped"] = json!(overflow);
+            }
+            if let Some(roots) = item.get("roots").and_then(Value::as_array) {
+                section["roots"] = Value::Array(
+                    roots
+                        .iter()
+                        .take(26)
+                        .filter_map(|value| {
+                            let path = value_text(Some(value), 235);
+                            if path.is_empty() {
+                                None
+                            } else {
+                                Some(json!(path))
+                            }
+                        })
+                        .collect(),
+                );
+            }
+            if item.get("scope").and_then(Value::as_str) == Some("drive_roots") {
+                section["scope"] = json!("drive_roots");
+            }
+            if item.get("scope").and_then(Value::as_str) == Some("wmi_directories") {
+                section["scope"] = json!("wmi_directories");
+                section["directories"] = Value::Array(
+                    item.get("directories")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .take(2)
+                        .filter(|directory| {
+                            local_windows_path(directory.get("path").unwrap_or(&empty))
+                                && matches!(
+                                    directory.get("status").and_then(Value::as_str),
+                                    Some("collected" | "partial" | "unavailable" | "skipped")
+                                )
+                                && directory.get("records").and_then(Value::as_u64).is_some()
+                        })
+                        .cloned()
+                        .collect(),
+                );
+            }
+            if item.get("all_local_disks").and_then(Value::as_bool) == Some(true) {
+                section["all_local_disks"] = json!(true);
+                for field in [
+                    "files_seen",
+                    "directories_seen",
+                    "binaries_seen",
+                    "reparse_skipped",
+                ] {
+                    if let Some(value) = item.get(field).and_then(Value::as_u64) {
+                        section[field] = json!(value);
+                    }
+                }
+            }
+            if let Some(denied) =
+                item.get("access_denied")
+                    .and_then(Value::as_u64)
+                    .filter(|denied| {
+                        *denied <= section.get("errors").and_then(Value::as_u64).unwrap_or(0)
+                    })
+            {
+                section["access_denied"] = json!(denied);
+            }
+        }
+        if source == "registry"
+            && item
+                .get("capabilities")
+                .and_then(Value::as_array)
+                .is_some_and(|capabilities| {
+                    capabilities
+                        .iter()
+                        .any(|capability| capability.as_str() == Some("install_location"))
+                })
+        {
+            section["capabilities"] = json!(["install_location"]);
+        }
+        coverage.insert(source.into(), section);
+    }
+    Value::Object(coverage)
+}
+
+fn textfilecontent_facts(data: &Value) -> Option<Value> {
+    let rows = data.as_object()?;
+    let mut result = Map::new();
+    for (path, row) in rows.iter().take(128) {
+        if !(4..=384).contains(&path.len())
+            || !path.is_ascii()
+            || path.as_bytes()[1] != b':'
+            || path.as_bytes()[2] != b'\\'
+            || !path.as_bytes()[0].is_ascii_alphabetic()
+            || path.chars().any(|character| character.is_control())
+        {
+            continue;
+        }
+        let status = row["status"].as_str().unwrap_or("");
+        let mut normalized = Map::new();
+        match status {
+            "complete" => {
+                let Some(lines) = row["lines"].as_array().filter(|lines| lines.len() <= 8192)
+                else {
+                    continue;
+                };
+                if lines.iter().any(|line| {
+                    line.as_str()
+                        .is_none_or(|line| line.len() > 4 * 1024 * 1024)
+                }) {
+                    continue;
+                }
+                normalized.insert("status".into(), json!("complete"));
+                normalized.insert("lines".into(), row["lines"].clone());
+            }
+            "unavailable" | "absent" => {
+                normalized.insert("status".into(), json!(status));
+                if let Some(reason) = row["reason"].as_str().filter(|reason| reason.len() <= 80) {
+                    normalized.insert("reason".into(), json!(reason));
+                }
+            }
+            _ => continue,
+        }
+        result.insert(path.clone(), Value::Object(normalized));
+    }
+    (!result.is_empty()).then(|| Value::Object(result))
+}
+
+pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
+    let Some(data) = data
+        .as_object()
+        .filter(|data| data.get("platform").and_then(Value::as_str) == Some("windows"))
+    else {
+        return Err(AuthError::InvalidInput(
+            "Ответ Windows не содержит идентификацию ОС.".into(),
+        ));
+    };
+    let os = value_text(data.get("os"), 320);
+    if os.is_empty() {
+        return Err(AuthError::InvalidInput(
+            "Ответ Windows не содержит идентификацию ОС.".into(),
+        ));
+    }
+    let mut report = json!({});
+    for field in ["host", "os", "release", "build", "architecture", "manager"] {
+        report[field] = json!(value_text(data.get(field), 320));
+    }
+    if data
+        .get("os_source")
+        .and_then(Value::as_str)
+        .is_some_and(|source| matches!(source, "cim" | "wmi" | "registry"))
+    {
+        report["os_source"] = data["os_source"].clone();
+    }
+    report["role"] = json!(
+        data.get("role")
+            .and_then(Value::as_str)
+            .filter(|role| matches!(*role, "workstation" | "server"))
+            .unwrap_or("unknown")
+    );
+    for (field, maximum) in [
+        ("product_type", 3),
+        ("service_pack", 3),
+        ("revision", u32::MAX as u64),
+    ] {
+        if let Some(value) = unsigned(data.get(field), maximum) {
+            report[field] = json!(value);
+        }
+    }
+    let installation = value_text(data.get("installation_type"), 64);
+    if !installation.is_empty() {
+        report["installation_type"] = json!(installation);
+    }
+    let display = value_text(data.get("display_version"), 32);
+    if !display.is_empty() {
+        report["display_version"] = json!(display);
+    }
+    report["warnings"] = Value::Array(
+        data.get("warnings")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|warning| {
+                matches!(
+                    warning.as_str(),
+                    Some("software_unavailable" | "updates_unavailable")
+                )
+            })
+            .cloned()
+            .collect(),
+    );
+    let updates: std::collections::BTreeSet<String> = data
+        .get("updates")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|value| {
+            let value = value_text(Some(value), 80);
+            if value.is_empty() { None } else { Some(value) }
+        })
+        .collect();
+    if updates.len() > 4096 {
+        report["warnings"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("updates_truncated"));
+    }
+    report["updates"] = Value::Array(updates.into_iter().take(4096).map(Value::String).collect());
+    let with_sources = data.contains_key("software_coverage");
+    let install_location_capability = data
+        .get("software_coverage")
+        .and_then(|coverage| coverage.get("registry"))
+        .and_then(|registry| registry.get("capabilities"))
+        .and_then(Value::as_array)
+        .is_some_and(|capabilities| {
+            capabilities
+                .iter()
+                .any(|capability| capability.as_str() == Some("install_location"))
+        });
+    report["software"] = Value::Array(windows_software(
+        data.get("software"),
+        with_sources,
+        install_location_capability,
+    ));
+    if with_sources {
+        let platform = crate::windows_platform::from_report(&report);
+        report["software_coverage"] =
+            windows_coverage(data.get("software_coverage"), platform.as_ref());
+        if report["software_coverage"].as_object().is_some_and(|rows| {
+            rows.values()
+                .any(|row| matches!(row["status"].as_str(), Some("partial" | "unavailable")))
+        }) {
+            report["warnings"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("windows_software_incomplete"));
+        }
+    }
+    if let Some(files) = data.get("program_files").and_then(Value::as_object) {
+        let mut normalized = Map::new();
+        for field in ["directory", "directory_x86"] {
+            if let Some(value) = files
+                .get(field)
+                .and_then(Value::as_str)
+                .filter(|value| (4..=384).contains(&value.len()))
+            {
+                normalized.insert(field.into(), json!(value));
+            }
+        }
+        if !normalized.is_empty() {
+            report["program_files"] = Value::Object(normalized);
+        }
+    }
+    if let Some(value) = data
+        .get("java_home")
+        .and_then(Value::as_str)
+        .filter(|value| (4..=384).contains(&value.len()))
+    {
+        report["java_home"] = json!(value);
+    }
+    if let Some(value) = data
+        .get("thunderbird_home")
+        .and_then(Value::as_str)
+        .filter(|value| (4..=384).contains(&value.len()))
+    {
+        report["thunderbird_home"] = json!(value);
+    }
+    if let Some(fact) = firefox_home_facts(data.get("firefox_home")) {
+        report["firefox_home"] = fact;
+    }
+    if let Some(fact) = nodejs_home_facts(data.get("nodejs_home")) {
+        report["nodejs_home"] = fact;
+    }
+    if let Some(fact) = nodejs_package_facts(data.get("nodejs_packages")) {
+        report["nodejs_packages"] = fact;
+    }
+    if let Some(facts) = data
+        .get("textfilecontent54")
+        .and_then(textfilecontent_facts)
+    {
+        report["textfilecontent54"] = facts;
+    }
+    Ok(report)
+}
+
+pub(crate) fn inventory_receipt(report: &Value, transport: &str) -> Value {
+    let warnings: std::collections::BTreeSet<&str> = report
+        .get("warnings")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut sections = json!({"system": "collected"});
+    if let Some(coverage) = report.get("software_coverage").and_then(Value::as_object) {
+        for (name, row) in coverage {
+            let status = row
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("unavailable");
+            sections[format!("software.{name}")] = json!(if status == "complete" {
+                "collected"
+            } else {
+                status
+            });
+        }
+    } else if report.get("software").is_some() {
+        sections["software"] = json!(if warnings.contains("software_unavailable") {
+            "unavailable"
+        } else if warnings.contains("software_truncated") {
+            "partial"
+        } else {
+            "collected"
+        });
+    }
+    if let Some(audit) = report.pointer("/audit/sections").and_then(Value::as_object) {
+        for (name, row) in audit {
+            sections[name] = row
+                .get("status")
+                .cloned()
+                .unwrap_or_else(|| json!("unavailable"));
+        }
+    }
+    if let Some(smb) = report.get("smb_file_search") {
+        let status = smb
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unavailable");
+        sections["files.smb"] = json!(match status {
+            "complete" => "collected",
+            "partial" => "partial",
+            other => other,
+        });
+    }
+    if let Some(registry) = report.get("wmi_registry") {
+        let status = registry
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("unavailable");
+        sections["registry.wmi"] = json!(if status == "complete" {
+            "collected"
+        } else {
+            status
+        });
+    }
+    if report.get("updates").is_some() && report.get("os_source").is_some() {
+        sections["updates"] = json!(if warnings.contains("updates_unavailable") {
+            "unavailable"
+        } else if warnings.contains("updates_truncated")
+            || report.get("update_scope").and_then(Value::as_str) == Some("wmi_qfe")
+        {
+            "partial"
+        } else {
+            "collected"
+        });
+    }
+    let mut receipt = json!({"protocol": "auditledger-inventory/1", "transport": transport, "sections": sections});
+    let sample = report
+        .pointer("/audit/sections/system_files/value")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if sample.get("scope").and_then(Value::as_str) == Some("system_sample") {
+        let files = sample
+            .get("files")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut outcomes = serde_json::Map::new();
+        for row in &files {
+            let status = row
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("unreported");
+            let count = outcomes.get(status).and_then(Value::as_u64).unwrap_or(0) + 1;
+            outcomes.insert(status.into(), json!(count));
+        }
+        receipt["system_files"] = json!({"requested": files.len(), "outcomes": outcomes});
+    }
+    receipt
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_software_preserves_nonempty_scalar_value_in_evidence() {
+        let rows = json!([
+            {"name":"SystemRoot", "source":"registry", "reference":r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "value":r"C:\Windows"},
+            {"name":"EmptyScalar", "source":"registry", "reference":"EmptyScalar", "value":""}
+        ]);
+        let software = windows_software(Some(&rows), true, false);
+        assert_eq!(software[0]["evidence"][0]["value"], r"C:\Windows");
+        assert!(software[1]["evidence"][0].get("value").is_none());
+    }
+
+    #[test]
+    fn inventory_receipt_preserves_actual_collection_coverage() {
+        let report = json!({
+            "warnings": ["updates_unavailable"], "os_source": "cim", "updates": ["KB1"],
+            "software_coverage": {"registry": {"status": "complete"}, "files": {"status": "partial"}},
+            "audit": {"sections": {"build": {"status": "partial"}, "firewall": {"status": "unavailable"},
+                "system_files": {"status": "partial", "value": {"scope": "system_sample", "files": [{"status": "collected"}, {"status": "absent"}]}}}}
+        });
+        let receipt = inventory_receipt(&report, "agent");
+        assert_eq!(receipt["protocol"], "auditledger-inventory/1");
+        assert_eq!(receipt["transport"], "agent");
+        assert_eq!(receipt["sections"]["system"], "collected");
+        assert_eq!(receipt["sections"]["software.registry"], "collected");
+        assert_eq!(receipt["sections"]["software.files"], "partial");
+        assert_eq!(receipt["sections"]["updates"], "unavailable");
+        assert_eq!(receipt["sections"]["firewall"], "unavailable");
+        assert_eq!(receipt["system_files"]["requested"], 2);
+        assert_eq!(receipt["system_files"]["outcomes"]["collected"], 1);
+        assert_eq!(receipt["system_files"]["outcomes"]["absent"], 1);
+    }
+
+    #[test]
+    fn windows_report_preserves_valid_textfilecontent_facts() {
+        let path = r"C:\Program Files\WindowsApps\App\sqlite3.dll";
+        let report = windows_report(&json!({
+            "platform":"windows", "host":"example", "os":"Windows 10", "release":"10.0.19045",
+            "build":"19045", "architecture":"64-bit",
+            "program_files":{"directory":r"C:\Program Files", "directory_x86":r"C:\Program Files (x86)"},
+            "software":[{"name":"ManageEngine", "version":"16424", "source":"registry",
+                "reference":r"SOFTWARE\AdventNet\ManageEngine Applications Manager",
+                "install_home":r"D:\ManageEngine"},
+                {"name":"Thunderbird", "version":"115.6", "source":"files",
+                "reference":r"C:\Thunderbird\thunderbird.exe", "product_version":"115.6"}],
+            "software_coverage":{"registry":{"status":"complete"}},
+            "java_home":r"D:\GraalVM", "thunderbird_home":r"C:\Thunderbird",
+            "textfilecontent54":{
+                path:{"status":"complete", "lines":["SQLite version 3.41.0"]},
+                r"C:\Program Files\Denied\sqlite3.dll":{"status":"unavailable", "reason":"access_denied"}
+            }
+        }))
+        .unwrap();
+        assert_eq!(report["program_files"]["directory"], r"C:\Program Files");
+        assert_eq!(report["java_home"], r"D:\GraalVM");
+        assert_eq!(report["thunderbird_home"], r"C:\Thunderbird");
+        assert_eq!(
+            report["software"][1]["evidence"][0]["product_version"],
+            "115.6"
+        );
+        assert_eq!(
+            report["software"][0]["evidence"][0]["install_home"],
+            r"D:\ManageEngine"
+        );
+        assert_eq!(
+            report["textfilecontent54"][path]["lines"][0],
+            "SQLite version 3.41.0"
+        );
+        assert_eq!(
+            report["textfilecontent54"][r"C:\Program Files\Denied\sqlite3.dll"]["status"],
+            "unavailable"
+        );
+    }
+
+    #[test]
+    fn windows_report_preserves_nodejs_facts_and_noncomplete_statuses() {
+        for (home_status, package_status, native_present) in [
+            ("complete", "complete", true),
+            ("partial", "error", true),
+            ("error", "partial", false),
+            ("unavailable", "unavailable", false),
+        ] {
+            let native = if native_present {
+                json!({"hive":"HKEY_LOCAL_MACHINE", "key":r"SOFTWARE\Node.js", "value":r"C:\Nodejs\"})
+            } else {
+                Value::Null
+            };
+            let wow64 = if home_status == "complete" {
+                json!({"hive":"HKEY_LOCAL_MACHINE", "key":r"SOFTWARE\Node.js", "value":r"D:\Nodejs32\"})
+            } else {
+                Value::Null
+            };
+            let report = windows_report(&json!({
+                "platform":"windows", "host":"example", "os":"Windows 10", "release":"10.0.19045",
+                "build":"19045", "architecture":"64-bit", "software":[],
+                "software_coverage":{"registry":{"status":"complete"}},
+                "nodejs_home":{"status":home_status, "native":native, "wow64":wow64},
+                "nodejs_packages":{"status":package_status}
+            }))
+            .unwrap();
+            assert_eq!(report["nodejs_home"]["status"], home_status);
+            assert_eq!(report["nodejs_packages"]["status"], package_status);
+            assert_eq!(
+                report["nodejs_home"]["native"]["value"].as_str(),
+                native_present.then_some(r"C:\Nodejs\")
+            );
+            assert_eq!(
+                report["nodejs_home"]["wow64"]["value"].as_str(),
+                (home_status == "complete").then_some(r"D:\Nodejs32\")
+            );
+        }
+    }
+
+    #[test]
+    fn firefox_home_normalization_rejects_malformed_or_unavailable_facts() {
+        let valid = json!({
+            "status":"complete",
+            "native":{"hive":"HKEY_LOCAL_MACHINE", "key":r"Software\Mozilla\Mozilla Firefox\120.0", "value":r"C:\Firefox"},
+            "wow64":null,
+            "users":[{"hive":"HKEY_USERS", "key":r"S-1-5-21-1\Software\Mozilla\Mozilla Firefox\120.0", "value":r"D:\Firefox"}]
+        });
+        let normalized = firefox_home_facts(Some(&valid)).unwrap();
+        assert_eq!(
+            normalized["native"]["key"],
+            r"Software\Mozilla\Mozilla Firefox\120.0"
+        );
+        assert_eq!(normalized["users"][0]["hive"], "HKEY_USERS");
+        for invalid in [
+            json!(null),
+            json!([]),
+            json!({"status":"unavailable", "native":null, "wow64":null, "users":null}),
+            json!({"status":"complete", "native":null, "wow64":null, "users":null}),
+            json!({"status":"complete", "native":null, "wow64":null, "users":[], "extra":true}),
+            json!({"status":"complete", "native":{"hive":"HKEY_LOCAL_MACHINE", "key":r"Software\Other\Firefox\120.0", "value":r"C:\Firefox"}, "wow64":null, "users":[]}),
+            json!({"status":"complete", "native":{"hive":"HKEY_LOCAL_MACHINE", "key":r"Software\Mozilla\Mozilla Firefox\120.0", "value":"relative"}, "wow64":null, "users":[]}),
+        ] {
+            assert!(firefox_home_facts(Some(&invalid)).is_none(), "{invalid}");
+        }
+        let mut excessive = valid.clone();
+        excessive["users"] = json!(vec![valid["users"][0].clone(); 33]);
+        assert!(firefox_home_facts(Some(&excessive)).is_none());
+    }
+
+    #[test]
+    fn windows_coverage_accepts_only_structured_walk_failures() {
+        let valid = json!([
+            {"operation":"read_dir", "path":r"C:\Denied", "raw_os_error":5},
+            {"operation":"depth_limit", "path":r"C:\Deep", "raw_os_error":null}
+        ]);
+        let coverage = windows_coverage(
+            Some(
+                &json!({"files":{"status":"partial", "errors":7, "access_denied":1,
+                "failures":valid, "failures_dropped":3}}),
+            ),
+            None,
+        );
+        assert_eq!(coverage["files"]["failures"], valid);
+        assert_eq!(coverage["files"]["failures_dropped"], 3);
+        assert_eq!(coverage["files"]["errors"], 7);
+        assert_eq!(coverage["files"]["access_denied"], 1);
+
+        for invalid in [
+            json!({"operation":"format_debug", "path":r"C:\Denied", "raw_os_error":5}),
+            json!({"operation":"read_dir", "path":"relative\\file.exe", "raw_os_error":5}),
+            json!({"operation":"read_dir", "path":r"C:\Denied", "raw_os_error":5, "message":"secret"}),
+            json!({"operation":"read_dir", "path":r"C:\Denied", "raw_os_error":"5"}),
+            json!({"operation":"read_dir", "path":r"C:\Denied", "raw_os_error":5.0}),
+            json!({"operation":"read_dir", "path":r"C:\Denied", "raw_os_error":5, "Debug":"secret"}),
+        ] {
+            let coverage = windows_coverage(
+                Some(&json!({"files":{"status":"partial", "errors":1, "failures":[invalid]}})),
+                None,
+            );
+            assert_eq!(coverage["files"]["failures"], json!([]));
+            assert_eq!(coverage["files"]["errors"], 1);
+        }
+    }
+
+    #[test]
+    fn windows_coverage_caps_each_failure_pass_and_accepts_old_agents() {
+        let failures = (0..70)
+            .map(|index| {
+                json!({"operation":"entry_metadata", "path":format!(r"C:\file-{index}.exe"), "raw_os_error":5})
+            })
+            .collect::<Vec<_>>();
+        let coverage = windows_coverage(
+            Some(&json!({"files":{"status":"partial", "errors":72,
+                "failures":failures, "failures_dropped":2}})),
+            None,
+        );
+        assert_eq!(coverage["files"]["failures"].as_array().unwrap().len(), 64);
+        assert_eq!(coverage["files"]["failures_dropped"], 8);
+        assert_eq!(coverage["files"]["errors"], 72);
+
+        let old = windows_coverage(
+            Some(&json!({"files":{"status":"complete", "all_local_disks":true, "errors":0}})),
+            None,
+        );
+        assert!(old["files"].get("failures").is_none());
+        assert!(old["files"].get("failures_dropped").is_none());
+    }
+
+    #[test]
+    fn windows_coverage_accepts_only_sanitized_msi_property_failures() {
+        let valid = json!([
+            {"property":"InstallState", "native_status":87},
+            {"property":"InstalledProductName", "native_status":1605},
+            {"property":"VersionString", "native_status":5},
+            {"property":"Publisher", "native_status":234}
+        ]);
+        let coverage = windows_coverage(
+            Some(
+                &json!({"msi":{"status":"unavailable", "records":0, "errors":6,
+                "failures":valid, "failures_dropped":2}}),
+            ),
+            None,
+        );
+        assert_eq!(coverage["msi"]["failures"], valid);
+        assert_eq!(coverage["msi"]["failures_dropped"], 2);
+        assert_eq!(coverage["msi"]["errors"], 6);
+        assert_eq!(coverage["msi"]["status"], "unavailable");
+
+        for invalid in [
+            json!({"property":"ProductCode", "native_status":87}),
+            json!({"property":"InstallState", "native_status":"87"}),
+            json!({"property":"InstallState", "native_status":87.0}),
+            json!({"property":"InstallState", "native_status":u64::from(u32::MAX) + 1}),
+            json!({"property":"InstallState", "native_status":87, "message":"secret"}),
+            json!({"property":"InstallState", "native_status":87, "product_code":"{secret}"}),
+        ] {
+            let coverage = windows_coverage(
+                Some(&json!({"msi":{"status":"partial", "records":1, "errors":1,
+                    "failures":[invalid]}})),
+                None,
+            );
+            assert_eq!(coverage["msi"]["failures"], json!([]));
+            assert_eq!(coverage["msi"]["errors"], 1);
+            assert_eq!(coverage["msi"]["status"], "partial");
+            assert!(!coverage["msi"].to_string().contains("secret"));
+        }
+    }
+
+    #[test]
+    fn windows_coverage_caps_msi_failures_and_accepts_old_agents() {
+        let failures = (0..40)
+            .map(|_| json!({"property":"InstallState", "native_status":87}))
+            .collect::<Vec<_>>();
+        let coverage = windows_coverage(
+            Some(
+                &json!({"msi":{"status":"unavailable", "records":0, "errors":40,
+                "failures":failures, "failures_dropped":2}}),
+            ),
+            None,
+        );
+        assert_eq!(coverage["msi"]["failures"].as_array().unwrap().len(), 32);
+        assert_eq!(coverage["msi"]["failures_dropped"], 10);
+        assert_eq!(coverage["msi"]["errors"], 40);
+
+        let old = windows_coverage(
+            Some(&json!({"msi":{"status":"complete", "records":6, "errors":0}})),
+            None,
+        );
+        assert!(old["msi"].get("failures").is_none());
+        assert!(old["msi"].get("failures_dropped").is_none());
+    }
+
+    #[test]
+    fn normalizes_linux_inventory_without_inventing_missing_coverage() {
+        let raw = b"host\tvm01\nos\tLinux\nrelease\t6.1.0-37-amd64\narchitecture\tx86_64\nPRETTY_NAME\t\"Debian GNU/Linux 12 (bookworm)\"\nVERSION_ID\t\"12\"\nID\tdebian\nNAME\t\"Debian GNU/Linux\"\nmanager\tdpkg\npkg\topenssl\t3.0.17-1~deb12u2\tamd64\nrelease_fact\t/etc/astra_version\t1.8.1\n";
+        let report = linux_report(raw).unwrap();
+        assert_eq!(report["host"], "vm01");
+        assert_eq!(report["distribution"], "Debian GNU/Linux 12 (bookworm)");
+        assert_eq!(report["distribution_version"], "12");
+        assert_eq!(report["distribution_id"], "debian");
+        assert_eq!(report["software"][0]["name"], "openssl");
+        assert_eq!(report["release_facts"]["/etc/astra_version"][0], "1.8.1");
+        assert_eq!(
+            report["release_facts"]["/etc/os-release"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(report["warnings"], serde_json::json!([]));
+
+        let missing = linux_report(b"host\tvm01\nos\tLinux\n").unwrap();
+        assert_eq!(
+            missing["warnings"],
+            serde_json::json!(["software_unavailable"])
+        );
+        assert!(linux_report(b"host\tvm01\nos\tWindows\n").is_err());
+    }
+}

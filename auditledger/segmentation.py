@@ -1,4 +1,4 @@
-"""Evaluate a declared TCP policy against saved Zeek observations."""
+"""Проверяет соответствие сохранённых наблюдений Zeek заявленной политике TCP."""
 
 from ipaddress import ip_address, ip_network
 from typing import Annotated, Literal

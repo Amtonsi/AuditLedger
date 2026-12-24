@@ -7,36 +7,26 @@
   {% if assembly %}<script src="{{ url_for('static', path='/welcome.js') }}"></script>{% endif %}
 {% endblock %}
 {% block workspace_intro %}
-<section class="portal-hero" aria-labelledby="portal-title">
-  <div class="portal-world" aria-hidden="true">
-    <div class="portal-camera">
-      {% include "_supernova.html" %}
-    </div>
+<section class="command-hero portal-hero" aria-labelledby="portal-title">
+  <div class="portal-world" aria-hidden="true"><div class="portal-camera">{% include "_supernova.html" %}</div></div>
+  <div class="command-hero-copy portal-intro">
+    <p class="eyebrow">AUDIT INFRASTRUCTURE / LIVE SYSTEMS</p>
+    <h1 id="portal-title">AuditLedger</h1>
+    <p class="command-hero-summary">Единый контур наблюдения, инвентаризации и проверки защищённости.</p>
+    <nav class="portal-links" aria-label="Рабочая область">
+      <a class="portal-primary" href="#available-projects">Открыть проекты <span aria-hidden="true">↓</span></a>
+      <a href="#latest-runs">Последние обследования</a>
+    </nav>
   </div>
-  <div class="portal-guides" aria-hidden="true">
-    <span class="portal-guide portal-guide-image">Изображение</span>
-    <span class="portal-guide portal-guide-title">Заголовок</span>
-  </div>
-  <div class="portal-intro">
-    <p>Аудит инфраструктуры</p>
-    <h1 id="portal-title" aria-label="AuditLedger">
-      {%- for letter in "AuditLedger" -%}<span aria-hidden="true">{{ letter }}</span>{%- endfor -%}
-    </h1>
-  </div>
-  <nav class="portal-links" aria-label="Рабочая область">
-    <a class="portal-primary" href="#available-projects">Открыть проекты <span aria-hidden="true">↓</span></a>
-    <a href="#latest-runs">Последние обследования</a>
-  </nav>
+  {% include "_sentinel.html" %}
+  <div class="command-hero-status data-row"><span>CONTROL / LOCAL</span><span>{{ projects | length }} PROJECTS</span><span>{{ runs | length }} RECENT RUNS</span></div>
 </section>
-{% if assembly %}
-  <button class="portal-skip" id="welcome-continue" type="button">Пропустить сборку <small>Любая клавиша</small></button>
-{% endif %}
+{% if assembly %}<button class="portal-skip secondary" id="welcome-continue" type="button" hidden>Пропустить сборку</button>{% endif %}
 {% endblock %}
 {% block workspace %}
 <div class="workspace-overview portal-directory">
   <section class="panel workspace-projects" aria-labelledby="available-projects">
-    {% if assembly %}<span class="layout-label layout-label-projects" aria-hidden="true">Проекты</span>{% endif %}
-    <div class="portal-panel-heading"><h2 id="available-projects">Проекты</h2><span>{{ projects | length }}</span></div>
+    <div class="portal-panel-heading"><h2 id="available-projects" tabindex="-1">Проекты</h2><span>{{ projects | length }}</span></div>
     {% if user.server_admin %}
     <details class="home-project-create" {% if project_error %}open{% endif %}>
       <summary class="secondary">Создать проект</summary>
@@ -70,7 +60,6 @@
     {% endif %}
   </section>
   <section id="latest-runs" class="panel workspace-activity" aria-labelledby="recent-title">
-    {% if assembly %}<span class="layout-label layout-label-runs" aria-hidden="true">Обследования</span>{% endif %}
     <div class="portal-panel-heading"><h2 id="recent-title">Последние обследования</h2></div>
     {% if runs %}
     <ul class="workspace-list">

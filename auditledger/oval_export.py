@@ -1,4 +1,4 @@
-"""Export a saved node report using the normalized results stored by AuditLedger."""
+"""Экспортирует сохранённый отчёт узла, используя нормализованные результаты, хранящиеся в AuditLedger."""
 
 import os
 import re

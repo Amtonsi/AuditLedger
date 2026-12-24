@@ -1,0 +1,524 @@
+use std::net::{IpAddr, SocketAddr};
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, Request, State},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header, uri::Authority},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::get,
+};
+use serde_json::json;
+
+include!(concat!(env!("OUT_DIR"), "/asset_manifest.rs"));
+
+pub(crate) fn smoke_assets() -> Result<usize, String> {
+    if ASSETS.is_empty()
+        || ASSETS.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+        || ASSETS
+            .iter()
+            .any(|(name, data)| data.is_empty() || name.starts_with('/') || name.contains(".."))
+    {
+        return Err("Embedded static assets are missing or invalid".into());
+    }
+    Ok(ASSETS.len())
+}
+
+pub async fn serve(address: SocketAddr, database: bool) -> std::io::Result<()> {
+    if !address.ip().is_loopback() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "The Rust preview requires a loopback address",
+        ));
+    }
+    let agent = crate::agent_tls::AgentConfiguration::from_environment(address)?;
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    let agents = match agent {
+        Some(configuration) => {
+            let primary = crate::agent_tls::AgentListener::bind(
+                configuration.address,
+                &configuration.certificates,
+            )
+            .await?;
+            let fallback = match configuration.fallback_port {
+                Some(port) => Some(
+                    crate::agent_tls::AgentListener::bind(
+                        SocketAddr::new(configuration.address.ip(), port),
+                        &configuration.certificates,
+                    )
+                    .await?,
+                ),
+                None => None,
+            };
+            Some((primary, fallback))
+        }
+        None => None,
+    };
+    let mode = if database { "server" } else { "preview" };
+    println!(
+        "AuditLedger Rust {mode} listening on {}",
+        listener.local_addr()?
+    );
+    if let Some((primary, fallback)) = &agents {
+        println!(
+            "AuditLedger Rust agent HTTPS listening on {}",
+            primary.socket_addr()?
+        );
+        if let Some(fallback) = fallback {
+            println!(
+                "AuditLedger Rust agent HTTPS fallback listening on {}",
+                fallback.socket_addr()?
+            );
+        }
+    }
+    let web = axum::serve(
+        listener,
+        router_with_mode(address.ip(), database)
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    });
+    match agents {
+        None => web.await,
+        Some((primary, fallback)) => {
+            let primary = serve_agent(primary);
+            if let Some(fallback) = fallback {
+                let fallback = serve_agent(fallback);
+                tokio::select! { result = web => result, result = primary => result, result = fallback => result }
+            } else {
+                tokio::select! { result = web => result, result = primary => result }
+            }
+        }
+    }
+}
+
+async fn serve_agent(listener: crate::agent_tls::AgentListener) -> std::io::Result<()> {
+    axum::serve(
+        listener,
+        crate::web_auth::agent_routes()
+            .into_make_service_with_connect_info::<crate::agent_tls::AgentConnection>(),
+    )
+    .with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+}
+
+#[cfg(test)]
+fn router(bind_ip: IpAddr) -> Router {
+    router_with_mode(bind_ip, false)
+}
+
+fn production_readiness() -> Result<(), crate::auth::AuthError> {
+    crate::snapshot_storage::load_key(false)?;
+    crate::protected_files::check_configuration()?;
+    let mut database = crate::db::connect_from_environment()?;
+    let mut transaction = database.transaction()?;
+    transaction.query_opt("SELECT name FROM catalog_sources LIMIT 1", &[])?;
+    let required = crate::mfa::required(&mut transaction)?;
+    let have_factors = transaction
+        .query_opt("SELECT 1 FROM account_mfa LIMIT 1", &[])?
+        .is_some();
+    drop(transaction);
+    crate::mfa::check_key(required || have_factors)
+}
+
+fn router_with_mode(bind_ip: IpAddr, database: bool) -> Router {
+    let routes = if database {
+        crate::web_auth::routes()
+    } else {
+        Router::new().route("/", get(login_page)).route(
+            "/login",
+            get(|| async { Redirect::to("/") }).post(login_unavailable),
+        )
+    };
+    routes
+        .route("/healthz", get(|| async { Json(json!({"status": "ok"})) }))
+        .route(
+            "/readyz",
+            get(move || async move {
+                let ready = database
+                    && tokio::task::spawn_blocking(production_readiness)
+                        .await
+                        .is_ok_and(|result| result.is_ok());
+                let status = if ready {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                };
+                (
+                    status,
+                    Json(json!({"status": if ready { "ready" } else { "unavailable" }})),
+                )
+            }),
+        )
+        .route(
+            "/favicon.ico",
+            get(|| async { Redirect::permanent("/static/icons/shield-check.svg") }),
+        )
+        .route("/static/{*name}", get(asset))
+        .fallback(not_found)
+        .layer(middleware::from_fn_with_state(bind_ip, guard))
+}
+
+async fn guard(State(bind_ip): State<IpAddr>, request: Request, next: Next) -> Response {
+    let request_hosts = request.headers().get_all(header::HOST);
+    let mut hosts = request_hosts.iter();
+    let host = hosts.next().and_then(|value| value.to_str().ok());
+    let valid_host = hosts.next().is_none()
+        && host.is_some_and(|value| {
+            !value.contains('@')
+                && value.parse::<Authority>().is_ok_and(|authority| {
+                    let host = authority.host();
+                    host.eq_ignore_ascii_case("localhost")
+                        || host
+                            .trim_start_matches('[')
+                            .trim_end_matches(']')
+                            .parse::<IpAddr>()
+                            .is_ok_and(|ip| {
+                                ip == bind_ip
+                                    || ip == IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                                    || ip == IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                            })
+                })
+        });
+    let mut response = match host.filter(|_| valid_host) {
+        None => (StatusCode::BAD_REQUEST, "Invalid host header").into_response(),
+        Some(host) if !allowed_origin(request.method(), request.headers(), host) => (
+            StatusCode::FORBIDDEN,
+            Json(json!({"detail": "Недопустимый источник запроса"})),
+        )
+            .into_response(),
+        Some(_) => next.run(request).await,
+    };
+    let headers = response.headers_mut();
+    for (name, value) in [
+        ("referrer-policy", "same-origin"),
+        ("cache-control", "no-store"),
+        ("x-content-type-options", "nosniff"),
+        ("x-frame-options", "DENY"),
+        (
+            "permissions-policy",
+            "camera=(), microphone=(), geolocation=(), payment=()",
+        ),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(concat!(
+            "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; ",
+            "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+        )));
+    response
+}
+
+fn allowed_origin(method: &Method, headers: &HeaderMap, host: &str) -> bool {
+    if !matches!(
+        *method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
+        return true;
+    }
+    if headers
+        .get("sec-fetch-site")
+        .is_some_and(|value| value == "cross-site")
+    {
+        return false;
+    }
+    let all = headers.get_all(header::ORIGIN);
+    let mut origins = all.iter();
+    let Some(origin) = origins.next() else {
+        return true;
+    };
+    // Этот слушатель использует HTTP на loopback. Ожидаемый источник (origin) вычисляется из проверенного заголовка Host.
+    origins.next().is_none() && origin.as_bytes() == format!("http://{host}").as_bytes()
+}
+
+const LOGIN_UNAVAILABLE: &str = "В предварительной версии вход ещё недоступен.";
+
+async fn login_page() -> Response {
+    html(
+        crate::templates::login(Some(LOGIN_UNAVAILABLE)),
+        StatusCode::OK,
+        true,
+    )
+}
+
+pub(crate) fn html(result: Result<String, String>, code: StatusCode, portal: bool) -> Response {
+    match result {
+        Ok(page) => (
+            code,
+            [(
+                header::CONTENT_SECURITY_POLICY,
+                if portal {
+                    concat!(
+                        "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; ",
+                        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'; ",
+                        "script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'"
+                    )
+                } else {
+                    concat!(
+                        "default-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; ",
+                        "form-action 'self'; base-uri 'none'; frame-ancestors 'none'; ",
+                        "script-src 'self'; connect-src 'self'"
+                    )
+                },
+            )],
+            Html(page),
+        )
+            .into_response(),
+        Err(error) => {
+            eprintln!("Template rendering failed: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn login_unavailable() -> impl IntoResponse {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"detail": LOGIN_UNAVAILABLE})),
+    )
+}
+
+async fn asset(Path(name): Path<String>) -> Response {
+    let Ok(index) = ASSETS.binary_search_by(|entry| entry.0.cmp(name.as_str())) else {
+        return not_found().await.into_response();
+    };
+    let (_, content) = ASSETS[index];
+    let media_type = match name.rsplit_once('.').map(|(_, extension)| extension) {
+        Some("css") => "text/css; charset=utf-8",
+        Some("js") => "text/javascript; charset=utf-8",
+        Some("png") => "image/png",
+        Some("svg") => "image/svg+xml",
+        Some("ttf") => "font/ttf",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("wasm") => "application/wasm",
+        _ => "application/octet-stream",
+    };
+    (
+        [(header::CONTENT_TYPE, media_type)],
+        Bytes::from_static(content),
+    )
+        .into_response()
+}
+
+async fn not_found() -> impl IntoResponse {
+    (StatusCode::NOT_FOUND, Json(json!({"detail": "Not Found"})))
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::{Body, to_bytes};
+    use tower::ServiceExt;
+
+    use super::*;
+
+    async fn request(path: &str, host: &str) -> Response {
+        router(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+            .oneshot(
+                Request::builder()
+                    .uri(path)
+                    .header(header::HOST, host)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn preserves_asset_bytes_and_limits_paths_to_embedded_files() {
+        let response = request("/static/app.css", "localhost:8080").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "text/css; charset=utf-8"
+        );
+        assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(
+            &bytes[..],
+            include_bytes!("../../auditledger/static/app.css")
+        );
+        assert_eq!(
+            request("/static/%2e%2e/Cargo.toml", "localhost")
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
+    async fn distinguishes_liveness_from_readiness_and_rejects_external_hosts() {
+        assert_eq!(
+            request("/healthz", "[::1]:8080").await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            request("/readyz", "localhost").await.status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            request("/healthz", "example.com").await.status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+
+    #[tokio::test]
+    async fn renders_live_supernova_without_enabling_authentication() {
+        let response = request("/", "localhost").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(
+            response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains("'wasm-unsafe-eval'")
+        );
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let html = std::str::from_utf8(&bytes).unwrap().replace("&#x2f;", "/");
+        for expected in [
+            "Вход в AuditLedger",
+            "/static/app.css",
+            "/static/login.js",
+            "/static/sentinel.js",
+            "portal-star",
+            "portal-canvas",
+            "portal-remnant",
+            "data-supernova",
+        ] {
+            assert!(html.contains(expected), "Missing {expected}");
+        }
+        assert!(html.contains(LOGIN_UNAVAILABLE));
+        for asset in [
+            "/static/app.css",
+            "/static/login.js",
+            "/static/sentinel.js",
+            "/static/supernova.js",
+            "/static/supernova.wasm",
+            "/static/star-renderer.js",
+        ] {
+            assert_eq!(request(asset, "localhost").await.status(), StatusCode::OK);
+        }
+
+        let response = router(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST))
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/login")
+                    .header(header::HOST, "localhost")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["detail"], LOGIN_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the isolated PostgreSQL fixture and native age binary"]
+    async fn production_readiness_checks_schema_and_required_key_material() {
+        struct Restore(Vec<(&'static str, Option<std::ffi::OsString>)>);
+        impl Restore {
+            fn set(&mut self, name: &'static str, value: impl Into<std::ffi::OsString>) {
+                self.0.push((name, std::env::var_os(name)));
+                unsafe {
+                    std::env::set_var(name, value.into());
+                }
+            }
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                for (name, value) in self.0.drain(..).rev() {
+                    if let Some(value) = value {
+                        unsafe {
+                            std::env::set_var(name, value);
+                        }
+                    } else {
+                        unsafe {
+                            std::env::remove_var(name);
+                        }
+                    }
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join(format!("readiness-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let snapshots = root.join("snapshots.key");
+        std::fs::write(&snapshots, [42u8; 32]).unwrap();
+        let mfa = root.join("mfa.key");
+        std::fs::write(&mfa, [43u8; 32]).unwrap();
+        let recipients = root.join("recipients.txt");
+        std::fs::write(&recipients, format!("age1{}\n", "q".repeat(58))).unwrap();
+        let age = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/age/bin/age/age.exe")
+            .canonicalize()
+            .unwrap();
+        let mut restore = Restore(Vec::new());
+        restore.set("AUDIT_INVENTORY_ENCRYPTION_KEY_FILE", snapshots.as_os_str());
+        restore.set("AUDIT_INVENTORY_ENCRYPTION_REQUIRED", "1");
+        restore.set("AUDIT_EXPORT_RECIPIENTS_FILE", recipients.as_os_str());
+        restore.set("AUDIT_EXPORT_ENCRYPTION_REQUIRED", "1");
+        restore.set("AUDIT_AGE_BINARY", age.as_os_str());
+        restore.set("AUDIT_ADMIN_MFA_REQUIRED", "0");
+        restore.set("AUDIT_MFA_KEY_FILE", mfa.as_os_str());
+        tokio::task::spawn_blocking(|| crate::db::migrate(false))
+            .await
+            .unwrap()
+            .unwrap();
+        let request = || {
+            Request::builder()
+                .uri("/readyz")
+                .header(header::HOST, "localhost")
+                .body(Body::empty())
+                .unwrap()
+        };
+        let response = router_with_mode(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), true)
+            .oneshot(request())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&body).unwrap()["status"],
+            "ready"
+        );
+        std::fs::remove_file(&snapshots).unwrap();
+        let response = router_with_mode(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), true)
+            .oneshot(request())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        drop(restore);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn refuses_cross_site_and_ambiguous_origins() {
+        let mut request = HeaderMap::new();
+        request.insert(
+            header::ORIGIN,
+            HeaderValue::from_static("http://localhost:8080"),
+        );
+        assert!(allowed_origin(&Method::POST, &request, "localhost:8080"));
+        assert!(!allowed_origin(&Method::POST, &request, "localhost:8081"));
+        request.append(
+            header::ORIGIN,
+            HeaderValue::from_static("http://localhost:8080"),
+        );
+        assert!(!allowed_origin(&Method::POST, &request, "localhost:8080"));
+        request.remove(header::ORIGIN);
+        request.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(!allowed_origin(&Method::POST, &request, "localhost:8080"));
+        assert!(allowed_origin(&Method::GET, &request, "localhost:8080"));
+    }
+}

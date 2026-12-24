@@ -1,5 +1,7 @@
-$ErrorActionPreference='Stop'
+﻿$ErrorActionPreference='Stop'
 $ProgressPreference='SilentlyContinue'
+$computerName = (Get-CimInstance Win32_OperatingSystem).CSName
+if (-not $computerName) { $computerName = $env:COMPUTERNAME }
 $missing=[System.Collections.Generic.List[string]]::new()
 $native=@{}
 $cim=@{}
@@ -107,5 +109,5 @@ $records=@(foreach ($sid in @($native.Keys)+@($cim.Keys) | Sort-Object -Unique) 
     }
 })
 $status=if (-not $records.Count -and $missing.Count) {'unavailable'} elseif ($missing.Count) {'partial'} else {'collected'}
-@{host=$env:COMPUTERNAME; local_accounts=@{status=$status;
+@{host=$computerName; local_accounts=@{status=$status;
   value=@{accounts=$records;groups=@($groups.Values | Sort-Object { $_.name });missing=$missing.ToArray()}}}

@@ -1,0 +1,362 @@
+use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
+use crate::{auth::AuthError, oval_export::TextPdfItem, task_compare::SavedRun};
+
+fn context(delta: &Value, older: &SavedRun, newer: &SavedRun) -> Result<Value, AuthError> {
+    let coverage_labels = serde_json::from_str::<Value>(crate::coverage::STATUSES)
+        .map_err(|_| AuthError::Unavailable)?
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, value)| (key, value[1].clone()))
+        .collect::<Map<_, _>>();
+    let coverage_labels = if delta["managed"] == true {
+        let mut labels = coverage_labels;
+        for (key, value) in [
+            ("complete", "Собрано"),
+            ("partial", "Собрано частично"),
+            ("unavailable", "Служба недоступна"),
+            ("denied", "Доступ отклонён"),
+            ("untrusted", "Подлинность узла не подтверждена"),
+            ("timeout", "Истекло время сбора"),
+            ("failed", "Ошибка сбора"),
+        ] {
+            labels.insert(key.into(), json!(value));
+        }
+        labels
+    } else {
+        coverage_labels
+    };
+    let mut sources = BTreeMap::new();
+    for row in delta["findings"].as_array().into_iter().flatten() {
+        for side in ["before", "after"] {
+            let evidence = &row[format!("{side}_provenance")];
+            if let Some(id) = evidence["id"].as_str() {
+                sources.insert(id.to_string(), evidence.clone());
+            }
+        }
+    }
+    Ok(json!({
+        "delta":delta, "older":older, "newer":newer,
+        "sources":sources.into_values().collect::<Vec<_>>(),
+        "statuses":crate::reports::comparison_labels(), "coverage_labels":coverage_labels,
+        "empty_findings":if delta["paired"].as_u64().unwrap_or(0) > 0 {
+            "В сопоставленных данных изменений находок не обнаружено."
+        } else {
+            "В сохранённых данных нет сопоставимых пар снимков или отчётов."
+        },
+    }))
+}
+
+pub(crate) fn render(
+    delta: &Value,
+    older: &SavedRun,
+    newer: &SavedRun,
+    format: &str,
+) -> Result<(Vec<u8>, &'static str), AuthError> {
+    let context = context(delta, older, newer)?;
+    match format {
+        "html" => Ok((
+            crate::templates::render(
+                "task_compare_export.html",
+                minijinja::Value::from_serialize(context),
+            )?
+            .into_bytes(),
+            "text/html",
+        )),
+        "pdf" => Ok((render_pdf(&context)?, "application/pdf")),
+        _ => Err(AuthError::InvalidInput(
+            "Выберите формат PDF или HTML.".into(),
+        )),
+    }
+}
+
+fn coverage_label(context: &Value, value: &Value) -> String {
+    let status = value.as_str().unwrap_or("");
+    if status.is_empty() {
+        "Нет данных".into()
+    } else {
+        context["coverage_labels"][status]
+            .as_str()
+            .unwrap_or(status)
+            .to_string()
+    }
+}
+
+fn dash(value: &Value) -> &str {
+    value
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .unwrap_or("—")
+}
+
+fn timestamp_seconds(value: &Value) -> String {
+    let value = value.as_str().unwrap_or("");
+    chrono::DateTime::parse_from_rfc3339(value)
+        .map(|timestamp| timestamp.format("%Y-%m-%dT%H:%M:%S%:z").to_string())
+        .unwrap_or_else(|_| crate::templates::isoformat(value, true))
+}
+
+fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
+    let delta = &context["delta"];
+    let older = &context["older"];
+    let newer = &context["newer"];
+    let mut items = Vec::new();
+    for (label, run) in [("Ранний запуск", older), ("Поздний запуск", newer)]
+    {
+        let created_at = timestamp_seconds(&run["created_at"]);
+        items.push(TextPdfItem::Text(format!(
+            "{label} · {} · {} · {}",
+            run["name"].as_str().unwrap_or(""),
+            created_at,
+            run["id"].as_str().unwrap_or("")
+        )));
+    }
+    if delta["paired"].as_u64().unwrap_or(0) > 0
+        || !delta["findings"].as_array().is_none_or(Vec::is_empty)
+    {
+        items.push(TextPdfItem::Text(
+            ["introduced", "resolved", "inconclusive", "persistent"]
+                .into_iter()
+                .map(|status| {
+                    format!(
+                        "{} {}",
+                        context["statuses"][status][1].as_str().unwrap_or(status),
+                        delta["oval"][status].as_u64().unwrap_or(0)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" · "),
+        ));
+    }
+    if delta["same_scope"] != true {
+        items.push(TextPdfItem::Text(
+            "Области или параметры запусков различаются.".into(),
+        ));
+    }
+    if delta["complete"] != true {
+        items.push(TextPdfItem::Text(
+            "Один из запусков содержит неполные данные об области проверки.".into(),
+        ));
+    }
+    if let Some(skipped) = delta["skipped"].as_u64().filter(|skipped| *skipped > 0) {
+        items.push(TextPdfItem::Text(format!(
+            "Пар с отсутствующими или несопоставимыми данными · {skipped}"
+        )));
+    }
+    let nodes = delta["nodes"].as_array().cloned().unwrap_or_default();
+    if !nodes.is_empty() {
+        items.push(TextPdfItem::Section("Изменения покрытия".into()));
+        items.push(TextPdfItem::Table {
+            columns: ["Узел", "Ранний запуск", "Поздний запуск"]
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            rows: nodes
+                .iter()
+                .map(|row| {
+                    vec![
+                        row["asset"].as_str().unwrap_or("").to_string(),
+                        coverage_label(context, &row["before"]),
+                        coverage_label(context, &row["after"]),
+                    ]
+                })
+                .collect(),
+            widths: vec![118.0, 189.0, 189.0],
+        });
+    }
+    items.push(TextPdfItem::Section("Изменения находок".into()));
+    let findings = delta["findings"].as_array().cloned().unwrap_or_default();
+    if findings.is_empty() {
+        items.push(TextPdfItem::Text(
+            context["empty_findings"].as_str().unwrap_or("").to_string(),
+        ));
+    } else {
+        let rows = findings
+            .iter()
+            .map(|row| {
+                let references = row["references"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let identification = if references.is_empty() {
+                    row["id"].as_str().unwrap_or("")
+                } else {
+                    &references
+                };
+                let versions = format!(
+                    "{} → {}",
+                    dash(&row["before_version"]),
+                    dash(&row["after_version"])
+                );
+                let finding = format!(
+                    "{}\n{}\n{}",
+                    identification,
+                    row["title"]
+                        .as_str()
+                        .unwrap_or_else(|| row["id"].as_str().unwrap_or("")),
+                    versions
+                );
+                let result = format!(
+                    "{}\n{}",
+                    context["statuses"][row["status"].as_str().unwrap_or("")][1]
+                        .as_str()
+                        .unwrap_or(""),
+                    row["reason"].as_str().unwrap_or("")
+                );
+                let ids = ["before", "after"]
+                    .into_iter()
+                    .map(|side| {
+                        row[format!("{side}_provenance")]["id"]
+                            .as_str()
+                            .unwrap_or("—")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                vec![
+                    row["asset"].as_str().unwrap_or("").to_string(),
+                    finding,
+                    result,
+                    ids,
+                ]
+            })
+            .collect();
+        items.push(TextPdfItem::Table {
+            columns: [
+                "Узел",
+                "Находка и версии",
+                "Результат и основание",
+                "Идентификаторы источников",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            rows,
+            widths: vec![80.0, 132.0, 140.0, 144.0],
+        });
+    }
+    if delta["finding_count"].as_u64().unwrap_or(0) > findings.len() as u64 {
+        items.push(TextPdfItem::Text(format!(
+            "Показано {} из {} изменений.",
+            findings.len(),
+            delta["finding_count"].as_u64().unwrap_or(0)
+        )));
+    }
+    let sources = context["sources"].as_array().cloned().unwrap_or_default();
+    if !sources.is_empty() {
+        items.push(TextPdfItem::Section("Происхождение данных".into()));
+        for item in sources {
+            let rule = item["revisions"]
+                .as_object()
+                .into_iter()
+                .flat_map(|rows| rows.iter())
+                .filter(|(_, revision)| revision.as_str().is_some_and(|value| !value.is_empty()))
+                .map(|(name, revision)| {
+                    format!(
+                        "{} {}",
+                        name.to_uppercase(),
+                        revision.as_str().unwrap_or("")
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let fields = [
+                item["id"].clone(),
+                item["captured_at"].clone(),
+                item["sha256"].clone(),
+                item["origin_id"].clone(),
+                json!(rule),
+            ];
+            items.push(TextPdfItem::Text(
+                fields
+                    .into_iter()
+                    .filter(|value| value.as_str().is_some_and(|value| !value.is_empty()))
+                    .map(|value| value.as_str().unwrap_or("").to_string())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            ));
+        }
+    }
+    items
+}
+
+fn render_pdf(context: &Value) -> Result<Vec<u8>, AuthError> {
+    crate::oval_export::render_text_pdf_blocks("Сравнение запусков AuditLedger", pdf_items(context))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(id: &str, name: &str) -> SavedRun {
+        SavedRun {
+            id: id.into(),
+            task_id: "task".into(),
+            created_at: chrono::DateTime::parse_from_rfc3339("2026-12-17T03:04:05.123456Z")
+                .unwrap()
+                .with_timezone(&chrono::Utc),
+            name: name.into(),
+            payload: json!({}),
+            result: json!({}),
+        }
+    }
+
+    #[test]
+    fn pdf_uses_seconds_tables_unknown_statuses_and_provenance() {
+        let older = run("old", "Ранний");
+        let newer = run("new", "Поздний");
+        let delta = json!({
+            "managed":true, "same_scope":true, "complete":true, "paired":1, "skipped":0,
+            "finding_count":1, "oval":{"resolved":1},
+            "nodes":[{"asset":"192.0.2.10", "before":"mystery", "after":null}],
+            "findings":[{
+                "asset":"192.0.2.10", "id":"CVE-2099-0050", "references":["CVE-2099-0050"],
+                "title":"Эталон", "status":"resolved", "reason":"Записана исправленная версия",
+                "before_version":"1.1", "after_version":"1.2",
+                "before_provenance":{"id":"snapshot-old", "sha256":"a".repeat(64), "captured_at":"2026-12-01T00:00:00Z", "revisions":{"cve":"one"}},
+                "after_provenance":{"id":"snapshot-new", "sha256":"b".repeat(64), "captured_at":"2026-12-02T00:00:00Z", "revisions":{"cve":"two"}}
+            }]
+        });
+        let context = context(&delta, &older, &newer).unwrap();
+        let items = pdf_items(&context);
+        let first_text = match &items[0] {
+            TextPdfItem::Text(value) => value,
+            _ => panic!("run metadata must be text"),
+        };
+        assert!(
+            first_text.contains("2026-12-17T03:04:05+00:00"),
+            "{first_text}"
+        );
+        assert!(!first_text.contains("123456"), "{first_text}");
+        let tables = items
+            .iter()
+            .filter_map(|item| match item {
+                TextPdfItem::Table { columns, rows, .. } => Some((columns, rows)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tables.len(), 2);
+        assert_eq!(tables[0].0, &["Узел", "Ранний запуск", "Поздний запуск"]);
+        assert_eq!(tables[0].1[0][1], "mystery");
+        assert_eq!(tables[0].1[0][2], "Нет данных");
+        assert_eq!(
+            tables[1].0,
+            &[
+                "Узел",
+                "Находка и версии",
+                "Результат и основание",
+                "Идентификаторы источников"
+            ]
+        );
+        assert!(tables[1].1[0][1].contains("1.1 → 1.2"));
+        assert!(tables[1].1[0][2].contains("Записана исправленная версия"));
+        assert_eq!(tables[1].1[0][3], "snapshot-old → snapshot-new");
+        let pdf = render_pdf(&context).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+    }
+}

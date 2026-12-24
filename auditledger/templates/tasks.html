@@ -127,7 +127,7 @@
     </label>
     <label>Формат<select name="format"><option value="pdf">PDF</option><option value="html">HTML</option></select></label>
     <button class="secondary">{{ "Скачать зашифрованный отчёт" if report_encryption_required() else "Скачать по шаблону" }}</button>
-    {% if report_encryption_available() and not report_encryption_required() %}<button class="secondary" name="encrypted" value="1">Скачать с шифрованием</button>{% endif %}
+    {% if report_encryption_available() and not report_encryption_required() %}<button class="secondary" name="encrypted" value="true">Скачать с шифрованием</button>{% endif %}
   </form>
   {% endif %}
   {% if selected.result.managed_inventory %}
@@ -310,7 +310,7 @@
           <p>Задание исчезнет из списка. История запусков и отчёты сохранятся.</p>
           <form method="post" action="{{ path }}/{{ task.id }}/delete">
             <input type="hidden" name="csrf" value="{{ user.csrf }}">
-            <button class="secondary" name="confirmed" value="1">Подтвердить удаление</button>
+            <button class="secondary" name="confirmed" value="true">Подтвердить удаление</button>
           </form>
         </details>
         {% endif %}

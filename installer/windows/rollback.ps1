@@ -64,8 +64,8 @@ if ($hasData) {
     $shutdownLog = Join-Path $data 'rollback-stop.log'
     $shutdown = Start-Process -FilePath $powershell -ArgumentList $arguments -WindowStyle Hidden -PassThru -Wait -RedirectStandardError $shutdownLog
     if ($shutdown.ExitCode -ne 0) { throw "Could not stop the components created by this attempt (code $($shutdown.ExitCode)). See $shutdownLog." }
-    $ownedExecutables = (Join-Path $program 'python\python.exe'), (Join-Path $program 'audit-worker.exe')
-    Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='audit-worker.exe'" |
+    $ownedExecutables = (Join-Path $program 'auditledger-server.exe'), (Join-Path $program 'audit-worker.exe'), (Join-Path $program 'postgres\bin\postgres.exe')
+    Get-CimInstance Win32_Process -Filter "Name='auditledger-server.exe' OR Name='audit-worker.exe' OR Name='postgres.exe'" |
         Where-Object ExecutablePath -In $ownedExecutables |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 

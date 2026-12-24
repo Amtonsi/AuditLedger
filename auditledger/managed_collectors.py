@@ -1,4 +1,4 @@
-"""Fixed read-only inventory probes for authenticated management sessions."""
+"""Фиксированные инвентаризационные запросы только для чтения в аутентифицированных сеансах управления."""
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -233,15 +233,15 @@ $probe = [ScriptBlock]::Create($data.probe)
 def windows_ssh_command(profile, script=None, *, file_walk=None):
     import base64
 
-    # Use a local pipe on Windows to avoid depending on delivery of SSH stdin.
+    # Использовать локальный канал в Windows, чтобы не зависеть от передачи stdin по SSH.
     payload = json.dumps(windows_probe(profile, script, file_walk=file_walk), ensure_ascii=False).encode("utf-8")
     argument = base64.b64encode(gzip.compress(payload, mtime=0)).decode("ascii")
     launcher = "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand " + encoded(WINDOWS_SSH)
     command = f'cmd.exe /d /s /c "echo {argument} | {launcher}"'
     if len(command) <= 8000:
         return command, None
-    # cmd.exe cannot carry a complete probe beyond its command-line limit.
-    # The same receiver accepts its compressed request on SSH stdin instead.
+    # cmd.exe не может вместить полный сценарий проверки из-за ограничения длины командной строки.
+    # Тот же приёмник вместо этого принимает сжатый запрос через stdin по SSH.
     return launcher, (argument + "\n").encode("ascii")
 
 
@@ -357,7 +357,7 @@ def _ed25519_key(value):
 
 @contextmanager
 def _ssh_pin_lock(path):
-    # Independent scheduler processes must not rotate the same file concurrently.
+    # Независимые процессы планировщика не должны одновременно выполнять ротацию одного и того же файла.
     lock = path.with_name(f".{path.name}.lock")
     with lock.open("a+b") as stream:
         try:
