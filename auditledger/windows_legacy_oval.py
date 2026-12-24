@@ -1,4 +1,4 @@
-"""Evaluate Microsoft file-version evidence for legacy Windows through OVAL."""
+"""Оценивает через OVAL сведения о версиях файлов Microsoft для устаревших версий Windows."""
 
 import re
 from ntpath import isabs, normcase

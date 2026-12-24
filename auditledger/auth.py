@@ -201,7 +201,7 @@ def set_idle_minutes(db, actor, minutes):
     previous = db.execute("SELECT minutes FROM session_idle_policy WHERE singleton FOR UPDATE").fetchone()["minutes"]
     if minutes == previous:
         return
-    # Drop sessions past either deadline so lengthening a policy cannot restore access.
+    # Удалять сеансы после любого из двух сроков, чтобы продление политики не восстанавливало доступ.
     db.execute("DELETE FROM sessions WHERE last_seen_at <= now() - make_interval(mins => %s)",
                (min(previous, minutes),))
     db.execute("UPDATE session_idle_policy SET minutes = %s WHERE singleton", (minutes,))

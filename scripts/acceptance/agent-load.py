@@ -1,4 +1,4 @@
-"""Measure agent intake and authenticated page latency on a disposable loopback server."""
+"""Измеряет приём данных агентами и задержку аутентифицированных страниц на одноразовом loopback-сервере."""
 
 import argparse
 import gzip

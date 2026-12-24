@@ -1,5 +1,7 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$computerName = (Get-CimInstance Win32_OperatingSystem).CSName
+if (-not $computerName) { $computerName = $env:COMPUTERNAME }
 $root=$env:windir
 $folders=@($root,"$root\System32","$root\SysWOW64","$root\System32\drivers","$root\System32\wbem",
            "$root\System32\OpenSSH","$root\System32\WindowsPowerShell\v1.0","$root\Temp")
@@ -48,4 +50,4 @@ $fileFacts=@(foreach ($path in $tracked) {
           signature=[string]$signature.Status}
     } catch {@{path=$full;status='unavailable'}}
 })
-@{host=$env:COMPUTERNAME;system_files=@{status='collected';value=@{folders=$folderFacts;files=$fileFacts}}}
+@{host=$computerName;system_files=@{status='collected';value=@{folders=$folderFacts;files=$fileFacts}}}

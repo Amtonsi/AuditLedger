@@ -1,4 +1,4 @@
-//! Match published Windows build ranges to a collected build.
+//! Сопоставляет опубликованные диапазоны сборок Windows со сборкой, полученной при сборе данных.
 
 use std::collections::BTreeMap;
 use std::ffi::{CString, c_char};
@@ -69,7 +69,12 @@ fn match_range<'a>(row: &'a Value, installed: Version, unknown: &'a Value) -> Op
         return (lower == installed).then_some((
             base_status,
             2,
-            Range { from, until: from, inclusive: true, exact: Some(true) },
+            Range {
+                from,
+                until: from,
+                inclusive: true,
+                exact: Some(true),
+            },
             false,
         ));
     };
@@ -86,7 +91,19 @@ fn match_range<'a>(row: &'a Value, installed: Version, unknown: &'a Value) -> Op
 
     let mut changes: BTreeMap<Version, (&str, &Value)> = BTreeMap::new();
     if let Some(transitions) = record.get("changes") {
-        let invalid = || (unknown, 1, Range { from, until, inclusive, exact: None }, true);
+        let invalid = || {
+            (
+                unknown,
+                1,
+                Range {
+                    from,
+                    until,
+                    inclusive,
+                    exact: None,
+                },
+                true,
+            )
+        };
         let Some(transitions) = transitions.as_array() else {
             return Some(invalid());
         };
@@ -95,13 +112,15 @@ fn match_range<'a>(row: &'a Value, installed: Version, unknown: &'a Value) -> Op
                 return Some(invalid());
             };
             let status = transition.get("status").unwrap_or(unknown);
-            let Some(at) =
-                version(text).filter(|at| lower <= *at && (*at < upper || inclusive && *at == upper))
+            let Some(at) = version(text)
+                .filter(|at| lower <= *at && (*at < upper || inclusive && *at == upper))
             else {
                 return Some(invalid());
             };
             if !matches!(status.as_str(), Some("affected" | "unaffected" | "unknown"))
-                || changes.get(&at).is_some_and(|(_, previous)| *previous != status)
+                || changes
+                    .get(&at)
+                    .is_some_and(|(_, previous)| *previous != status)
             {
                 return Some(invalid());
             }
@@ -140,11 +159,11 @@ fn encode_results(input: &Input) -> serde_json::Result<Vec<u8>> {
     serde_json::to_vec(&results)
 }
 
-/// Evaluate a UTF-8 JSON batch. A null result signals that the caller must fall back.
+/// Обрабатывает пакет JSON в UTF-8. Результат null означает, что вызывающая сторона должна выполнить резервную обработку.
 ///
-/// # Safety
-/// `data` must be readable for `len` bytes for the duration of this call.
-/// Release a non-null result once using `audit_windows_ranges_free_v1`.
+/// # Безопасность
+/// `data` должен быть доступен для чтения `len` байт на протяжении этого вызова.
+/// Освободите ненулевой результат один раз с помощью `audit_windows_ranges_free_v1`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn audit_windows_ranges_v1(data: *const u8, len: usize) -> *mut c_char {
     if data.is_null() || len > MAX_INPUT {
@@ -153,17 +172,19 @@ pub unsafe extern "C" fn audit_windows_ranges_v1(data: *const u8, len: usize) ->
     catch_unwind(|| {
         let bytes = unsafe { slice::from_raw_parts(data, len) };
         let input = serde_json::from_slice(bytes).ok()?;
-        CString::new(encode_results(&input).ok()?).ok().map(CString::into_raw)
+        CString::new(encode_results(&input).ok()?)
+            .ok()
+            .map(CString::into_raw)
     })
     .ok()
     .flatten()
     .unwrap_or(ptr::null_mut())
 }
 
-/// Release a result from this library.
+/// Освобождает результат, полученный из этой библиотеки.
 ///
-/// # Safety
-/// The pointer must be null or a live, unmodified result from `audit_windows_ranges_v1`.
+/// # Безопасность
+/// Указатель должен быть null или действительным, неизменённым результатом `audit_windows_ranges_v1`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn audit_windows_ranges_free_v1(result: *mut c_char) {
     if !result.is_null() {

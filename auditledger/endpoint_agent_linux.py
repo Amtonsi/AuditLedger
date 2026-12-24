@@ -1,4 +1,4 @@
-"""Collect local Linux inventory on request from a registered AuditLedger server."""
+"""Собирает локальные инвентаризационные данные Linux по запросу зарегистрированного сервера AuditLedger."""
 
 import argparse
 import base64
@@ -23,7 +23,7 @@ TRANSIENT_STATUS = (502, 503, 504)
 
 
 class ChannelUnavailable(OSError):
-    """The server cannot complete this channel request yet."""
+    """Сервер пока не может выполнить этот запрос по каналу."""
 
     def __init__(self, message, retry_after=0):
         super().__init__(message)
@@ -97,7 +97,7 @@ def request(server, context, headers, route, data=None, *, fallback_port=None):
     try:
         return https_request(server, context, headers, route, data)
     except (OSError, EOFError, http.client.IncompleteRead) as error:
-        # TLS certificate validation and HTTP application errors keep their original result.
+        # Проверка сертификата TLS и ошибки HTTP-приложения сохраняют исходный результат.
         if fallback_port is None or not temporary_network_failure(error):
             raise
         delay = getattr(error, "retry_after", 0)

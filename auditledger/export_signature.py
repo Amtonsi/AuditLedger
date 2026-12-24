@@ -1,4 +1,4 @@
-"""Detached Ed25519 signatures for prepared audit exports."""
+"""Отсоединённые подписи Ed25519 для подготовленных экспортов аудита."""
 
 from datetime import datetime, timedelta, timezone
 import os

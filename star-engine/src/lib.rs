@@ -23,15 +23,15 @@ pub extern "C" fn star_scale(seconds: f64) -> f64 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn star_brightness(seconds: f64) -> f64 {
-    let pulse = 0.76 * wave(seconds, BREATH_PERIOD, -1.0)
-        + 0.24 * wave(seconds, CORONA_PERIOD, 0.6);
+    let pulse =
+        0.76 * wave(seconds, BREATH_PERIOD, -1.0) + 0.24 * wave(seconds, CORONA_PERIOD, 0.6);
     0.94 + 0.34 * pulse
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn star_halo(seconds: f64) -> f64 {
-    let pulse = 0.65 * wave(seconds, BREATH_PERIOD, -1.5)
-        + 0.35 * wave(seconds, CORONA_PERIOD, -0.4);
+    let pulse =
+        0.65 * wave(seconds, BREATH_PERIOD, -1.5) + 0.35 * wave(seconds, CORONA_PERIOD, -0.4);
     0.25 + 0.54 * pulse
 }
 

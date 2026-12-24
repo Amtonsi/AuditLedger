@@ -1,0 +1,1538 @@
+use crate::{
+    auth::AuthError,
+    file_inventory, inventory,
+    node_identity::{dns_name, netbios_name},
+    windows_audit, windows_platform,
+};
+use chrono::{DateTime, Utc};
+use serde_json::{Map, Value, json};
+
+fn invalid(message: &str) -> AuthError {
+    AuthError::InvalidInput(message.into())
+}
+
+const LEGACY_SYSTEM_FILES: [&str; 2] = ["System32\\netapi32.dll", "System32\\drivers\\mrxsmb.sys"];
+
+fn preserve_msi_diagnostics(report: &mut Value, supplied: Option<&Value>) {
+    let Some(supplied) = supplied.and_then(Value::as_object) else {
+        return;
+    };
+    if !matches!(
+        supplied.get("status").and_then(Value::as_str),
+        Some("partial" | "unavailable")
+    ) {
+        return;
+    }
+    let Some(target) = report
+        .pointer_mut("/software_coverage/msi")
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+    for (field, allowed) in [
+        ("stage", &["CreateObject", "ProductsEx"][..]),
+        ("fallback", &["Installer.Products"][..]),
+        ("scope", &["machine/current-user"][..]),
+    ] {
+        if supplied
+            .get(field)
+            .and_then(Value::as_str)
+            .is_some_and(|value| allowed.contains(&value))
+        {
+            target.insert(field.into(), supplied[field].clone());
+        }
+    }
+    if supplied
+        .get("hresult")
+        .and_then(Value::as_i64)
+        .is_some_and(|value| value >= i32::MIN as i64 && value <= u32::MAX as i64)
+    {
+        target.insert("hresult".into(), supplied["hresult"].clone());
+    }
+}
+
+fn normalize_registry_section(section: &mut Value, required: &[&str]) {
+    let Some(mut value) = section.get("value").and_then(Value::as_object).cloned() else {
+        return;
+    };
+    let missing = required
+        .iter()
+        .filter(|name| !value.get(**name).is_some_and(Value::is_boolean))
+        .map(|name| json!(name))
+        .collect::<Vec<_>>();
+    let known = required.len() - missing.len();
+    value.insert("missing".into(), Value::Array(missing));
+    section["status"] = json!(if known == required.len() {
+        "collected"
+    } else if known > 0 {
+        "partial"
+    } else {
+        "unavailable"
+    });
+    section["value"] = Value::Object(value);
+}
+
+fn normalize_system_files(section: &mut Value) {
+    let Some(mut value) = section.get("value").and_then(Value::as_object).cloned() else {
+        return;
+    };
+    if value.get("scope").and_then(Value::as_str) != Some("system_sample")
+        || value
+            .get("expected")
+            .and_then(Value::as_array)
+            .is_none_or(|rows| {
+                rows.len() != LEGACY_SYSTEM_FILES.len()
+                    || !rows
+                        .iter()
+                        .zip(LEGACY_SYSTEM_FILES)
+                        .all(|(actual, expected)| actual.as_str() == Some(expected))
+            })
+    {
+        return;
+    }
+    let mut missing = Vec::new();
+    let mut collected = 0;
+    for expected in LEGACY_SYSTEM_FILES {
+        let found = value
+            .get("files")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|row| {
+                row.get("relative_path").and_then(Value::as_str) == Some(expected)
+                    && row
+                        .get("version")
+                        .and_then(Value::as_str)
+                        .is_some_and(|version| !version.trim().is_empty())
+            });
+        if found {
+            collected += 1;
+        } else {
+            missing.push(json!(expected));
+        }
+    }
+    value.insert("missing".into(), Value::Array(missing));
+    section["status"] = json!(if collected == LEGACY_SYSTEM_FILES.len() {
+        "collected"
+    } else if collected > 0 {
+        "partial"
+    } else {
+        "unavailable"
+    });
+    section["value"] = Value::Object(value);
+}
+
+fn normalize_processes(section: &mut Value) {
+    let Some(mut value) = section.get("value").and_then(Value::as_object).cloned() else {
+        return;
+    };
+    let Some(total) = value.get("total").and_then(Value::as_u64) else {
+        return;
+    };
+    let mut entries = value
+        .get("entries")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut missing = Vec::new();
+    let mut not_applicable = Vec::new();
+    for row in &mut entries {
+        let Some(process) = row.as_object_mut() else {
+            continue;
+        };
+        let has_path = process
+            .get("path")
+            .and_then(Value::as_str)
+            .is_some_and(|path| !path.trim().is_empty());
+        if has_path {
+            process.insert("path_status".into(), json!("collected"));
+            continue;
+        }
+        let pid = process.get("pid").cloned().unwrap_or(Value::Null);
+        if matches!(pid.as_u64(), Some(0 | 4)) {
+            process.insert("path_status".into(), json!("not_applicable"));
+            not_applicable.push(pid);
+        } else {
+            process.insert("path_status".into(), json!("unavailable"));
+            missing.push(pid);
+        }
+    }
+    let enumeration = if total == entries.len() as u64 {
+        "complete"
+    } else {
+        "partial"
+    };
+    value.insert("entries".into(), Value::Array(entries));
+    value.insert("enumeration".into(), json!(enumeration));
+    let complete = enumeration == "complete" && missing.is_empty();
+    value.insert("missing_executable_path".into(), Value::Array(missing));
+    value.insert(
+        "executable_path_not_applicable".into(),
+        Value::Array(not_applicable),
+    );
+    section["status"] = json!(if complete { "collected" } else { "partial" });
+    section["value"] = Value::Object(value);
+}
+
+fn normalize_offline_sections(document: Value, xp: bool) -> Value {
+    let mut sections = document.as_object().cloned().unwrap_or_default();
+    if let Some(section) = sections.get_mut("hardware") {
+        let complete = section
+            .get("value")
+            .and_then(Value::as_object)
+            .is_some_and(|value| {
+                ["processors", "disks", "interfaces"]
+                    .iter()
+                    .all(|name| value.get(*name).is_some_and(Value::is_array))
+            });
+        if complete {
+            section["status"] = json!("collected");
+        }
+    }
+    if let Some(section) = sections.get_mut("system_files") {
+        normalize_system_files(section);
+    }
+    if let Some(section) = sections.get_mut("smb") {
+        normalize_registry_section(section, &["server_sign", "client_sign"]);
+    }
+    if let Some(section) = sections.get_mut("remote_desktop") {
+        if xp {
+            if let Some(value) = section.get("value").and_then(Value::as_object).cloned() {
+                let mut value = value;
+                value.insert("nla".into(), json!("not_applicable"));
+                section["value"] = Value::Object(value);
+            }
+            normalize_registry_section(section, &["enabled"]);
+        } else {
+            normalize_registry_section(section, &["enabled", "nla"]);
+        }
+    }
+    if let Some(section) = sections.get_mut("processes") {
+        normalize_processes(section);
+    }
+    Value::Object(sections)
+}
+
+fn text(value: Option<&Value>) -> String {
+    value
+        .and_then(Value::as_str)
+        .map(|value| {
+            value
+                .chars()
+                .map(|ch| {
+                    if ch == ' ' || (!ch.is_control() && !ch.is_whitespace()) {
+                        ch
+                    } else {
+                        ' '
+                    }
+                })
+                .collect::<String>()
+                .trim()
+                .chars()
+                .take(320)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn identity(document: &Value, host: &str) -> Value {
+    let supplied_netbios = netbios_name(document.get("netbios_name").and_then(Value::as_str));
+    json!({"dns_name": dns_name(document.get("dns_name").and_then(Value::as_str)),
+        "netbios_name": if supplied_netbios.is_empty() { netbios_name(Some(host)) } else { supplied_netbios }})
+}
+
+fn expected_name(expected: &str, host: &str, identity: &Value) -> bool {
+    let normalize = |value: &str| {
+        let dns = dns_name(Some(value));
+        if dns.is_empty() {
+            value.trim_end_matches('.').to_lowercase()
+        } else {
+            dns
+        }
+    };
+    let expected_normalized = normalize(expected);
+    let expected_netbios = netbios_name(Some(expected));
+    !expected_normalized.is_empty()
+        && [
+            host,
+            identity["dns_name"].as_str().unwrap_or(""),
+            identity["netbios_name"].as_str().unwrap_or(""),
+        ]
+        .into_iter()
+        .filter(|value| !value.is_empty())
+        .any(|value| {
+            if expected_netbios.is_empty() {
+                normalize(value) == expected_normalized
+            } else if value.contains('.') && dns_name(Some(value)).is_empty() {
+                false
+            } else {
+                netbios_name(Some(value.split('.').next().unwrap_or(""))) == expected_netbios
+            }
+        })
+}
+
+fn normalize_modern_file_versions(facts: &mut Value) {
+    if !facts
+        .get("release")
+        .and_then(Value::as_str)
+        .is_some_and(|release| release.starts_with("10.0."))
+    {
+        return;
+    }
+    let parts = |value: &str| -> Option<[u32; 4]> {
+        let values = value
+            .split('.')
+            .map(str::parse::<u32>)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        values.try_into().ok()
+    };
+    for row in facts
+        .get_mut("software")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        let Some(row) = row.as_object_mut() else {
+            continue;
+        };
+        if row.get("source").and_then(Value::as_str) != Some("files")
+            || !row
+                .get("vendor")
+                .and_then(Value::as_str)
+                .is_some_and(|vendor| vendor.eq_ignore_ascii_case("Microsoft Corporation"))
+        {
+            continue;
+        }
+        let version = row.get("version").and_then(Value::as_str).unwrap_or("");
+        let product_version = row
+            .get("product_version")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let (Some(version_parts), Some(product_parts)) = (parts(version), parts(product_version))
+        else {
+            continue;
+        };
+        // Windows 10+ может вернуть compatibility FileVersion 6.2; reference сюда не передаётся.
+        if version_parts[..2] != [6, 2]
+            || product_parts[..2] != [10, 0]
+            || version_parts[2] != product_parts[2]
+        {
+            continue;
+        }
+        let version = version.to_string();
+        let product_version = product_version.to_string();
+        row.entry("file_version").or_insert_with(|| json!(version));
+        row.insert("version".into(), json!(product_version));
+    }
+}
+
+fn modern(
+    document: &Value,
+    file_walk_scope: Option<&str>,
+    previous: Option<&Value>,
+) -> Result<Value, AuthError> {
+    let facts = document
+        .get("inventory")
+        .filter(|value| value.is_object())
+        .ok_or_else(|| {
+            invalid("В снимке отсутствуют сведения об инвентаризации или разделах аудита.")
+        })?;
+    if !document.get("sections").is_some_and(Value::is_object) {
+        return Err(invalid(
+            "В снимке отсутствуют сведения об инвентаризации или разделах аудита.",
+        ));
+    }
+    let mut normalized_facts = facts.clone();
+    normalize_modern_file_versions(&mut normalized_facts);
+    let mut report = inventory::windows_report(&normalized_facts)?;
+    preserve_msi_diagnostics(&mut report, facts.pointer("/software_coverage/msi"));
+    if let Some(scope) = file_walk_scope {
+        file_inventory::apply_pass(
+            &mut report,
+            facts.get("file_walk_progress").unwrap_or(&Value::Null),
+            previous,
+            scope,
+            &Utc::now().to_rfc3339(),
+        );
+    }
+    let mut sections = document["sections"].clone();
+    if document.get("file_walk_only").and_then(Value::as_bool) == Some(true) {
+        let previous =
+            previous.ok_or_else(|| invalid("Файловый проход не связан с сохранённым снимком."))?;
+        let files = report
+            .pointer("/software_coverage/files")
+            .cloned()
+            .unwrap_or(Value::Null);
+        if files.get("resumed").and_then(Value::as_bool) != Some(true) {
+            return Err(invalid("Файловый проход не связан с сохранённым снимком."));
+        }
+        sections = previous
+            .pointer("/audit/sections")
+            .cloned()
+            .ok_or_else(|| invalid("Файловый проход не связан с сохранённым снимком."))?;
+        let mut software = previous
+            .get("software")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|row| row["kind"] != "file")
+            .cloned()
+            .collect::<Vec<_>>();
+        software.extend(report["software"].as_array().into_iter().flatten().cloned());
+        report["software"] = Value::Array(software);
+        let mut coverage = previous
+            .get("software_coverage")
+            .and_then(Value::as_object)
+            .cloned()
+            .ok_or_else(|| invalid("Файловый проход не связан с сохранённым снимком."))?;
+        coverage.insert("files".into(), files);
+        report["software_coverage"] = Value::Object(coverage);
+        report["updates"] = previous
+            .get("updates")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        report["warnings"] = Value::Array(
+            previous
+                .get("warnings")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|warning| {
+                    !matches!(
+                        warning.as_str(),
+                        Some("windows_software_incomplete" | "windows_audit_incomplete")
+                    )
+                })
+                .cloned()
+                .collect(),
+        );
+        if report["software_coverage"].as_object().is_some_and(|rows| {
+            rows.values()
+                .any(|row| matches!(row["status"].as_str(), Some("partial" | "unavailable")))
+        }) {
+            report["warnings"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("windows_software_incomplete"));
+        }
+    }
+    let platform = windows_platform::from_report(&report)
+        .ok_or_else(|| invalid("Снимок не содержит согласованных сведений о версии Windows."))?;
+    report["collector"] = json!("auditledger-windows-offline/1");
+    if let Some(timestamp) = document.get("captured_at").filter(|value| !value.is_null()) {
+        let timestamp = timestamp
+            .as_str()
+            .ok_or_else(|| invalid("Дата сбора в снимке Windows указана неверно."))?;
+        let captured = DateTime::parse_from_rfc3339(timestamp)
+            .map_err(|_| invalid("Дата сбора в снимке Windows указана неверно."))?;
+        report["facts_captured_at"] = json!(captured.to_rfc3339());
+    }
+    report["_platform_role"] = json!(platform.role);
+    report["_sections"] = normalize_offline_sections(sections, platform.major < 6);
+    Ok(report)
+}
+
+fn legacy(document: &Value) -> Result<Value, AuthError> {
+    for field in ["release", "build", "architecture", "host", "os", "role"] {
+        if text(document.get(field)).is_empty() {
+            return Err(invalid(
+                "В снимке отсутствуют параметры идентификации Windows.",
+            ));
+        }
+    }
+    if document
+        .get("service_pack")
+        .and_then(Value::as_u64)
+        .filter(|value| *value <= 3)
+        .is_none()
+    {
+        return Err(invalid("Некорректный номер Windows Service Pack."));
+    }
+    let platform = windows_platform::from_report(document)
+        .ok_or_else(|| invalid("Сборка и редакция Windows не соответствуют профилю сбора."))?;
+    let coverage = document
+        .get("coverage")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("Отсутствуют статусы сбора данных Windows."))?;
+    let mut required: std::collections::BTreeSet<&str> =
+        ["registry32", "updates", "services", "local_accounts"]
+            .into_iter()
+            .collect();
+    if platform.architecture != "x86" {
+        required.insert("registry64");
+    }
+    let actual: std::collections::BTreeSet<&str> = coverage.keys().map(String::as_str).collect();
+    if actual != required
+        || coverage.iter().any(|(name, status)| {
+            !matches!(
+                status.as_str(),
+                Some("collected" | "partial" | "unavailable")
+            ) && !(name == "local_accounts"
+                && status.as_str() == Some("not_applicable")
+                && platform.role == "domain_controller")
+        })
+    {
+        return Err(invalid("Отсутствуют статусы сбора данных Windows."));
+    }
+    for section in ["software", "updates", "services", "local_accounts"] {
+        if !document.get(section).is_some_and(Value::is_array) {
+            return Err(invalid("Некорректные разделы снимка Windows."));
+        }
+    }
+    let mut report = json!({"warnings": [], "manager": "registry", "platform": "windows", "collector": "auditledger-windows-legacy/1"});
+    for field in ["release", "build", "architecture", "host", "os", "role"] {
+        report[field] = json!(text(document.get(field)));
+    }
+    report["product"] = json!(platform.product());
+    report["service_pack"] = document["service_pack"].clone();
+    if let Some(revision) = document
+        .get("revision")
+        .and_then(Value::as_u64)
+        .filter(|value| *value <= u32::MAX as u64)
+    {
+        report["revision"] = json!(revision);
+    }
+    if let Some(installation) = document.get("installation_type").and_then(Value::as_str) {
+        report["installation_type"] = json!(installation.to_lowercase());
+    }
+    report["coverage"] = Value::Object(coverage.clone());
+    let updates: std::collections::BTreeSet<String> = document["updates"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|value| text(Some(value)).chars().take(80).collect())
+        .filter(|value: &String| !value.is_empty())
+        .collect();
+    report["updates"] = Value::Array(updates.into_iter().map(Value::String).collect());
+    report["software"] = Value::Array(inventory::windows_software(
+        document.get("software"),
+        true,
+        false,
+    ));
+    if document
+        .get("software_coverage")
+        .is_some_and(Value::is_object)
+    {
+        let registry: Vec<&str> = ["registry32", "registry64"]
+            .into_iter()
+            .filter_map(|name| coverage.get(name).and_then(Value::as_str))
+            .collect();
+        let registry_status = if registry.iter().all(|status| *status == "collected") {
+            "complete"
+        } else if registry.iter().all(|status| *status == "unavailable") {
+            "unavailable"
+        } else {
+            "partial"
+        };
+        let registry_records = document["software"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row.get("source").and_then(Value::as_str) == Some("registry"))
+            .count();
+        let supplied = document["software_coverage"].as_object().unwrap();
+        let raw = json!({"registry": {"status": registry_status, "records": registry_records},
+            "msi": supplied.get("msi"), "user_registry": supplied.get("user_registry"),
+            "services": supplied.get("services"), "files": supplied.get("files")});
+        report["software_coverage"] = inventory::windows_coverage(Some(&raw), Some(&platform));
+        preserve_msi_diagnostics(&mut report, supplied.get("msi"));
+        if matches!(
+            report["software_coverage"]["msi"]["status"].as_str(),
+            Some("partial" | "unavailable")
+        ) {
+            report["warnings"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("windows_software_incomplete"));
+        }
+    }
+    let mut sections = json!({"build": {"status": "partial", "value": {"version": report["release"], "build": report["build"], "service_pack": report["service_pack"]}}});
+    let files = document
+        .get("system_files")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter(|row| row.is_object() && row.get("path").is_some_and(Value::is_string))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    sections["system_files"] = json!({
+        "status": "unavailable",
+        "value": {"files": files, "scope": "system_sample", "expected": LEGACY_SYSTEM_FILES}
+    });
+    let services = document["services"].as_array().unwrap().iter().filter(|row| row.is_object()).map(|row| json!({
+        "name": row.get("name"), "display": row.get("display_name"), "state": row.get("state"), "startup": row.get("start_mode")
+    })).filter(|row| row["name"].as_str().is_some_and(|name| !name.is_empty())).collect::<Vec<_>>();
+    sections["services"] = json!({"status": coverage["services"], "value": {"entries": services}});
+    let accounts = document["local_accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row.is_object())
+        .map(|row| {
+            let mut row = row.as_object().cloned().unwrap_or_default();
+            row.insert(
+                "enabled".into(),
+                row.get("disabled")
+                    .and_then(Value::as_bool)
+                    .map(|disabled| json!(!disabled))
+                    .unwrap_or(Value::Null),
+            );
+            Value::Object(row)
+        })
+        .filter(|row| row["name"].as_str().is_some_and(|name| !name.is_empty()))
+        .collect::<Vec<_>>();
+    sections["local_accounts"] =
+        json!({"status": coverage["local_accounts"], "value": {"accounts": accounts}});
+    if let Some(configuration) = document.get("configuration").and_then(Value::as_object) {
+        for name in ["smb", "remote_desktop"] {
+            if let Some(values) = configuration.get(name).and_then(Value::as_object) {
+                let flags = Map::from_iter(
+                    values
+                        .iter()
+                        .filter(|(_, value)| value.is_boolean())
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
+                if !flags.is_empty() {
+                    sections[name] = json!({"status": "partial", "value": flags});
+                }
+            }
+        }
+    }
+    report["_legacy_sections"] = normalize_offline_sections(sections, platform.major < 6);
+    report["_platform_role"] = json!(platform.role);
+    Ok(report)
+}
+
+pub(crate) fn parse_rpc(
+    document: &Value,
+    asset: &str,
+    expected_hostname: Option<&str>,
+) -> Result<Value, AuthError> {
+    if !document.get("rpc_sections").is_some_and(Value::is_object) {
+        return Err(invalid("Ответ WMI не содержит разделы аудита Windows."));
+    }
+    let mut report = inventory::windows_report(document)?;
+    if document.get("update_scope").and_then(Value::as_str) == Some("wmi_qfe") {
+        report["update_scope"] = json!("wmi_qfe");
+    }
+    let host = report["host"].as_str().unwrap_or("");
+    if host.is_empty() {
+        return Err(invalid("Имя Windows в снимке не соответствует источнику."));
+    }
+    let identity = identity(document, host);
+    if expected_hostname.is_some_and(|expected| !expected_name(expected, host, &identity)) {
+        return Err(invalid("Имя Windows в снимке не соответствует источнику."));
+    }
+    report["node_identity"] = identity;
+    let role = report["role"].as_str().unwrap_or("unknown");
+    let platform = windows_platform::from_report(&report);
+    let sections = windows_audit::complete(&document["rpc_sections"], role, platform.as_ref());
+    if sections.as_object().is_some_and(|rows| {
+        rows.values()
+            .any(|row| matches!(row["status"].as_str(), Some("partial" | "unavailable")))
+    }) {
+        report["warnings"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Некорректные предупреждения Windows."))?
+            .push(json!("windows_audit_incomplete"));
+    }
+    report["audit"] = json!({"sections": sections, "ports": windows_audit::ports(&sections, asset), "findings": windows_audit::findings(&sections)});
+    Ok(report)
+}
+
+pub(crate) fn parse(
+    raw: &[u8],
+    asset: &str,
+    expected_hostname: Option<&str>,
+    file_walk_scope: Option<&str>,
+    file_walk_previous: Option<&Value>,
+) -> Result<Value, AuthError> {
+    let document: Value = serde_json::from_slice(raw)
+        .map_err(|_| invalid("Ожидается JSON-снимок сборщика Windows."))?;
+    if document.get("platform").and_then(Value::as_str) != Some("windows") {
+        return Err(invalid("Ожидается JSON-снимок сборщика Windows."));
+    }
+    let mut report = match document.get("format").and_then(Value::as_str) {
+        Some("auditledger-windows-offline/1") => {
+            modern(&document, file_walk_scope, file_walk_previous)?
+        }
+        Some("auditledger-windows-legacy/1") => legacy(&document)?,
+        _ => return Err(invalid("Версия формата снимка Windows не поддерживается.")),
+    };
+    let host = report["host"].as_str().unwrap_or("");
+    if host.is_empty() {
+        return Err(invalid("Имя Windows в снимке не соответствует источнику."));
+    }
+    let identity = identity(&document, host);
+    if expected_hostname.is_some_and(|expected| !expected_name(expected, host, &identity)) {
+        return Err(invalid("Имя Windows в снимке не соответствует источнику."));
+    }
+    report["node_identity"] = identity;
+    let role = report["_platform_role"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_owned();
+    let supplied_sections =
+        if document.get("format").and_then(Value::as_str) == Some("auditledger-windows-legacy/1") {
+            report["_legacy_sections"].clone()
+        } else {
+            report["_sections"].clone()
+        };
+    let platform = windows_platform::from_report(&report);
+    let sections = windows_audit::complete(&supplied_sections, &role, platform.as_ref());
+    if sections.as_object().is_some_and(|rows| {
+        rows.values()
+            .any(|row| matches!(row["status"].as_str(), Some("partial" | "unavailable")))
+    }) {
+        report["warnings"]
+            .as_array_mut()
+            .ok_or_else(|| invalid("Некорректные предупреждения Windows."))?
+            .push(json!("windows_audit_incomplete"));
+    }
+    report["audit"] = json!({"sections": sections, "ports": windows_audit::ports(&sections, asset), "findings": windows_audit::findings(&sections)});
+    if let Some(object) = report.as_object_mut() {
+        object.remove("_platform_role");
+        object.remove("_legacy_sections");
+        object.remove("_sections");
+    }
+    Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    fn modern() -> Value {
+        json!({
+            "format": "auditledger-windows-offline/1",
+            "platform": "windows",
+            "captured_at": "2026-12-02T08:00:00+08:00",
+            "dns_name": "control-10.lab.test",
+            "sections": {
+                "password_policy": {"status": "partial", "value": {"values": {"MinimumPasswordLength": 0}}},
+                "firewall": {"status": "collected", "value": {"profiles": [{"name": "Public", "enabled": true}]}},
+                "tcp": {"status": "collected", "value": {"entries": [{"ip": "0.0.0.0", "port": 445, "pid": 42}]}}
+            },
+            "inventory": {
+                "platform": "windows", "os": "Microsoft Windows 10 Pro", "host": "CONTROL-10",
+                "release": "10.0.19045", "build": "19045", "revision": 4000,
+                "architecture": "64-bit", "role": "workstation", "product_type": 1,
+                "manager": "registry", "updates": ["KB5030000", "KB5030000"],
+                "software": [
+                    {"name": "Пример", "version": "1.0", "vendor": "Производитель", "source": "registry", "reference": "HKLM\\Example"},
+                    {"name": "Пример", "version": "1.0", "vendor": "Производитель", "source": "msi", "reference": "{GUID}"}
+                ],
+                "software_coverage": {
+                    "registry": {"status": "complete", "records": 1},
+                    "msi": {"status": "complete", "records": 1}
+                }
+            }
+        })
+    }
+
+    fn xp() -> Value {
+        json!({
+            "format": "auditledger-windows-legacy/1", "platform": "windows", "host": "test-xp",
+            "role": "workstation", "architecture": "x86", "os": "Microsoft Windows XP Professional",
+            "release": "5.1.2600", "build": "2600", "service_pack": 3,
+            "updates": ["KB123456", "KB123456"], "services": [], "local_accounts": [],
+            "software": [{"name": "Приложение", "version": "1.2.3", "vendor": "Test vendor",
+                "source": "registry", "reference": "SOFTWARE\\Uninstall\\Fixture"}],
+            "coverage": {"updates": "collected", "services": "unavailable", "local_accounts": "collected", "registry32": "collected"},
+            "software_coverage": {}
+        })
+    }
+
+    #[test]
+    fn parses_modern_windows_without_inventing_missing_evidence() {
+        let report = super::parse(
+            &serde_json::to_vec(&modern()).unwrap(),
+            "192.0.2.13",
+            Some("CONTROL-10"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report["host"], "CONTROL-10");
+        assert_eq!(report["facts_captured_at"], "2026-12-02T08:00:00+08:00");
+        assert_eq!(report["node_identity"]["dns_name"], "control-10.lab.test");
+        assert_eq!(report["node_identity"]["netbios_name"], "CONTROL-10");
+        assert_eq!(report["software"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            report["software"][0]["evidence"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(report["updates"], json!(["KB5030000"]));
+        assert_eq!(
+            report["audit"]["sections"]["password_policy"]["status"],
+            "partial"
+        );
+        assert_eq!(
+            report["audit"]["sections"]["defender"]["status"],
+            "unavailable"
+        );
+        assert_eq!(
+            report["audit"]["sections"]["local_accounts"]["status"],
+            "unavailable"
+        );
+        assert!(
+            report["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("windows_audit_incomplete"))
+        );
+        assert!(
+            report["audit"]["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["title"] == "Минимальная длина пароля равна нулю")
+        );
+        assert_eq!(report["audit"]["ports"][0]["reachability"], "unconfirmed");
+    }
+
+    #[test]
+    fn imports_windows_xp_and_marks_newer_controls_not_applicable() {
+        let report = super::parse(
+            &serde_json::to_vec(&xp()).unwrap(),
+            "192.0.2.14",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(report["host"], "test-xp");
+        assert_eq!(report["product"], "Windows XP");
+        assert_eq!(report["architecture"], "x86");
+        assert_eq!(report["service_pack"], 3);
+        assert_eq!(report["updates"], json!(["KB123456"]));
+        assert_eq!(
+            report["software_coverage"]["appx"]["status"],
+            "not_applicable"
+        );
+        for name in ["servicing", "uac", "disk_protection", "secure_boot"] {
+            assert_eq!(
+                report["audit"]["sections"][name]["status"], "not_applicable",
+                "{name}"
+            );
+        }
+        assert_eq!(
+            report["audit"]["sections"]["defender"]["status"],
+            "unavailable"
+        );
+    }
+
+    #[test]
+    fn supports_windows_7_8_10_11_and_server_generations() {
+        let versions = [
+            (
+                "6.1.7601",
+                "7601",
+                "Microsoft Windows 7 Professional",
+                "workstation",
+                1,
+            ),
+            (
+                "6.3.9600",
+                "9600",
+                "Microsoft Windows 8.1 Pro",
+                "workstation",
+                1,
+            ),
+            (
+                "10.0.19045",
+                "19045",
+                "Microsoft Windows 10 Pro",
+                "workstation",
+                1,
+            ),
+            (
+                "10.0.22631",
+                "22631",
+                "Microsoft Windows 11 Pro",
+                "workstation",
+                1,
+            ),
+            (
+                "5.2.3790",
+                "3790",
+                "Microsoft Windows Server 2003 R2",
+                "server",
+                3,
+            ),
+            (
+                "6.0.6002",
+                "6002",
+                "Microsoft Windows Server 2008",
+                "server",
+                3,
+            ),
+            (
+                "6.1.7601",
+                "7601",
+                "Microsoft Windows Server 2008 R2",
+                "server",
+                3,
+            ),
+            (
+                "6.2.9200",
+                "9200",
+                "Microsoft Windows Server 2012",
+                "server",
+                3,
+            ),
+            (
+                "6.3.9600",
+                "9600",
+                "Microsoft Windows Server 2012 R2",
+                "server",
+                3,
+            ),
+            (
+                "10.0.14393",
+                "14393",
+                "Microsoft Windows Server 2016",
+                "server",
+                3,
+            ),
+            (
+                "10.0.17763",
+                "17763",
+                "Microsoft Windows Server 2019",
+                "server",
+                3,
+            ),
+            (
+                "10.0.20348",
+                "20348",
+                "Microsoft Windows Server 2022",
+                "server",
+                3,
+            ),
+            (
+                "10.0.26100",
+                "26100",
+                "Microsoft Windows Server 2025",
+                "server",
+                3,
+            ),
+        ];
+        for (release, build, os, role, product_type) in versions {
+            let mut document = modern();
+            document["inventory"]["release"] = json!(release);
+            document["inventory"]["build"] = json!(build);
+            document["inventory"]["os"] = json!(os);
+            document["inventory"]["role"] = json!(role);
+            document["inventory"]["product_type"] = json!(product_type);
+            let report = super::parse(
+                &serde_json::to_vec(&document).unwrap(),
+                "192.0.2.13",
+                None,
+                None,
+                None,
+            )
+            .unwrap_or_else(|error| panic!("{os} ({release}) was rejected: {error:?}"));
+            assert_eq!(report["release"], release);
+            assert_eq!(report["build"], build);
+            if release == "6.1.7601" {
+                assert_eq!(
+                    report["software_coverage"]["appx"]["status"],
+                    "not_applicable"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn production_windows10_compatibility_version_uses_collected_product_version() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/windows10-file-version-compatibility.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture["summary"]["tests"], 82);
+        assert_eq!(fixture["summary"]["definitions"], 141);
+        assert_eq!(fixture["definition_ids"].as_array().unwrap().len(), 141);
+
+        let mut facts = std::collections::BTreeMap::new();
+        for test in fixture["tests"].as_array().unwrap() {
+            for item in test["production"].as_array().unwrap() {
+                let key = (
+                    item["filepath"].as_str().unwrap().to_lowercase(),
+                    item["version"].as_str().unwrap().to_string(),
+                    item["product_version"].as_str().unwrap().to_string(),
+                );
+                facts.insert(key, item);
+            }
+        }
+        let mut document = modern();
+        document["inventory"]["software"] = Value::Array(
+            facts
+                .values()
+                .map(|item| {
+                    json!({
+                        "name": item["name"], "version": item["version"],
+                        "vendor": item["vendor"], "source": "files",
+                        "reference": item["filepath"],
+                        "product_version": item["product_version"],
+                    })
+                })
+                .collect(),
+        );
+        let report = super::parse(
+            &serde_json::to_vec(&document).unwrap(),
+            "192.0.2.10",
+            Some("CONTROL-10"),
+            None,
+            None,
+        )
+        .unwrap();
+        let software = report["software"].as_array().unwrap();
+        let expected = facts.len();
+        let mut checked = 0;
+        for ((path, version, product_version), item) in facts {
+            let row = software
+                .iter()
+                .find(|row| {
+                    row["evidence"].as_array().is_some_and(|evidence| {
+                        evidence.iter().any(|evidence| {
+                            evidence["reference"]
+                                .as_str()
+                                .is_some_and(|value| value.to_lowercase() == path)
+                                && evidence["product_version"] == product_version
+                        })
+                    })
+                })
+                .unwrap_or_else(|| panic!("missing normalized fact for {}", item["filepath"]));
+            let evidence = row["evidence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|evidence| {
+                    evidence["reference"]
+                        .as_str()
+                        .is_some_and(|value| value.to_lowercase() == path)
+                        && evidence["product_version"] == product_version
+                })
+                .unwrap();
+            assert_eq!(
+                row["version"], product_version,
+                "wrong file version for {path}"
+            );
+            assert_eq!(
+                evidence["file_version"], version,
+                "lost FileVersion for {path}"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, expected);
+    }
+
+    #[test]
+    fn windows_xp_and_7_keep_translated_file_version_semantics() {
+        for (release, build, os, architecture) in [
+            (
+                "5.1.2600",
+                "2600",
+                "Microsoft Windows XP Professional",
+                "x86",
+            ),
+            (
+                "6.1.7601",
+                "7601",
+                "Microsoft Windows 7 Professional",
+                "64-bit",
+            ),
+        ] {
+            let mut document = modern();
+            document["inventory"]["release"] = json!(release);
+            document["inventory"]["build"] = json!(build);
+            document["inventory"]["os"] = json!(os);
+            document["inventory"]["architecture"] = json!(architecture);
+            document["inventory"]["software"] = json!([{
+                "name": "Microsoft Windows", "version": "6.2.19041.6456",
+                "vendor": "Microsoft Corporation", "source": "files",
+                "reference": r"C:\Windows\System32\ntoskrnl.exe",
+                "product_version": "10.0.19041.6456",
+            }]);
+            let report = super::parse(
+                &serde_json::to_vec(&document).unwrap(),
+                "192.0.2.10",
+                Some("CONTROL-10"),
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(report["software"][0]["version"], "6.2.19041.6456");
+            assert!(
+                report["software"][0]["evidence"][0]
+                    .get("file_version")
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn windows_file_walk_continuation_preserves_previous_audit_and_software() {
+        let stamp = "c".repeat(64);
+        let next = json!({"version": 1, "stamp": stamp, "root": 0, "frames": [{"path": "C:\\", "after": "Windows"}, {"path": "C:\\Windows", "after": ""}]});
+        let mut initial = modern();
+        initial["inventory"]["software_coverage"]["files"] = json!({
+            "status":"partial", "all_local_disks":true, "records":1, "files_seen":2,
+            "errors":1, "access_denied":1, "failures_dropped":1,
+            "failures":[{"operation":"read_dir", "path":r"C:\Old", "raw_os_error":5}]
+        });
+        initial["inventory"]["software"] = json!([{"kind": "ignored", "name": "one.exe", "version": "1", "vendor": "Vendor", "source": "files", "reference": "C:\\one.exe"}]);
+        initial["inventory"]["file_walk_progress"] = json!({
+            "stamp":stamp, "next":next, "stop_reason":"directory_batch",
+            "directory_batches":2, "directory_entries_scanned":4096, "elapsed_ms":100,
+            "limits":{"directory_entries":4096, "records":512}, "pass_in_run":1
+        });
+        let first = super::parse(
+            &serde_json::to_vec(&initial).unwrap(),
+            "192.0.2.13",
+            None,
+            Some("operation"),
+            None,
+        )
+        .unwrap();
+        assert_eq!(first["file_walk"]["passes"], 1);
+
+        let mut continuation = modern();
+        continuation["file_walk_only"] = json!(true);
+        continuation["sections"] = json!({});
+        continuation["inventory"]["software_coverage"]["files"] = json!({
+            "status":"complete", "all_local_disks":true, "records":1, "files_seen":3, "errors":2,
+            "failures_dropped":2,
+            "failures":[{"operation":"entry_metadata", "path":r"C:\New\app.exe", "raw_os_error":5}]
+        });
+        continuation["inventory"]["software"] = json!([{"name": "two.exe", "version": "2", "vendor": "Vendor", "source": "files", "reference": "C:\\two.exe"}]);
+        continuation["inventory"]["file_walk_progress"] = json!({
+            "stamp":stamp, "resumed":true, "next":null, "stop_reason":"complete",
+            "directory_batches":3, "directory_entries_scanned":5000, "elapsed_ms":150,
+            "limits":{"directory_entries":2048, "records":256}, "pass_in_run":2
+        });
+        let second = super::parse(
+            &serde_json::to_vec(&continuation).unwrap(),
+            "192.0.2.13",
+            None,
+            Some("operation"),
+            Some(&first),
+        )
+        .unwrap();
+        assert_eq!(second["file_walk"]["passes"], 2);
+        assert_eq!(
+            second["audit"]["sections"]["password_policy"]["status"],
+            "partial"
+        );
+        assert_eq!(second["software_coverage"]["files"]["files_seen"], 5);
+        assert_eq!(second["software_coverage"]["files"]["errors"], 3);
+        assert_eq!(second["software_coverage"]["files"]["failures_dropped"], 3);
+        assert_eq!(
+            second["software_coverage"]["files"]["failures"][0]["path"],
+            r"C:\Old"
+        );
+        assert_eq!(
+            second["software_coverage"]["files"]["failures"][1]["path"],
+            r"C:\New\app.exe"
+        );
+        assert_eq!(
+            second["software_coverage"]["files"]["stop_reasons"],
+            json!({"directory_batch":1, "complete":1})
+        );
+        assert_eq!(second["software_coverage"]["files"]["directory_batches"], 5);
+        assert_eq!(
+            second["software_coverage"]["files"]["directory_entries_scanned"],
+            9096
+        );
+        assert_eq!(second["software_coverage"]["files"]["elapsed_ms"], 250);
+        assert_eq!(
+            second["software_coverage"]["files"]["effective_directory_entries"],
+            2048
+        );
+        assert_eq!(
+            second["software_coverage"]["files"]["effective_records"],
+            256
+        );
+        assert_eq!(second["software_coverage"]["files"]["pass_in_run"], 2);
+        assert_eq!(second["software"].as_array().unwrap().len(), 2);
+        assert!(
+            super::parse(
+                &serde_json::to_vec(&continuation).unwrap(),
+                "192.0.2.13",
+                None,
+                Some("operation"),
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn rpc_response_preserves_inventory_coverage_and_audit_evidence() {
+        let document = json!({
+            "protocol": "auditledger-inventory/1", "platform": "windows", "host": "WORKSTATION",
+            "os": "Microsoft Windows 10 Pro", "os_source": "cim", "release": "10.0.19045",
+            "build": "19045", "revision": 4000, "architecture": "64-bit", "product_type": 1,
+            "service_pack": 0, "role": "workstation", "manager": "registry",
+            "software": [], "updates": ["KB5030000"], "update_scope": "wmi_qfe", "warnings": [],
+            "software_coverage": {"registry": {"status": "complete", "records": 0}},
+            "rpc_sections": {
+                "build": {"status": "partial", "value": {"version": "10.0.19045", "build": "19045", "service_pack": 0}},
+                "services": {"status": "collected", "value": {"entries": []}},
+                "local_accounts": {"status": "collected", "value": {"accounts": []}},
+                "system_files": {"status": "partial", "value": {"scope": "system_sample", "source": "WMI:CIM_DataFile", "files": []}}
+            }
+        });
+        let report = super::parse_rpc(&document, "10.42.0.12", None).unwrap();
+        assert_eq!(report["host"], "WORKSTATION");
+        assert_eq!(report["update_scope"], "wmi_qfe");
+        assert_eq!(report["service_pack"], 0);
+        assert_eq!(
+            report["audit"]["sections"]["services"]["status"],
+            "collected"
+        );
+        assert_eq!(
+            report["audit"]["sections"]["local_accounts"]["status"],
+            "collected"
+        );
+        assert_eq!(
+            report["audit"]["sections"]["system_files"]["value"]["source"],
+            "WMI:CIM_DataFile"
+        );
+        assert_eq!(
+            report["audit"]["sections"]["defender"]["status"],
+            "unavailable"
+        );
+        assert!(
+            report["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("windows_audit_incomplete"))
+        );
+        assert!(super::parse_rpc(&document, "10.42.0.12", Some("OTHER")).is_err());
+        assert!(super::parse_rpc(&document, "10.42.0.12", Some("WORKSTATION")).is_ok());
+    }
+
+    #[test]
+    fn registered_netbios_matches_fqdn_without_rewriting_hostname() {
+        let fqdn = "DESKTOP-GICC5H1.mshome.net";
+        let mut document = modern();
+        document["inventory"]["host"] = json!(fqdn);
+        document["dns_name"] = json!(fqdn);
+        let raw = serde_json::to_vec(&document).unwrap();
+        let report =
+            super::parse(&raw, "192.168.152.135", Some("DESKTOP-GICC5H1"), None, None).unwrap();
+        assert_eq!(report["host"], fqdn);
+        assert_eq!(report["node_identity"]["dns_name"], fqdn.to_lowercase());
+        assert_eq!(report["node_identity"]["netbios_name"], "");
+
+        document["inventory"]["host"] = json!("OTHER-HOST.mshome.net");
+        document["dns_name"] = json!("OTHER-HOST.mshome.net");
+        assert!(
+            super::parse(
+                &serde_json::to_vec(&document).unwrap(),
+                "192.168.152.135",
+                Some("DESKTOP-GICC5H1"),
+                None,
+                None
+            )
+            .is_err()
+        );
+
+        document["inventory"]["host"] = json!("DESKTOP-GICC5H1.bad_domain");
+        document["dns_name"] = json!("DESKTOP-GICC5H1.bad_domain");
+        assert!(
+            super::parse(
+                &serde_json::to_vec(&document).unwrap(),
+                "192.168.152.135",
+                Some("DESKTOP-GICC5H1"),
+                None,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unicode_netbios_requires_matching_registration_and_nonempty_host() {
+        let mut document = modern();
+        document["inventory"]["host"] = json!("IMPAL-ПК");
+        document["dns_name"] = json!("");
+        let raw = serde_json::to_vec(&document).unwrap();
+        let report = super::parse(&raw, "192.168.152.143", Some("IMPAL-ПК"), None, None).unwrap();
+        assert_eq!(report["host"], "IMPAL-ПК");
+        assert_eq!(report["node_identity"]["dns_name"], "");
+        assert_eq!(report["node_identity"]["netbios_name"], "IMPAL-ПК");
+        for expected in ["WIN-7S57215OGK5", ""] {
+            assert!(
+                super::parse(&raw, "192.168.152.143", Some(expected), None, None).is_err(),
+                "accepted unexpected registration {expected:?}"
+            );
+        }
+
+        document["inventory"]["host"] = json!("");
+        assert!(
+            super::parse(
+                &serde_json::to_vec(&document).unwrap(),
+                "192.168.152.143",
+                Some("IMPAL-ПК"),
+                None,
+                None
+            )
+            .is_err()
+        );
+    }
+
+    fn modern_xp_statuses() -> Value {
+        let mut document = modern();
+        document["inventory"]["os"] = json!("Microsoft Windows XP Professional");
+        document["inventory"]["host"] = json!("XP-TEST");
+        document["inventory"]["release"] = json!("5.1.2600");
+        document["inventory"]["build"] = json!("2600");
+        document["inventory"]["architecture"] = json!("x86");
+        document["inventory"]["service_pack"] = json!(3);
+        document["sections"] = json!({
+            "hardware": {"status": "partial", "value": {
+                "manufacturer": "Test vendor", "model": "XP VM", "memory": 1073741824_i64,
+                "processors": [{"name": "Test CPU"}], "disks": [{"model": "Test disk"}],
+                "interfaces": [{"description": "Test NIC"}]
+            }},
+            "system_files": {"status": "partial", "value": {
+                "scope": "system_sample",
+                "expected": ["System32\\netapi32.dll", "System32\\drivers\\mrxsmb.sys"],
+                "files": [
+                    {"relative_path": "System32\\netapi32.dll", "path": "C:\\Windows\\System32\\netapi32.dll", "version": "5.1.2600.2180"},
+                    {"relative_path": "System32\\drivers\\mrxsmb.sys", "path": "C:\\Windows\\System32\\drivers\\mrxsmb.sys", "version": "5.1.2600.2180"}
+                ]
+            }},
+            "smb": {"status": "partial", "value": {"server_sign": false, "client_sign": false}},
+            "remote_desktop": {"status": "partial", "value": {"enabled": false, "nla": null}},
+            "processes": {"status": "partial", "value": {"total": 4, "entries": [
+                {"name": "System Idle Process", "pid": 0, "parent": 0, "path": ""},
+                {"name": "System", "pid": 4, "parent": 0, "path": ""},
+                {"name": "protected.exe", "pid": 100, "parent": 4, "path": ""},
+                {"name": "services.exe", "pid": 101, "parent": 4, "path": "C:\\Windows\\System32\\services.exe"}
+            ]}}
+        });
+        document
+    }
+
+    #[test]
+    fn normalizes_modern_xp_statuses_without_hiding_missing_paths_or_audit_gaps() {
+        let document = modern_xp_statuses();
+        let report = super::parse(
+            &serde_json::to_vec(&document).unwrap(),
+            "192.0.2.14",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sections = &report["audit"]["sections"];
+        assert_eq!(sections["hardware"]["status"], "collected");
+        assert_eq!(sections["system_files"]["status"], "collected");
+        assert_eq!(sections["system_files"]["value"]["missing"], json!([]));
+        assert_eq!(sections["smb"]["status"], "collected");
+        assert_eq!(sections["remote_desktop"]["status"], "collected");
+        assert_eq!(sections["remote_desktop"]["value"]["nla"], "not_applicable");
+        assert_eq!(sections["processes"]["status"], "partial");
+        assert_eq!(sections["processes"]["value"]["enumeration"], "complete");
+        assert_eq!(
+            sections["processes"]["value"]["missing_executable_path"],
+            json!([100])
+        );
+        assert_eq!(
+            sections["processes"]["value"]["executable_path_not_applicable"],
+            json!([0, 4])
+        );
+        assert_eq!(
+            sections["processes"]["value"]["entries"][0]["path_status"],
+            "not_applicable"
+        );
+        assert_eq!(
+            sections["processes"]["value"]["entries"][2]["path_status"],
+            "unavailable"
+        );
+        assert!(
+            report["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("windows_audit_incomplete"))
+        );
+
+        let mut kernel_only = document;
+        kernel_only["sections"]["processes"]["value"] = json!({"total": 3, "entries": [
+            {"name": "System Idle Process", "pid": 0, "parent": 0, "path": ""},
+            {"name": "System", "pid": 4, "parent": 0, "path": ""},
+            {"name": "services.exe", "pid": 101, "parent": 4, "path": "C:\\Windows\\System32\\services.exe"}
+        ]});
+        let report = super::parse(
+            &serde_json::to_vec(&kernel_only).unwrap(),
+            "192.0.2.14",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            report["audit"]["sections"]["processes"]["status"],
+            "collected"
+        );
+    }
+
+    #[test]
+    fn synchronizes_raw_legacy_xp_scope_smb_and_rdp_statuses() {
+        let mut document = xp();
+        document["configuration"] = json!({
+            "smb": {"server_sign": false, "client_sign": false},
+            "remote_desktop": {"enabled": false, "nla": null}
+        });
+        document["system_files"] = json!([
+            {"relative_path": "System32\\netapi32.dll", "path": "C:\\Windows\\System32\\netapi32.dll", "version": "5.1.2600.2180"},
+            {"relative_path": "System32\\drivers\\mrxsmb.sys", "path": "C:\\Windows\\System32\\drivers\\mrxsmb.sys", "version": "5.1.2600.2180"}
+        ]);
+        let report = super::parse(
+            &serde_json::to_vec(&document).unwrap(),
+            "192.0.2.14",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sections = &report["audit"]["sections"];
+        assert_eq!(sections["system_files"]["status"], "collected");
+        assert_eq!(sections["system_files"]["value"]["scope"], "system_sample");
+        assert_eq!(sections["system_files"]["value"]["missing"], json!([]));
+        assert_eq!(sections["smb"]["status"], "collected");
+        assert_eq!(sections["remote_desktop"]["status"], "collected");
+        assert_eq!(sections["remote_desktop"]["value"]["nla"], "not_applicable");
+
+        document["system_files"] = json!([
+            {"relative_path": "System32\\netapi32.dll", "path": "C:\\Windows\\System32\\netapi32.dll", "version": "5.1.2600.2180"}
+        ]);
+        document["configuration"]["smb"]["client_sign"] = Value::Null;
+        let report = super::parse(
+            &serde_json::to_vec(&document).unwrap(),
+            "192.0.2.14",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let sections = &report["audit"]["sections"];
+        assert_eq!(sections["system_files"]["status"], "partial");
+        assert_eq!(
+            sections["system_files"]["value"]["missing"],
+            json!(["System32\\drivers\\mrxsmb.sys"])
+        );
+        assert_eq!(sections["smb"]["status"], "partial");
+        assert_eq!(sections["smb"]["value"]["missing"], json!(["client_sign"]));
+        assert!(
+            report["warnings"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("windows_audit_incomplete"))
+        );
+    }
+
+    #[test]
+    fn preserves_modern_and_raw_legacy_msi_fallback_diagnostics_and_software_warning() {
+        for mut document in [modern(), xp()] {
+            let target = if document["format"] == "auditledger-windows-offline/1" {
+                &mut document["inventory"]
+            } else {
+                &mut document
+            };
+            target["software_coverage"]["msi"] = json!({
+                "status": "partial", "records": 1, "errors": 1,
+                "stage": "ProductsEx", "fallback": "Installer.Products",
+                "scope": "machine/current-user", "hresult": -2147024894_i64
+            });
+            let report = super::parse(
+                &serde_json::to_vec(&document).unwrap(),
+                "192.0.2.14",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            assert_eq!(report["software_coverage"]["msi"]["status"], "partial");
+            assert_eq!(report["software_coverage"]["msi"]["stage"], "ProductsEx");
+            assert_eq!(
+                report["software_coverage"]["msi"]["fallback"],
+                "Installer.Products"
+            );
+            assert_eq!(
+                report["software_coverage"]["msi"]["scope"],
+                "machine/current-user"
+            );
+            assert_eq!(
+                report["software_coverage"]["msi"]["hresult"],
+                -2147024894_i64
+            );
+            assert!(
+                report["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("windows_software_incomplete"))
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_identity_time_and_platform_contradictions() {
+        let raw = serde_json::to_vec(&modern()).unwrap();
+        assert!(super::parse(&raw, "192.0.2.13", Some("OTHER"), None, None).is_err());
+        for timestamp in [
+            json!(false),
+            json!(0),
+            json!(""),
+            json!([]),
+            json!({}),
+            json!("2026-12-02T08:00:00"),
+        ] {
+            let mut document = modern();
+            document["captured_at"] = timestamp;
+            assert!(
+                super::parse(
+                    &serde_json::to_vec(&document).unwrap(),
+                    "192.0.2.13",
+                    None,
+                    None,
+                    None
+                )
+                .is_err()
+            );
+        }
+        let mut document = modern();
+        document["inventory"]["build"] = json!("19044");
+        assert!(
+            super::parse(
+                &serde_json::to_vec(&document).unwrap(),
+                "192.0.2.13",
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
+        let mut legacy = xp();
+        legacy["coverage"]
+            .as_object_mut()
+            .unwrap()
+            .remove("registry32");
+        assert!(
+            super::parse(
+                &serde_json::to_vec(&legacy).unwrap(),
+                "192.0.2.14",
+                None,
+                None,
+                None
+            )
+            .is_err()
+        );
+    }
+}

@@ -1,4 +1,4 @@
-"""Exercise a candidate with the installed laptop's catalogs and bundled tools."""
+"""Проверяет кандидата с каталогами установленного ноутбука и входящими в комплект инструментами."""
 
 import json
 import os
@@ -40,7 +40,7 @@ def audit(evidence, kind):
             except SystemExit as exc:
                 return exc.code or 0
             except Exception as exc:
-                # Frames identify the failing stage without leaking configuration or command arguments.
+                # Кадры стека определяют этап сбоя, не раскрывая конфигурацию и аргументы команд.
                 print(type(exc).__name__, file=log)
                 for frame in traceback.extract_tb(exc.__traceback__):
                     print(f"{Path(frame.filename).name}:{frame.lineno} {frame.name}", file=log)

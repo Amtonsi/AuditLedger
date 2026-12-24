@@ -1,4 +1,4 @@
-"""Reassess selected Windows rules using additional read-only inventory facts."""
+"""Повторно оценивает выбранные правила Windows с использованием дополнительных фактов из инвентаризации только для чтения."""
 
 import base64
 import re

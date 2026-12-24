@@ -1,0 +1,152 @@
+{
+  "schema": 1,
+  "release": "1.0.0",
+  "release_ready": false,
+  "checks": [
+    {
+      "id": "A1",
+      "title": "Финальная приёмка A1",
+      "status": "PASS",
+      "evidence": "qa/evidence/a1-same-facts-20261224/final-verification.json",
+      "evidence_sha256": "64653b5db1336d898a6214f44b03cf0e5768d6e30f80634ba146f03495a1ab97",
+      "sanitized": true,
+      "result": {
+        "acceptance_success": true,
+        "definition_disagreements": 0,
+        "remaining_scanoval_test_disagreements": 1,
+        "verified_reference_spec_conflict": "oval:ru.altx-soft.win:tst:80343"
+      },
+      "note": "A1 same-facts завершён с acceptance_success=true. Расхождений definition outcomes нет. Сохранено одно явно подтверждённое расхождение tst:80343 с эталонным ScanOVAL: Python и Rust соответствуют ожидаемому результату спецификации OVAL, поэтому это не скрыто и не представлено как полное совпадение всех test outcomes."
+    },
+    {
+      "id": "WIN-SAME-STATE",
+      "title": "Production same-state Windows 10 и Windows 7",
+      "status": "BLOCKED",
+      "evidence": "qa/evidence/production-final-20261224/windows10-collection-final-status.json",
+      "evidence_sha256": "3da5a2eeb357acc2eb71c36ce08022941da47895391473115b03f2919b4941f2",
+      "related_evidence": [
+        {
+          "path": "qa/evidence/production-final-20261224/windows7-collection-final-status.json",
+          "sha256": "15e12036f535d365f1d159188670e77b104b62b07f5029da8f80f75666789e27"
+        }
+      ],
+      "sanitized": true,
+      "result": {
+        "production_parity": false,
+        "parity_target_percent": 100,
+        "parity_target_achieved": false,
+        "windows10": {
+          "disagreements": 27950,
+          "unknown": 26823,
+          "other_not_evaluated": 1475
+        },
+        "windows7": {
+          "disagreements": 28194,
+          "unknown": 26962,
+          "other_not_evaluated": 1476
+        }
+      },
+      "note": "Production same-state parity заблокирован: Windows 10 имеет 27 950 status disagreements, Windows 7 — 28 194. Цель 100 % не достигнута. В production snapshots дополнительно остаются OVAL unknown и other/not evaluated; их нельзя считать совпадением, false или доказанным отсутствием уязвимости. A1 same-facts и QA recomputed parity не заменяют production parity. Windows XP в эту цель не входит."
+    },
+    {
+      "id": "PARALLEL-SCHEDULER",
+      "title": "Параллельный планировщик",
+      "status": "PASS",
+      "evidence": "qa/evidence/parallel-claim/live-two-running.json",
+      "evidence_sha256": "12d7e503d20d42af072b06142de5db5b26d88b56623d1b84c36b1679b096b73a",
+      "sanitized": true,
+      "result": {
+        "both_running_observed": true,
+        "active_operations_at_observation": 2,
+        "operations_completed": 2
+      },
+      "note": "Live-проверка подтвердила одновременное выполнение двух operations и последующий статус completed у обеих. Результат относится только к этому сценарию параллельного claim и не заявляет завершение остальных нагрузочных или recovery-проверок."
+    },
+    {
+      "id": "WINRM",
+      "title": "WinRM",
+      "status": "PASS",
+      "evidence": "qa/evidence/winrm-production-remediation-20261224/summary.json",
+      "evidence_sha256": "00187e6735198561912f72c3e4a373e61a37a81d6ef1524adc6d91fd19ba93d6",
+      "sanitized": true,
+      "result": {
+        "overall_status": "PASS",
+        "windows10_basic_after_success": true,
+        "windows7_basic_after_success": true,
+        "windows7_tls12_verification": "OK"
+      },
+      "note": "Сводный WinRM-протокол имеет overall_status=PASS. Подтверждены восстановленные подключения Windows 10 и Windows 7 с проверкой сертификата; ограничения и действия по remediation сохранены в исходном sanitized evidence."
+    },
+    {
+      "id": "XP-LIMITATIONS",
+      "title": "Ограничения Windows XP без ScanOVAL comparison",
+      "status": "PASS",
+      "evidence": "qa/evidence/windowsxp-import-verification-a797eee5.json",
+      "evidence_sha256": "6076cb9be670809e36e30930d26811eb1aca056177beb6b9196730014375feb8",
+      "sanitized": true,
+      "result": {
+        "success": true,
+        "processes": "partial",
+        "msi": "partial",
+        "msi_errors": 1,
+        "process_executable_paths_unavailable": 7,
+        "scanoval_comparison": "not_run_windows_xp"
+      },
+      "note": "Импорт подписанного Windows XP-снимка завершён с success=true и успешной очисткой. MSI остаётся partial с одной ошибкой ProductsEx, processes — partial: для семи процессов путь исполняемого файла недоступен. ScanOVAL comparison не выполнялся и не заявляется для Windows XP."
+    },
+    {
+      "id": "LINUX",
+      "title": "Linux agent: soak, recovery и snapshots",
+      "status": "PASS",
+      "evidence": "qa/evidence/linux-agent-1.0.0-soak-recovery-summary.json",
+      "evidence_sha256": "af6d222123247d2066f096c81ca9b74d278633b89f968ec26fffffd05af8df35",
+      "sanitized": true,
+      "result": {
+        "real_process_soak_seconds": 3601,
+        "soak_samples": 121,
+        "inventory_cycles_passed": 6,
+        "service_recovery": "passed",
+        "scope": "Debian 12 x86_64 systemd"
+      },
+      "note": "PASS относится только к реальному soak одного Debian 12 x86_64 agent, шести циклам inventory/snapshots и восстановлению службы после SIGKILL. Это не общий Linux PASS: downgrade вынесен отдельно в BLOCKED; остановка во время активного сбора или передачи, полный regression, ScanOVAL parity и другие платформы этим результатом не подтверждены."
+    },
+    {
+      "id": "LINUX-DOWNGRADE",
+      "title": "Linux agent: downgrade",
+      "status": "BLOCKED",
+      "evidence": "qa/evidence/linux-agent-1.0.0-soak-recovery-summary.json",
+      "evidence_sha256": "af6d222123247d2066f096c81ca9b74d278633b89f968ec26fffffd05af8df35",
+      "sanitized": true,
+      "result": {
+        "status": "blocked_not_applicable_missing_previous_installer",
+        "downgrade_performed": false,
+        "previous_installer_found": false
+      },
+      "note": "Downgrade заблокирован отсутствием предыдущего Linux installer и проверенного безопасного fixture. Downgrade не выполнялся и не заменялся другой версией; этот BLOCKED не объединяется с PASS soak/recovery/snapshots."
+    },
+    {
+      "id": "UI-EVERY-CONTROL",
+      "title": "UI: каждый элемент управления",
+      "status": "PENDING",
+      "evidence": null,
+      "sanitized": false,
+      "note": "Добавить sanitized-реестр всех static, runtime и mobile controls с фактическим действием каждого элемента, результатами негативных сценариев, console errors и списком непроверенных элементов."
+    },
+    {
+      "id": "MEMORY-SOAK",
+      "title": "Финальный memory soak и длительная стабильность",
+      "status": "PENDING",
+      "evidence": null,
+      "sanitized": false,
+      "note": "Добавить sanitized-замеры финального общего memory soak. Отдельный 60-минутный Linux agent soak уже зафиксирован в записи LINUX, но не заменяет эту проверку."
+    },
+    {
+      "id": "CLEAN-INSTALL",
+      "title": "Чистая установка финального комплекта",
+      "status": "PENDING",
+      "evidence": null,
+      "sanitized": false,
+      "note": "Добавить sanitized-протокол чистой установки именно финального комплекта, проверки SHA-256, первого запуска, служб, базовых сценариев и очистки тестовой среды."
+    }
+  ]
+}

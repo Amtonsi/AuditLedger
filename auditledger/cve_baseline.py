@@ -1,4 +1,4 @@
-"""Publish a verified daily CVE Project snapshot without buffering its records in RAM."""
+"""Публикует проверенный ежедневный снимок CVE Project, не буферизуя его записи в ОЗУ."""
 
 import logging
 import os
@@ -95,7 +95,7 @@ def processed_batches(archive, members):
                     pending.append((next_batch, None))
     except BrokenProcessPool:
         LOG.warning("CVE normalization worker stopped. Continuing in the import process.")
-        # Replay only batches that have not yet been handed to the publisher.
+        # Повторно обрабатывать только пакеты, которые ещё не переданы издателю.
         for batch in chain((batch for batch, _ in pending), batches):
             yield batch, normalize_batch(batch)
 

@@ -1,4 +1,4 @@
-"""Assess captured Windows facts and exact vendor rules for managed inventory."""
+"""Оценивает собранные факты Windows и точные правила поставщиков для управляемой инвентаризации."""
 
 import ctypes
 import json
@@ -107,14 +107,14 @@ APPLICABILITY_LABELS = {
     "confirmed": "Подтверждено", "probable": "Вероятно", "insufficient": "Недостаточно данных",
     "not_applicable": "Неприменимо",
 }
-# Broadcom VMSA-2026-0011, section 3u.
+# Broadcom VMSA-2026-0011, раздел 3u.
 VERIFIED_PROCESS_COMPONENTS = {"CVE-2026-123918": "vgauthservice.exe"}
-# 7za.exe lacks the GUI, SquashFS and RAR handlers. CAB and XZ are supported.
+# 7za.exe не содержит графического интерфейса и обработчиков SquashFS и RAR. CAB и XZ поддерживаются.
 # https://github.com/ip7z/7zip/blob/26.01/DOC/readme.txt
 SEVEN_ZIP_ALONE_EXCLUSIONS = frozenset({"CVE-2023-40481", "CVE-2026-104086", "CVE-2026-130067", "CVE-2026-58052"})
-# CVE-2022-21227 refers to the npm sqlite3 wrapper. CVE-2026-51303 was rejected.
+# CVE-2022-21227 относится к обёртке npm sqlite3. CVE-2026-51303 отклонён.
 SQLITE_EXCLUSIONS = frozenset({"CVE-2022-21227", "CVE-2026-51303"})
-# Product variants verified against the publisher's applicability data.
+# Варианты продуктов проверены по данным издателя о применимости.
 WINDOWS_PLATFORM_EXCLUSIONS = {
     "CVE-2025-21402": {
         "product": "microsoft onenote",
@@ -295,7 +295,8 @@ def normalize_sections(document, *, role=None):
             sections[key] = {"status": status, "value": normalize_accounts(value) if key == "local_accounts" else value}
         elif status == "unavailable":
             sections[key] = {"status": "unavailable"}
-        elif status == "not_applicable" and key == "local_accounts" and role == "domain_controller":
+        elif status == "not_applicable" and (key == "secure_boot" or
+                                             key == "local_accounts" and role == "domain_controller"):
             sections[key] = {"status": "not_applicable"}
         if key in sections and isinstance(reason, str) and reason in SECTION_REASON:
             sections[key]["reason"] = reason
@@ -305,11 +306,11 @@ def normalize_sections(document, *, role=None):
 def mark_inapplicable_sections(sections, platform):
     if platform is None:
         return
-    # CBS, UAC and BitLocker were introduced in the Vista generation.
+    # CBS, UAC и BitLocker появились в поколении Vista.
     if platform.build[0] < 6:
         for name in ("servicing", "uac", "disk_protection"):
             sections[name] = {"status": "not_applicable"}
-    # Windows uses UEFI Secure Boot starting with Windows 8.
+    # Windows использует безопасную загрузку UEFI начиная с Windows 8.
     if platform.build[:2] < (6, 2) and sections.get("secure_boot", {}).get("status") == "unavailable":
         sections["secure_boot"] = {"status": "not_applicable"}
 
@@ -350,8 +351,8 @@ def windows_version_rows(affected, platform, names):
                                  or platform_architecture(label) == platform.architecture
                                  for label in platforms):
             return ()
-        # Editions without an architecture in the product name need an explicit
-        # qualifier where the catalog lists architectures separately.
+        # Для выпусков без архитектуры в имени продукта требуется явный
+        # уточняющий признак, если каталог перечисляет архитектуры отдельно.
         arches = {arch for label in platforms if (arch := platform_architecture(label))}
         if arches and platform.architecture not in arches:
             return ()
@@ -415,14 +416,14 @@ def windows_range_library(path):
 
 
 def native_windows_rules(path, installed, groups):
-    # Deployment determines the library path. Packages and host input supply only range data.
+    # Развёртывание определяет путь к библиотеке. Пакеты и входные данные узла предоставляют только данные диапазонов.
     if not path or not groups or not Path(path).is_absolute():
         return None
     unique = []
     positions = {}
     single_ranges = {}
     for key, rows in groups.items():
-        # A published build range is often reused by many CVEs. Send it to Rust once.
+        # Опубликованный диапазон сборок часто используется многими CVE. Передавать его в Rust один раз.
         position = len(unique)
         if len(rows) == 1 and "changes" not in rows[0]:
             row = rows[0]
@@ -467,7 +468,7 @@ def windows_range(affected, installed, platform=None):
 
 
 def catalog_revisions(db, *, selected=None):
-    # An explicitly empty selection means the run began without published catalogs.
+    # Явно пустой выбор означает, что запуск начался без опубликованных каталогов.
     active = selected is None
     selected = selected or {}
     rows = db.execute("""
@@ -531,10 +532,10 @@ def catalog_file_evidence(product, entry):
     if product == "microsoft edge":
         return filename == "msedge.exe"
     if product == "microsoft sql server":
-        # Windows ships legacy client DLLs with the same PE ProductName as the server.
+        # Windows поставляет устаревшие клиентские DLL с тем же PE ProductName, что и сервер.
         return filename == "sqlservr.exe"
     if product == "sqlite":
-        # Windows services its own build through cumulative updates.
+        # Windows обслуживает собственную сборку через накопительные обновления.
         return filename != "winsqlite3.dll"
     return True
 
@@ -551,7 +552,7 @@ def component_evidence(item, identifiers):
     if name == "sqlite" and identifiers and all(code in SQLITE_EXCLUSIONS for code in identifiers):
         return None
     if name == "sqlite" and identifiers and set(identifiers) == {"CVE-2026-119586"}:
-        # The publisher scopes the issue to the CLI .recover command, outside the core library.
+        # Издатель ограничивает проблему командой CLI .recover вне основной библиотеки.
         # https://www.sqlite.org/cves.html
         excluded = {"sqlite3.dll", "winsqlite3.dll"}
     elif (name == "7-zip" and vendor == "igor pavlov" and identifiers
@@ -581,7 +582,7 @@ def application_targets(report):
             sources = item.get("evidence", [])
             evidence = [entry for entry in sources if catalog_file_evidence(name, entry)]
             if (name, vendor) in registered:
-                # An actual executable can coexist with a registered copy at a different version.
+                # Фактический исполняемый файл может сосуществовать с зарегистрированной копией другой версии.
                 evidence = [entry for entry in evidence if standalone_executable(entry.get("reference", ""))]
             if (sources or (name, vendor) in registered or name == "microsoft edge") and not evidence:
                 continue
@@ -937,7 +938,7 @@ def evaluate_catalog(report, rows, *, review=None):
             for affected in affected_rows:
                 if criteria := windows_version_rows(affected, platform, names):
                     groups[id(affected)] = criteria
-    # Batch the numeric work to amortize serialization on real catalog inputs.
+    # Выполнять числовые операции пакетами, чтобы амортизировать сериализацию на реальных данных каталога.
     native = native_windows_rules(os.getenv("AUDIT_NATIVE_WINDOWS_RANGES"), installed, groups) if len(groups) >= 128 else None
     results = {}
     for identifier, cna, affected_rows in prepared:

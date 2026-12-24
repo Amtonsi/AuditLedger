@@ -104,7 +104,7 @@ class RequestGuard:
             return True
         if not agent_upload or not self.agent_waiters.acquire(blocking=False):
             return False
-        # Brief bursts can wait after authentication. Only active uploads can read their body.
+        # Кратковременные всплески запросов могут ожидать после аутентификации. Читать тело запроса могут только активные загрузки.
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 5
         try:
@@ -133,7 +133,7 @@ class RequestGuard:
                 elif state.get("page_scripts"):
                     scripts = b"; script-src 'self'"
                 if not any(name == b"referrer-policy" for name, _ in headers):
-                    # Keep the Origin of same-origin form submissions available for validation.
+                    # Сохранять Origin при отправке форм с тем же источником для последующей проверки.
                     headers.append((b"referrer-policy", b"same-origin"))
                 message["headers"] = [
                     *headers,
@@ -1468,7 +1468,7 @@ def snapshot_folder_history(request: Request, project_id: UUID, user: User, run:
             WHERE project_id = %s AND kind = 'snapshot-folder'
             ORDER BY (id = %s) DESC NULLS LAST, created_at DESC, id DESC LIMIT 10
         """, (project_id, run)).fetchall()
-    # Receipts commit with each stored report, so an interrupted run can still show its completed work.
+    # Квитанции фиксируются вместе с каждым сохранённым отчётом, поэтому прерванный запуск всё равно покажет выполненную работу.
     for operation in history:
         if receipts := operation.pop("receipts"):
             result = operation["result"]

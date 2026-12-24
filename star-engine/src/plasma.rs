@@ -90,9 +90,8 @@ impl Plasma {
             let stream = particle.stream;
             let ripple = self.phase + stream.longitude + 6.0 * progress;
             let thickness = if particle.dust { 0.32 } else { 0.07 };
-            let latitude = stream.latitude
-                + 0.17 * (ripple + stream.curl).sin()
-                + particle.offset * thickness;
+            let latitude =
+                stream.latitude + 0.17 * (ripple + stream.curl).sin() + particle.offset * thickness;
             let longitude = stream.longitude
                 + progress * stream.curl
                 + 0.18 * ripple.cos()

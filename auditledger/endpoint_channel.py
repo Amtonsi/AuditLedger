@@ -1,4 +1,4 @@
-"""A direct TLS channel for the same enrolled-agent requests served over HTTPS."""
+"""Прямой TLS-канал для тех же запросов к зарегистрированным агентам, которые обслуживаются по HTTPS."""
 
 import logging
 import socket
@@ -113,7 +113,7 @@ class Listener(socketserver.ThreadingTCPServer):
             self.slots.release()
 
     def handle_error(self, request, client_address):
-        # Frame contents, including enrollment credentials, must never be logged.
+        # Содержимое кадров, включая учётные данные первичной регистрации, нельзя записывать в журнал.
         failure = sys.exception()
         level = logging.DEBUG if isinstance(failure, (OSError, EOFError)) else logging.ERROR
         log.log(level, "Agent TLS request ended without a response (%s).", type(failure).__name__)

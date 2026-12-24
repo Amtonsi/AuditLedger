@@ -50,7 +50,7 @@
 </div>
 {% if selected %}
 {% set run = selected.report %}
-{% set counts = run.counts() %}
+{% set counts = run.counts %}
 <section class="panel" id="imported-run" aria-labelledby="imported-heading">
   {% if imported %}<p role="status">{{ "Пакет принят." if imported == "added" else "Этот пакет уже был принят." }}</p>{% endif %}
   <header class="exchange-heading">

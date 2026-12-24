@@ -1,4 +1,4 @@
-"""Compare saved project runs and use linked OVAL evidence for confirmed changes."""
+"""Сравнивает сохранённые запуски проектов и использует связанные материалы OVAL для подтверждения изменений."""
 
 from collections import Counter, defaultdict
 from itertools import chain, groupby

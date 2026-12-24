@@ -1,0 +1,15 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "WINRM",
+  "title": "WinRM",
+  "status": "PASS",
+  "source_evidence_sha256": "00187e6735198561912f72c3e4a373e61a37a81d6ef1524adc6d91fd19ba93d6",
+  "result": {
+    "overall_status": "PASS",
+    "windows10_basic_after_success": true,
+    "windows7_basic_after_success": true,
+    "windows7_tls12_verification": "OK"
+  },
+  "note": "Сводный WinRM-протокол имеет overall_status=PASS. Подтверждены восстановленные подключения Windows 10 и Windows 7 с проверкой сертификата; ограничения и действия по remediation сохранены в исходном sanitized evidence."
+}

@@ -1,0 +1,27 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "WIN-SAME-STATE",
+  "title": "Production same-state Windows 10 и Windows 7",
+  "status": "BLOCKED",
+  "source_evidence_sha256": "3da5a2eeb357acc2eb71c36ce08022941da47895391473115b03f2919b4941f2",
+  "related_source_evidence_sha256": [
+    "15e12036f535d365f1d159188670e77b104b62b07f5029da8f80f75666789e27"
+  ],
+  "result": {
+    "production_parity": false,
+    "parity_target_percent": 100,
+    "parity_target_achieved": false,
+    "windows10": {
+      "disagreements": 27950,
+      "unknown": 26823,
+      "other_not_evaluated": 1475
+    },
+    "windows7": {
+      "disagreements": 28194,
+      "unknown": 26962,
+      "other_not_evaluated": 1476
+    }
+  },
+  "note": "Production same-state parity заблокирован: Windows 10 имеет 27 950 status disagreements, Windows 7 — 28 194. Цель 100 % не достигнута. В production snapshots дополнительно остаются OVAL unknown и other/not evaluated; их нельзя считать совпадением, false или доказанным отсутствием уязвимости. A1 same-facts и QA recomputed parity не заменяют production parity. Windows XP в эту цель не входит."
+}

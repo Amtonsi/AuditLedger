@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block styles %}
 <link rel="stylesheet" href="{{ url_for('static', path='/workspace.css') }}">
-{% if project %}<script type="module" src="{{ url_for('static', path='/supernova.js') }}"></script>{% endif %}
 {% endblock %}
 {% block body_attributes %} class="workspace"{% endblock %}
 {% set role_names = {"administrator": "Администратор", "operator": "Оператор", "analyst": "Аналитик", "observer": "Наблюдатель"} %}
@@ -20,7 +19,6 @@
 {% block workspace_intro %}{% endblock %}
 <div class="workspace-layout{% if not project %} workspace-layout-home{% endif %}">
   {% if project %}
-  <div class="workspace-sky" aria-hidden="true">{% include "_supernova.html" %}</div>
   {% set project_root = "/projects/" ~ project.id %}
   {% set net = project_root ~ "/network" %}
   {% set current = request.url.path %}
@@ -59,6 +57,7 @@
       <span class="workspace-rail-mark nav-glyph icon-boxes" aria-hidden="true"></span>
       <span>{{ project.name }}</span>
     </p>
+    <div class="workspace-sentinel workspace-sky" aria-hidden="true">{% include "_sentinel.html" %}{% include "_supernova.html" %}</div>
     {{ project_navigation(groups, section.path) }}
   </aside>
   <details class="workspace-rail workspace-rail-mobile">

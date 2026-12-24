@@ -45,8 +45,9 @@
       {% else %}
       <a href="{{ root }}/tasks?operation={{ selected.operation_id }}#task-result">Результат запуска</a>
       {% endif %}
-      {% for format in ("json", "pdf", "html") %}<a href="{{ base }}/{{ selected.id }}/download?format={{ format }}">Скачать {{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}
-      {% if report_encryption_available() and not report_encryption_required() %}<a href="{{ base }}/{{ selected.id }}/download?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
+      {% set export_formats = ("json",) if managed_native_exports is sameas false else ("json", "pdf", "html") %}
+      {% for format in export_formats %}<a href="{{ base }}/{{ selected.id }}/download?format={{ format }}">Скачать {{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}
+      {% if managed_native_exports is not sameas false and report_encryption_available() and not report_encryption_required() %}<a href="{{ base }}/{{ selected.id }}/download?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
       {% if can_reassess %}
       <form method="post" action="{{ base }}/{{ selected.id }}/reassess">
         <input type="hidden" name="csrf" value="{{ user.csrf }}">

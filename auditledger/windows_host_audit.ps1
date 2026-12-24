@@ -1,6 +1,8 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$result = @{host=$env:COMPUTERNAME}
+$computerName = (Get-CimInstance Win32_OperatingSystem).CSName
+if (-not $computerName) { $computerName = $env:COMPUTERNAME }
+$result = @{host=$computerName}
 $legacyNetwork = [Environment]::OSVersion.Version -lt [Version]'6.2'
 function Read-Section($Name, [scriptblock]$Read) {
     try { $result[$Name]=@{status='collected';value=(& $Read)} }
@@ -16,7 +18,7 @@ Read-Section 'build' {
 }
 Read-Section 'servicing' {
     if ($legacyNetwork) {
-        # Windows 7 has DISM but does not ship the Dism PowerShell module.
+        # Windows 7 содержит DISM, но не поставляется с модулем Dism для PowerShell.
         $lines=@(& "$env:windir\System32\dism.exe" /English /Online /Get-Packages /Format:Table)
         if ($LASTEXITCODE -ne 0 -or -not ($lines -match '^\s*Package Identity\s*\|\s*State\s*\|')) {
             throw 'DISM package table is unavailable.'
@@ -233,7 +235,7 @@ function Read-LegacyEndpoints([string]$Protocol) {
         $local=$Matches[2]
         $remote=$Matches[3]
         $owner=[int]$Matches[4]
-        # A numeric TCP listener has an unspecified peer and foreign port zero.
+        # У числового TCP-прослушивателя удалённый узел не задан, а внешний порт равен нулю.
         if ($Protocol -eq 'TCP' -and $remote -notin '0.0.0.0:0','[::]:0') { continue }
         if ($local -match '^(.+):(\d+)$') {
             $address=$Matches[1].Trim('[',']')

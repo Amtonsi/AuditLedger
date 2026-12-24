@@ -1,4 +1,4 @@
-"""Administration pages for saved project tasks and server maintenance."""
+"""Страницы администрирования сохранённых задач проектов и обслуживания сервера."""
 
 from ipaddress import ip_address, ip_network
 from typing import Annotated, Literal
@@ -169,7 +169,7 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
                 timezone: Annotated[str, Form(max_length=64)] = "UTC",
                 allow_text: Annotated[str, Form(max_length=480)] = "",
                 deny_text: Annotated[str, Form(max_length=480)] = "",
-                parallelism: Annotated[int, Form(ge=1, le=4)] = 4,
+                parallelism: Annotated[int, Form(ge=1)] = 4,
                 task_id: UUID | None = None, assessment_profile_id: Annotated[str, Form(max_length=36)] = "",
                 inventory_group: Annotated[str, Form(max_length=48)] = "",
                 after_task_id: Annotated[str, Form(max_length=36)] = "",
@@ -191,8 +191,8 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
                              (project_id,)).fetchone()
         current = None
         if task_id:
-            # The scheduler clears scheduled_start when it queues the first run.
-            # next_at can differ from it after a pause and resume.
+            # Планировщик очищает scheduled_start при постановке первого запуска в очередь.
+            # next_at может отличаться от него после приостановки и возобновления.
             current = db.execute("""
                 SELECT scheduled_start, scheduled_start AT TIME ZONE (window_policy->>'timezone') AS local_start,
                        window_policy->>'timezone' AS timezone, interval_minutes,
@@ -570,7 +570,7 @@ def render_profiles(request, project_id, user, edit, *, error=None, draft=None):
 @router.post("/projects/{project_id}/tasks/profiles/{profile_id}")
 def save_profile(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
                  name: Annotated[str, Form(max_length=120)], mode: Annotated[Mode, Form()],
-                 platform: Annotated[Platform, Form()] = "any", parallelism: Annotated[int, Form(ge=1, le=4)] = 4,
+                 platform: Annotated[Platform, Form()] = "any", parallelism: Annotated[int, Form(ge=1)] = 4,
                  profile_id: UUID | None = None):
     auth.csrf_check(user, csrf)
     name = name.strip()
@@ -948,11 +948,12 @@ def inventory_reassess(project_id: UUID, report: UUID, user: User, csrf: Annotat
         if db.execute("SELECT training FROM projects WHERE id = %s", (project_id,)).fetchone()["training"]:
             raise HTTPException(409, "Для пересчёта выберите рабочий проект.")
         source = db.execute("""
-            SELECT original.*, host(original.asset) AS asset, o.task_id
+            SELECT original.*, host(original.asset) AS asset, o.task_id, t.exclusive
             FROM managed_inventory_snapshots s
             JOIN managed_inventory_snapshots original ON original.project_id = s.project_id
                 AND original.id = coalesce(s.origin_snapshot_id, s.id)
             JOIN server_operations o ON o.id = original.operation_id
+            LEFT JOIN project_tasks t ON t.project_id = o.project_id AND t.id = o.task_id
             WHERE s.project_id = %s AND s.id = %s
             FOR KEY SHARE OF original
         """, (project_id, report)).fetchone()
@@ -972,7 +973,8 @@ def inventory_reassess(project_id: UUID, report: UUID, user: User, csrf: Annotat
             db, "task", user["id"], project_id=project_id, task_id=source["task_id"],
             payload={"name": "Пересчёт сохранённого снимка Windows", "mode": "managed_reassessment",
                      "scope": source["asset"], "origin_snapshot_id": str(source["id"]),
-                     "window_policy": {"timezone": "UTC", "allow": [], "deny": []}},
+                     "window_policy": {"timezone": "UTC", "allow": [], "deny": []},
+                     "exclusive": source["exclusive"]},
         )
         if queued is None:
             available = db.execute("""

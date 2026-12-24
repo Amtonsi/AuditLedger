@@ -1,1 +1,1 @@
-"""Adapters for specific upstream catalog formats."""
+"""Адаптеры для определённых форматов внешних каталогов."""

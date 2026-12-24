@@ -1,4 +1,4 @@
-"""Device roles inferred from structured evidence or assigned by an operator."""
+"""Роли устройств, определяемые по структурированным материалам или назначаемые оператором."""
 
 import re
 

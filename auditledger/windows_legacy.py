@@ -1,4 +1,4 @@
-"""Validate evidence collected on a Windows node with Windows Script Host."""
+"""Проверяет материалы, собранные на узле Windows с помощью Windows Script Host."""
 
 from . import bdu_assessment, managed_inventory, oval, oval_evaluator, windows_audit, windows_legacy_oval, windows_platform
 from .db import connect

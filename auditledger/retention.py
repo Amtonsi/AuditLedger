@@ -1,4 +1,4 @@
-"""Apply a server-wide retention policy to expired PostgreSQL records."""
+"""Применяет общесерверную политику хранения к записям PostgreSQL с истёкшим сроком хранения."""
 
 import logging
 import time

@@ -4,28 +4,32 @@
 
 ## Windows
 
-Запустите `AuditLedger-Agent-0.1.6-Windows-Setup.exe`, подтвердите запрос администратора, примите MIT и укажите IP-адрес сервера. Мастер проверит профиль и запустит службу `AuditLedgerAgent` с автоматическим запуском.
+Запустите `AuditLedger-Agent-1.0.0-Windows-Setup.exe`, подтвердите запрос администратора, примите MIT и укажите IP-адрес сервера. Мастер проверит профиль и запустит службу `AuditLedgerAgent` с автоматическим запуском.
 
 Для развёртывания через KSC настройте пакет с правами администратора. Передайте в нём уникальный для узла `agent.json` и команду, заменив IP на свой.
 
 ```powershell
-.\AuditLedger-Agent-0.1.6-Windows-Setup.exe /S /SERVER=192.168.152.1 /ACCEPTMIT=1
+.\AuditLedger-Agent-1.0.0-Windows-Setup.exe /S /SERVER=192.168.152.1 /ACCEPTMIT=1
 ```
 
-Требуется Windows PowerShell 5.1. На Windows 7 дополнительно нужны SP1, WMF 5.1 и TLS 1.2. На Windows XP используйте подписанные снимки.
+Требуется Windows 7 SP1 или новее и Windows PowerShell 2.0 или новее; WMF 5.1 не требуется. Агент использует TLS 1.2 через native runtime. На Windows XP используйте подписанные снимки.
 
 ## Linux
 
-Нужны Python 3.8 или новее и работающий systemd с `LoadCredential`. Запустите мастер в терминале, примите MIT и введите IP сервера.
+На целевом Linux-узле Python не требуется: `.run` распаковывает и устанавливает native ELF-агента на Rust. Python допускается только на build host для запуска `installer/agents/build.py`; в установочный payload он не входит. Для установки нужны `/bin/sh`, стандартные утилиты POSIX/GNU и работающий systemd с поддержкой `LoadCredential`.
+
+Подтверждённая платформа — **Debian 12 x86_64**: на одной QA-ВМ выполнены два сквозных live-цикла 2026-12-22 и 2026-12-23. ELF динамически связан с системными библиотеками GNU/glibc, а инвентаризация использует `/bin/sh` и установленный рядом `linux_inventory.sh`; сборка не является полностью статической. Другие дистрибутивы, libc и архитектуры не подтверждены. Нагрузочная и длительная стабильность, live stop/start, остановка во время сбора, перезапуск после reboot, чистая установка финального опубликованного пакета и ScanOVAL parity остаются **pending**. Подробности и границы подтверждения приведены в [статусе Linux-агента](../../docs/linux-agent-status.ru.md).
+
+Запустите мастер в терминале, примите MIT и введите IP сервера.
 
 ```sh
-sudo sh AuditLedger-Agent-0.1.6-Linux-Setup.run
+sudo sh AuditLedger-Agent-1.0.0-Linux-Setup.run
 ```
 
 Для автоматизированной установки явно передайте согласие с лицензией.
 
 ```sh
-sudo sh AuditLedger-Agent-0.1.6-Linux-Setup.run --server 192.168.152.1 --accept-license
+sudo sh AuditLedger-Agent-1.0.0-Linux-Setup.run --server 192.168.152.1 --accept-license
 ```
 
 Установщик включает и запускает `auditledger-agent.service`. Проверьте службу командами `systemctl is-enabled auditledger-agent.service` и `systemctl is-active auditledger-agent.service`.

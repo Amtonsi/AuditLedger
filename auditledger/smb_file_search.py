@@ -1,4 +1,4 @@
-"""Read directory metadata on explicitly approved SMB shares."""
+"""Читает метаданные каталогов на явно разрешённых общих ресурсах SMB."""
 
 from contextlib import contextmanager
 from ipaddress import IPv4Address

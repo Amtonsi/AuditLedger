@@ -1,4 +1,4 @@
-"""Import standard OVAL 5 Results without executing definitions or probes."""
+"""Импортирует стандартные результаты OVAL 5 без выполнения определений и проверок."""
 
 import re
 from collections import Counter

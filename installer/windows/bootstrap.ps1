@@ -1,14 +1,11 @@
 param([switch]$Online, [switch]$RemoveServices, [switch]$CheckOnly, [switch]$Wizard, [string]$Attempt)
 
 $ErrorActionPreference = 'Stop'
-$env:PYTHONUTF8 = '1'
-$env:PYTHONIOENCODING = 'utf-8'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
 $wizardOutput = if ($Wizard) { [Console]::OpenStandardOutput() }
 $cancelSignal = if ($Wizard -and $Attempt) { Join-Path $Attempt 'cancel-requested' }
 $Data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'AuditLedger'
-$Python = Join-Path $PSScriptRoot 'python\python.exe'
-$Runtime = Join-Path $PSScriptRoot 'runtime.py'
+$Server = Join-Path $PSScriptRoot 'auditledger-server.exe'
 $TaskNames = [ordered]@{
     database = 'AuditLedger PostgreSQL'
     serve = 'AuditLedger Web'
@@ -90,8 +87,7 @@ function Set-AuditAgentCertificatePermissions {
     }) {
         throw 'Unexpected link in the agent certificate directory.'
     }
-    # Python creates mode 0700 directories with explicit Windows ACLs.
-    # Inherit the protected app ACL so Local Service can read and renew the certificates.
+    # Наследуем ACL защищённого приложения, чтобы Local Service мог читать и обновлять сертификаты.
     & "$env:SystemRoot\System32\icacls.exe" $tls /reset /T /Q | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Could not set agent certificate permissions.' }
 }
@@ -132,8 +128,8 @@ function Confirm-AuditSetupRunning {
 
 function Invoke-AuditCatalogRuntime([string[]]$Arguments, [string]$Log) {
     Confirm-AuditSetupRunning
-    $start = [Diagnostics.ProcessStartInfo]::new($Python)
-    # These arguments are installer-owned paths and fixed option names.
+    $start = [Diagnostics.ProcessStartInfo]::new($Server)
+    # Эти аргументы — заданные установщиком пути и фиксированные имена параметров.
     $start.Arguments = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
@@ -184,7 +180,7 @@ function Invoke-AuditRuntime([string[]]$Arguments, [string]$Log, [switch]$ShowPr
     $ErrorActionPreference = 'Continue'
     $global:LASTEXITCODE = $null
     try {
-        & $Python @Arguments 2>&1 | ForEach-Object {
+        & $Server @Arguments 2>&1 | ForEach-Object {
             $line = [string]$_
             Add-Content -LiteralPath $Log -Value $line -Encoding UTF8 -ErrorAction Stop
             if ($ShowProgress) { Write-AuditProgress $line }
@@ -205,7 +201,7 @@ function Wait-AuditReadiness {
             $response = Invoke-RestMethod -Uri 'http://127.0.0.1:8080/readyz' -TimeoutSec 2
             if ($response.status -eq 'ready') { return }
         } catch {
-            # The web task can take a moment to bind its port.
+            # Веб-задаче может потребоваться некоторое время для привязки к порту.
         }
         Start-Sleep -Seconds 1
     }
@@ -221,14 +217,14 @@ $log = Join-Path $Data 'setup.log'
 $registered = [Collections.Generic.List[string]]::new()
 try {
     Write-AuditProgress 'Preparing configuration and encryption keys.'
-    $prepareArguments = @($Runtime, 'prepare', $Data)
+    $prepareArguments = @('install-prepare', $Data)
     if ($Online) { $prepareArguments += '--online' }
     Invoke-AuditRuntime -Arguments $prepareArguments -Log $log
     Set-AuditAgentCertificatePermissions
     Register-AuditTask database 'S-1-5-20'
     $registered.Add($TaskNames['database'])
     Start-ScheduledTask -TaskName $TaskNames['database']
-    $initializeArguments = @($Runtime, 'initialize', $Data)
+    $initializeArguments = @('install-initialize', $Data)
     if ($Online) { $initializeArguments += '--online' }
     Write-AuditProgress 'Applying migrations and importing catalogs. Progress is saved in catalog-import.log.'
     $progress = Join-Path $Data 'catalog-import.log'

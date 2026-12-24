@@ -1,3 +1,4 @@
+import time
 import unittest
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
@@ -15,6 +16,19 @@ from auditledger import managed_inventory, snapshot_supplement
 from auditledger.export_signature import CollectorKey
 from auditledger.model import canonical, sha256
 from auditledger.sources.base import CatalogError
+
+
+class FolderTemporaryDirectory(TemporaryDirectory):
+    def cleanup(self):
+        for attempt in range(5):
+            try:
+                super().cleanup()
+            except OSError as error:
+                if getattr(error, "winerror", None) != 145 or attempt == 4:
+                    raise
+                time.sleep(0.1 * 2**attempt)
+            else:
+                return
 
 
 class FolderSnapshotTests(unittest.TestCase):
@@ -275,7 +289,7 @@ class FolderSnapshotTests(unittest.TestCase):
 
     @unittest.skipUnless(platform == "win32", "requires Windows Script Host")
     def test_scheduled_collector_keeps_previous_snapshot_when_the_local_process_fails(self):
-        with TemporaryDirectory(prefix="scheduled collector ") as work:
+        with FolderTemporaryDirectory(prefix="scheduled collector ") as work:
             root = Path(work)
             directory = root / "output folder"
             directory.mkdir()

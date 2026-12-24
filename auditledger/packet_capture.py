@@ -1,4 +1,4 @@
-"""Summarize a manual Wireshark capture without keeping packet data."""
+"""Создаёт сводку ручного захвата Wireshark без сохранения данных пакетов."""
 
 import os
 import re

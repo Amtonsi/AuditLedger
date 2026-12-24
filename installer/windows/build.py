@@ -1,15 +1,13 @@
-"""Stage a locked AuditLedger Windows payload and compile the interactive EXE."""
+"""Подготавливает зафиксированный пакет AuditLedger для Windows и компилирует интерактивный EXE."""
 
 import argparse
 import hashlib
-import importlib.metadata as metadata
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
-import sysconfig
 import tomllib
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,7 +18,39 @@ from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-PYTHON_SHA256 = "b553e7dac884469b40e0740bb527271c3378f700b427e0485835f1bb6424361c"
+PRODUCTION_CATALOG_MINIMUMS = {
+    "bdu": {"records": 100_000, "bytes": 16 * 1024**2},
+    "bda": {"records": 2_500, "bytes": 1024**2},
+    "cve": {"records": 400_000, "bytes": 512 * 1024**2},
+}
+CVE_RECORD_NAME = re.compile(r"(?:^|/)CVE-[0-9]{4}-[0-9]{4,19}\.json$")
+
+
+def production_catalog_metadata(source, path, records):
+    size = path.stat().st_size
+    minimum = PRODUCTION_CATALOG_MINIMUMS[source]
+    if records < minimum["records"]:
+        raise ValueError(f"{source.upper()} production record count is too small: "
+                         f"{records} < {minimum['records']}.")
+    if size < minimum["bytes"]:
+        raise ValueError(f"{source.upper()} production size is too small: {size} < {minimum['bytes']} bytes.")
+    return {"records": records, "bytes": size, "sha256": digest(path)}
+
+
+def cve_record_count(path):
+    with ZipFile(path) as outer:
+        entries = outer.infolist()
+        if len(entries) != 1 or not entries[0].filename.lower().endswith(".zip"):
+            raise ValueError("CVE production payload must contain exactly one nested baseline ZIP.")
+        with TemporaryDirectory(prefix="audit-cve-build-") as directory:
+            nested = Path(directory) / "baseline.zip"
+            with outer.open(entries[0]) as source, nested.open("wb") as destination:
+                shutil.copyfileobj(source, destination)
+            with ZipFile(nested) as baseline:
+                names = [entry.filename for entry in baseline.infolist() if not entry.is_dir()]
+                if len({name.casefold() for name in names}) != len(names):
+                    raise ValueError("CVE production payload contains duplicate member names.")
+                return sum(bool(CVE_RECORD_NAME.search(name)) for name in names)
 
 
 def digest(path):
@@ -50,32 +80,15 @@ def copy_npcap(args, payload):
     (destination / "sha256.txt").write_text(args.npcap_sha256, encoding="ascii")
 
 
-def copy_packages(destination):
-    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
-    locked = {(row["name"], row["version"]) for row in lock["package"]}
-    source = Path(sysconfig.get_path("purelib")).resolve()
-    copied = set()
-    for package in metadata.distributions(path=[str(source)]):
-        name = re.sub(r"[-_.]+", "-", package.metadata["Name"]).lower()
-        if (name, package.version) not in locked:
-            continue
-        for entry in package.files or ():
-            path = package.locate_file(entry).resolve()
-            if path.is_relative_to(source) and path.is_file() and path.suffix != ".pyc":
-                target = destination / path.relative_to(source)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, target)
-        copied.add(name)
-    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    required = {re.match(r"[a-z0-9-]+", requirement)[0] for requirement in project["dependencies"]}
-    if missing := required - copied:
-        raise ValueError(f"Run from the uv-locked Windows virtual environment. Missing: {sorted(missing)}")
-
-
 def copy_catalogs(args, destination):
     import auditledger.catalog as catalog
     from auditledger import oval_fstec, oval_profiles
     from auditledger.sources import bdu, cve
+
+    for source, path in (("bdu", args.bdu), ("bda", args.bda), ("cve", args.cve / "cve-baseline.zip")):
+        expected = getattr(args, f"{source}_sha256", None)
+        if expected is not None and digest(path) != expected.lower():
+            raise ValueError(f"{source.upper()} input does not match the expected SHA-256.")
 
     destination.mkdir()
     if args.bdu_raw:
@@ -86,17 +99,27 @@ def copy_catalogs(args, destination):
     else:
         shutil.copy2(args.bdu, destination / "bdu.zip")
     shutil.copy2(args.bda, destination / "bda.zip")
+    measurements = {}
     for source in ("bdu", "bda"):
-        with ZipFile(destination / f"{source}.zip") as archive:
+        path = destination / f"{source}.zip"
+        with ZipFile(path) as archive:
             manifest = json.loads(archive.read("manifest.json"))
-        if manifest["source"] != source or source == "bdu" and manifest["coverage"] != "complete":
-            raise ValueError(f"Invalid installer seed for {source}")
+            if manifest["source"] != source or source == "bdu" and manifest["coverage"] != "complete":
+                raise ValueError(f"Invalid installer seed for {source}")
+            records = 0
+            for document in manifest["documents"]:
+                data = archive.read(document["name"])
+                if len(data) != document["size"] or hashlib.sha256(data).hexdigest() != document["sha256"]:
+                    raise ValueError(f"Installer seed document size or checksum mismatch: {source}/{document['name']}")
+                records += sum(1 for _ in catalog.import_records(source, data, document["url"]))
+        measurements[source] = production_catalog_metadata(source, path, records)
 
     zip_file = args.cve / "cve-baseline.zip"
     meta_file = args.cve / "cve-baseline.json"
     asset = cve.verified_metadata(json.loads(meta_file.read_bytes()))
     if zip_file.stat().st_size != asset["size"] or digest(zip_file) != asset["sha256"]:
         raise ValueError("Bundled CVE baseline is incomplete or has the wrong hash.")
+    measurements["cve"] = production_catalog_metadata("cve", zip_file, cve_record_count(zip_file))
     for file in (zip_file, meta_file):
         shutil.copy2(file, destination / file.name)
 
@@ -109,7 +132,7 @@ def copy_catalogs(args, destination):
         shutil.copy2(file, destination / file.name)
         profiles[profile] = {"platform": platform, "file": file.name, "origin": origin,
                              "timestamp": stamp, "rules": sum(counts.values())}
-    manifest = {"cve": asset, "oval": profiles, "files": {}}
+    manifest = {"cve": asset, "oval": profiles, "catalogs": measurements, "files": {}}
     if args.fstec_oval:
         with TemporaryDirectory(prefix="audit-oval-build-") as directory:
             edition = oval_fstec.import_archive(args.fstec_oval, Path(directory), expected_sha256=args.fstec_oval_sha256)
@@ -128,22 +151,9 @@ def copy_catalogs(args, destination):
 def stage(args):
     payload = args.staging / "payload"
     payload.mkdir(parents=True)
-    bundle = args.assets / "python.zip"
-    if digest(bundle) != PYTHON_SHA256:
-        raise ValueError("Bundled CPython archive differs from the official SHA-256.")
-    with ZipFile(bundle) as archive:
-        archive.extractall(payload / "python")
-    (payload / "python" / "python314._pth").write_text(
-        "python314.zip\n.\nLib/site-packages\n../app\n", encoding="ascii")
-    copy_packages(payload / "python" / "Lib" / "site-packages")
-
-    app = payload / "app"
-    for name in ("auditledger", "checks", "contracts", "migrations"):
-        shutil.copytree(ROOT / name, app / name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    for name in ("pyproject.toml", "uv.lock", "LICENSE"):
-        shutil.copy2(ROOT / name, app / name)
-    for name in ("runtime.py", "bootstrap.ps1", "service.ps1", "rollback.ps1"):
+    for name in ("bootstrap.ps1", "service.ps1", "rollback.ps1"):
         shutil.copy2(HERE / name, payload / name)
+    shutil.copy2(args.server, payload / "auditledger-server.exe")
     shutil.copy2(args.worker, payload / "audit-worker.exe")
     shutil.copy2(args.worker.with_name("audit_worker.dll"), payload / "audit_worker.dll")
     for name in ("bin", "lib", "share"):
@@ -170,21 +180,29 @@ def stage(args):
 
 
 def check_payload_runtime(payload):
-    """Check the bundled runtime even when compiling a previously staged payload."""
-    executable = payload / "python" / "python.exe"
-    smoke = """
-import sys
-import auditledger.app, psycopg, pyodbc, cryptography, reportlab
-from pysnmp.hlapi.v3arch.asyncio import get_cmd
-from auditledger.windows_audit import windows_range_library
-windows_range_library(sys.argv[1])
-"""
-    subprocess.run([executable, "-c", smoke, payload / "audit_worker.dll"], check=True)
+    """Проверяет нативный пакет даже при компиляции ранее подготовленного пакета."""
+    if (payload / "python").exists() or (payload / "runtime.py").exists() or (payload / "app").exists():
+        raise ValueError("The production payload must not contain the legacy Python runtime or application.")
+    for name in ("auditledger-server.exe", "audit-worker.exe", "audit_worker.dll"):
+        path = payload / name
+        with path.open("rb") as stream:
+            if stream.read(2) != b"MZ":
+                raise ValueError(f"Missing or invalid native payload component: {name}")
+    subprocess.run([payload / "auditledger-server.exe", "native-payload-smoke"], check=True)
 
 
 def check_staged_catalogs(directory):
-    """Reject files left by a concurrent catalog import or a partial staging run."""
+    """Отклоняет файлы, оставшиеся после параллельного импорта каталога или незавершённой подготовки пакета."""
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
+    measurements = manifest.get("catalogs")
+    if not isinstance(measurements, dict) or set(measurements) != {"bdu", "bda", "cve"}:
+        raise ValueError("Staged catalog manifest has no complete production measurements; stage it again.")
+    for source in ("bdu", "bda", "cve"):
+        recorded = measurements[source]
+        name = f"{source}.zip" if source != "cve" else "cve-baseline.zip"
+        measured = production_catalog_metadata(source, directory / name, recorded["records"])
+        if measured != recorded:
+            raise ValueError(f"Staged {source.upper()} production measurements differ from the manifest.")
     expected = set(manifest["files"]) | {"manifest.json"}
     actual = {entry.name: entry.is_file() for entry in directory.iterdir()}
     extras = actual.keys() - expected
@@ -226,9 +244,12 @@ def compile_setup(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("staging", "assets", "postgres", "pg-tools", "age", "worker", "bdu", "bda", "cve", "nsis", "output"):
+    for name in ("staging", "assets", "postgres", "pg-tools", "age", "server", "worker", "bdu", "bda", "cve", "nsis", "output"):
         parser.add_argument(f"--{name}", type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument("--bdu-raw", action="store_true")
+    for source in ("bdu", "bda", "cve"):
+        parser.add_argument(f"--{source}-sha256",
+                            help=f"Expected SHA-256 of the supplied {source.upper()} production input")
     parser.add_argument("--oval", action="append", default=[])
     parser.add_argument("--fstec-oval", type=lambda value: Path(value).resolve(strict=True))
     parser.add_argument("--fstec-oval-sha256")
@@ -240,6 +261,13 @@ def main():
     parser.add_argument("--npcap-sha256", help="Approved SHA-256 for the supplied OEM installer")
     parser.add_argument("--npcap-license", type=Path, help="UTF-8 acknowledgement or license supplied for redistribution")
     args = parser.parse_args()
+    for source in ("bdu", "bda", "cve"):
+        option = f"{source}_sha256"
+        value = getattr(args, option)
+        if value is not None:
+            if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+                parser.error("Catalog SHA-256 options require 64 hexadecimal digits.")
+            setattr(args, option, value.lower())
     if args.fstec_oval or args.fstec_oval_sha256:
         if args.compile_only or not (args.fstec_oval and re.fullmatch(r"[0-9a-fA-F]{64}", args.fstec_oval_sha256 or "")):
             parser.error("Staging Windows OVAL requires --fstec-oval and --fstec-oval-sha256 together.")

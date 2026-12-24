@@ -1,4 +1,4 @@
-"""Build a deterministic layout from imported observations."""
+"""Строит детерминированную схему по импортированным наблюдениям."""
 
 from collections import defaultdict, deque
 from datetime import datetime, timezone
@@ -59,7 +59,7 @@ def edge_paths(edges, placed, *, zoned=False):
         if zoned and a["y"] == b["y"]:
             span = abs(row_positions[a["address"]] - row_positions[b["address"]])
             if span > 1:
-                # Leave enough room above the row for status labels and adjacent links.
+                # Оставлять над строкой достаточно места для меток состояния и соседних связей.
                 start, end, center = a["x"], b["x"], a["y"]
                 turn = 30 if start < end else -30
                 lane = center - 40 - min(18, 6 * (span - 2))
@@ -86,7 +86,7 @@ def layout(levels, edges, nodes):
 
 
 def layout_zones(graph, declared):
-    """Lay out known addresses in declared CIDRs or labeled display prefixes."""
+    """Размещает известные адреса в заявленных CIDR или именованных отображаемых префиксах."""
     networks = sorted({ip_network(value) for value in declared}, key=lambda net: -net.prefixlen)
     regions = defaultdict(list)
     for node in graph["nodes"]:

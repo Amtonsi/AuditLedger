@@ -1,4 +1,4 @@
-"""Track deadlines against comparable read-only inventory assessments."""
+"""Отслеживает сроки по сопоставимым оценкам инвентаризации только для чтения."""
 
 from datetime import datetime, timezone
 
@@ -110,7 +110,7 @@ def project_deadlines(db, project_id, cursor, limit=60):
 
 
 def confirmation(revision, reference):
-    # Source membership is verified when loading the record. Revision IDs are global.
+    # Принадлежность источника проверяется при загрузке записи. ID ревизий глобальны.
     return Jsonb([{"reference": reference, "status": "affected", "catalog": {"revision": str(revision)}}])
 
 

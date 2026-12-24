@@ -54,7 +54,7 @@ foreach ($code in @(0, 23)) {
 $screen = [Text.Encoding]::Unicode.GetString($wizardOutput.ToArray())
 if (!$screen.Contains($cyrillic)) { throw 'The wizard now receives incorrect Cyrillic text.' }
 
-# Cancel an initializer that has emitted a log line and is now blocked.
+# Отменяем инициализатор, который вывел строку в журнал и теперь заблокирован.
 $waiting = Join-Path $OutputDirectory 'wait-for-cancel.py'
 @'
 from pathlib import Path

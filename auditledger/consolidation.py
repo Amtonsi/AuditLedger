@@ -1,4 +1,4 @@
-"""Signed, portable summaries of completed project assessments."""
+"""Подписанные переносимые сводки завершённых оценок проектов."""
 
 from itertools import chain
 from typing import Annotated, Literal
@@ -187,7 +187,7 @@ def local_report(db, project_id, run_id):
                 count += len(row["report"]["results"]) + len(row["report"].get("policy_results", ()))
         if count > MAX_FINDINGS:
             raise CatalogError("Отчёт превышает лимит результатов. Сузьте область задания.")
-        # A Windows snapshot is exported as assessed inventory in the v1 exchange schema.
+        # Снимок Windows экспортируется как инвентаризация с результатами оценки в схеме обмена v1.
         kind = "inventory" if entry["origin"] == folder_snapshots.FORMAT else entry["origin"]
         nodes.append(Node(asset=clean(entry["asset"], True), source=clean(entry["source"], True),
                           source_key=clean(entry["source_key"], True), platform=row["platform"] if row else None,

@@ -1,4 +1,4 @@
-"""Configure an isolated Windows installation and run its bundled services."""
+"""Настраивает изолированную установку Windows и запускает входящие в комплект службы."""
 
 import argparse
 import hashlib
@@ -247,8 +247,8 @@ def main():
     elif args.action == "cli":
         env = {**os.environ, **read_json(args.data / "app" / "runtime.json")}
         if command and command[0] == "backup-encrypted":
-            # pg_dump must read sequences as well as table data. The service
-            # role intentionally has only USAGE on application sequences.
+            # pg_dump должен читать не только данные таблиц, но и последовательности. Служебной
+            # роли намеренно предоставлено только право USAGE на последовательности приложения.
             owner = read_json(args.data / "admin" / "owner.json")
             env["AUDIT_DATABASE_URL"] = connection(owner, "audit_owner")
         env["AUDIT_OVAL_SIGNING_KEY"] = str(args.data / "admin" / "oval-signing.pem")

@@ -1,0 +1,14 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "LINUX-DOWNGRADE",
+  "title": "Linux agent: downgrade",
+  "status": "BLOCKED",
+  "source_evidence_sha256": "af6d222123247d2066f096c81ca9b74d278633b89f968ec26fffffd05af8df35",
+  "result": {
+    "status": "blocked_not_applicable_missing_previous_installer",
+    "downgrade_performed": false,
+    "previous_installer_found": false
+  },
+  "note": "Downgrade заблокирован отсутствием предыдущего Linux installer и проверенного безопасного fixture. Downgrade не выполнялся и не заменялся другой версией; этот BLOCKED не объединяется с PASS soak/recovery/snapshots."
+}

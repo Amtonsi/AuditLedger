@@ -1,4 +1,4 @@
-"""Run Windows-host acceptance tests with an isolated PostgreSQL and the packaged Rust worker."""
+"""Выполняет приёмочные тесты на узле Windows с изолированным PostgreSQL и упакованным рабочим процессом Rust."""
 
 import argparse
 import os

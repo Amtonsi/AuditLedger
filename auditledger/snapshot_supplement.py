@@ -1,4 +1,4 @@
-"""Fill gaps in a Windows audit from the project's verified offline exports."""
+"""Заполняет пробелы в аудите Windows данными из проверенных автономных экспортов проекта."""
 
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -116,7 +116,7 @@ def fill(report, outcome, observed_name, sources, *, read_warning=False, now=Non
     if offline_ports:
         audit["ports"].extend(windows_audit.describe_ports(
             {**offline_ports, "smb": audit["sections"].get("smb", {})}, outcome["asset"], probe=False))
-    # Keep the base transport, with coverage and provenance for the combined result.
+    # Сохранять базовый транспорт, добавляя покрытие и происхождение для объединённого результата.
     receipt["sections"].update({key: sections[key]["status"] for key in adopted})
     if not missing_sections(report) and all(section["status"] != "partial" for section in audit["sections"].values()):
         report["warnings"] = [item for item in report["warnings"] if item != "windows_audit_incomplete"]

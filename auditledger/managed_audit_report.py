@@ -1,4 +1,4 @@
-"""PDF export for an immutable managed-inventory snapshot."""
+"""Экспорт в PDF неизменяемого снимка управляемой инвентаризации."""
 
 from collections import Counter, defaultdict
 from datetime import datetime

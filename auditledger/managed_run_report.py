@@ -1,4 +1,4 @@
-"""Export a managed inventory run and its saved node reports."""
+"""Экспортирует запуск управляемой инвентаризации и сохранённые отчёты узлов."""
 
 from collections import Counter
 from datetime import datetime, timezone

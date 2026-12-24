@@ -1,57 +1,135 @@
 import { createPlasmaRenderer } from "./star-renderer.js";
 
-const star = document.querySelector(".portal-star");
-const canvas = star.querySelector(".portal-canvas");
-const remnant = star.querySelector(".portal-remnant");
-const page = document.documentElement;
+const STORAGE_KEY = "auditledger.motion.paused";
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-let engine;
-let renderer;
-let triedRenderer = false;
-let collapse;
-let frame;
-let lastFrame;
-let elapsed = 0;
-let inView = true;
+const page = document.documentElement;
+const scenes = [...document.querySelectorAll("[data-supernova]")].map((star) => ({
+  star,
+  canvas: star.querySelector(".portal-canvas"),
+  remnant: star.querySelector(".portal-remnant"),
+  engine: null,
+  renderer: null,
+  triedRenderer: false,
+  collapse: null,
+  frame: 0,
+  lastFrame: undefined,
+  elapsed: 0,
+  frames: 0,
+  paused: false,
+  inView: true,
+}));
+let enginePromise;
 
-function draw(timestamp) {
-  const delta = lastFrame === undefined ? 0 : (timestamp - lastFrame) / 1000;
-  elapsed += delta;
-  lastFrame = timestamp;
-  const angle = engine.star_angle(elapsed);
-  const progress = collapse?.effect.getComputedTiming().progress ?? 0;
-  const scale = engine.star_scale(elapsed) * engine.star_contract(progress);
-  const brightness = engine.star_brightness(elapsed);
+function loadEngine() {
+  if (!enginePromise) {
+    enginePromise = (async () => {
+      try {
+        const response = await fetch(new URL("./supernova.wasm", import.meta.url));
+        if (!response.ok) return null;
+        const { instance } = await WebAssembly.instantiate(await response.arrayBuffer());
+        return instance.exports;
+      } catch {
+        return null;
+      }
+    })();
+  }
+  return enginePromise;
+}
+
+function shouldRun(scene) {
+  return !scene.paused && !reducedMotion.matches && !document.hidden && scene.inView;
+}
+
+function stop(scene) {
+  if (scene.frame) cancelAnimationFrame(scene.frame);
+  scene.frame = 0;
+  scene.lastFrame = undefined;
+  scene.star.dataset.supernovaRunning = "false";
+}
+
+function sync(scene) {
+  const { star } = scene;
+  stop(scene);
+  star.classList.remove("is-paused");
+  if (reducedMotion.matches) {
+    star.classList.remove("is-live", "is-rendered");
+    star.dataset.supernovaState = "static";
+    return;
+  }
+  if (!shouldRun(scene)) {
+    star.classList.remove("is-live");
+    star.classList.add("is-paused");
+    star.dataset.supernovaState = scene.paused ? "paused" : "idle";
+    return;
+  }
+  if (scene.engine && !scene.triedRenderer) {
+    scene.triedRenderer = true;
+    try {
+      scene.renderer = createPlasmaRenderer(scene.canvas, scene.engine);
+    } catch {
+      scene.renderer = null;
+    }
+  }
+  if (!scene.engine) {
+    star.classList.remove("is-live", "is-rendered");
+    star.dataset.supernovaState = "css";
+    star.dataset.supernovaRunning = "css";
+    return;
+  }
+  star.classList.add("is-live");
+  star.classList.toggle("is-rendered", Boolean(scene.renderer));
+  star.dataset.supernovaState = "live";
+  star.dataset.supernovaRunning = "true";
+  scene.frame = requestAnimationFrame((timestamp) => draw(scene, timestamp));
+}
+
+function draw(scene, timestamp) {
+  const { star, engine } = scene;
+  const delta = scene.lastFrame === undefined ? 0 : Math.min((timestamp - scene.lastFrame) / 1000, 0.05);
+  scene.elapsed += delta;
+  scene.lastFrame = timestamp;
+  scene.frames += 1;
+  star.dataset.supernovaFrames = String(scene.frames);
+  if (!engine) {
+    scene.frame = requestAnimationFrame((next) => draw(scene, next));
+    return;
+  }
+  const angle = engine.star_angle(scene.elapsed);
+  const progress = scene.collapse?.effect.getComputedTiming().progress ?? 0;
+  const scale = engine.star_scale(scene.elapsed) * engine.star_contract(progress);
+  const brightness = engine.star_brightness(scene.elapsed);
   star.style.setProperty("--star-angle", `${angle}turn`);
   star.style.setProperty("--star-scale", scale);
   star.style.setProperty("--star-brightness", brightness);
-  star.style.setProperty("--star-halo", engine.star_halo(elapsed));
-  star.style.setProperty("--star-depth", `${72 * engine.star_recoil(elapsed, 1.6)}px`);
-  star.style.setProperty("--star-pitch", `${18 * engine.star_recoil(elapsed, 1.64)}deg`);
-  star.style.setProperty("--star-yaw", `${-22 * engine.star_recoil(elapsed, 1.54)}deg`);
-  if (renderer) {
-    const birth = page.classList.contains("assembling") ? engine.star_recoil(elapsed, 0.82) : 0;
-    const recoil = engine.star_recoil(elapsed, 1.6);
-    renderer.render(delta, elapsed, {
-      pitch: engine.star_pitch(elapsed) + 0.78 * birth,
-      yaw: engine.star_yaw(elapsed) - 0.92 * birth,
+  star.style.setProperty("--star-halo", engine.star_halo(scene.elapsed));
+  star.style.setProperty("--star-depth", `${72 * engine.star_recoil(scene.elapsed, 1.6)}px`);
+  star.style.setProperty("--star-pitch", `${18 * engine.star_recoil(scene.elapsed, 1.64)}deg`);
+  star.style.setProperty("--star-yaw", `${-22 * engine.star_recoil(scene.elapsed, 1.54)}deg`);
+  if (scene.renderer) {
+    const birth = page.classList.contains("assembling") ? engine.star_recoil(scene.elapsed, 0.82) : 0;
+    const recoil = engine.star_recoil(scene.elapsed, 1.6);
+    scene.renderer.render(delta, scene.elapsed, {
+      pitch: engine.star_pitch(scene.elapsed) + 0.78 * birth,
+      yaw: engine.star_yaw(scene.elapsed) - 0.92 * birth,
       roll: angle * Math.PI * 2,
       depth: 0.23 * birth + 0.18 * recoil,
       scale,
       brightness,
     });
   }
-  frame = requestAnimationFrame(draw);
+  scene.frame = requestAnimationFrame((next) => draw(scene, next));
 }
 
 export async function collapseStar() {
   page.classList.add("login-success");
-  collapse = remnant.getAnimations?.().find((animation) => animation.animationName === "supernova-collapse");
-  if (!collapse) return;
+  const scene = scenes[0];
+  if (!scene?.remnant) return;
+  scene.collapse = scene.remnant.getAnimations?.().find((animation) => animation.animationName === "supernova-collapse");
+  if (!scene.collapse) return;
   let timer;
   try {
     await Promise.race([
-      collapse.finished.catch(() => {}),
+      scene.collapse.finished.catch(() => {}),
       new Promise((resolve) => { timer = setTimeout(resolve, 1000); }),
     ]);
   } finally {
@@ -59,55 +137,39 @@ export async function collapseStar() {
   }
 }
 
-function syncMotion() {
-  cancelAnimationFrame(frame);
-  lastFrame = undefined;
-  if (reducedMotion.matches) star.classList.remove("is-live", "is-rendered");
-  if (engine && inView && !document.hidden && !reducedMotion.matches) {
-    if (!triedRenderer) {
-      triedRenderer = true;
-      try {
-        renderer = createPlasmaRenderer(canvas, engine);
-      } catch {
-        // The prepared image also works when WebGL cannot render the plasma.
-      }
-    }
-    frame = requestAnimationFrame((timestamp) => {
-      draw(timestamp);
-      star.classList.add("is-live");
-      star.classList.toggle("is-rendered", Boolean(renderer));
+for (const scene of scenes) {
+  try { scene.paused = localStorage.getItem(STORAGE_KEY) === "1"; } catch { scene.paused = false; }
+  if (scene.canvas) {
+    scene.canvas.addEventListener("webglcontextlost", (event) => {
+      event.preventDefault();
+      scene.renderer = null;
+      scene.star.classList.remove("is-rendered");
+    });
+    scene.canvas.addEventListener("webglcontextrestored", () => {
+      scene.triedRenderer = false;
+      sync(scene);
     });
   }
-}
-
-async function loadEngine() {
-  try {
-    const response = await fetch(new URL("./supernova.wasm", import.meta.url));
-    if (!response.ok) return;
-    const { instance } = await WebAssembly.instantiate(await response.arrayBuffer());
-    engine = instance.exports;
-    syncMotion();
-  } catch {
-    // The CSS animation is already running when WebAssembly is unavailable.
+  if (scene.remnant && window.ResizeObserver) {
+    new ResizeObserver(() => scene.renderer?.resize()).observe(scene.remnant);
   }
+  if (scene.star.closest(".workspace-sky") && window.IntersectionObserver) {
+    new IntersectionObserver(([entry]) => {
+      scene.inView = entry.isIntersecting;
+      sync(scene);
+    }).observe(scene.star);
+  }
+  loadEngine().then((engine) => {
+    scene.engine = engine;
+    sync(scene);
+  });
 }
 
-document.addEventListener("visibilitychange", syncMotion);
-reducedMotion.addEventListener("change", syncMotion);
-canvas.addEventListener("webglcontextlost", (event) => {
-  event.preventDefault();
-  renderer = null;
-  star.classList.remove("is-rendered");
+document.addEventListener("auditledger:motion", (event) => {
+  for (const scene of scenes) {
+    scene.paused = Boolean(event.detail?.paused);
+    sync(scene);
+  }
 });
-canvas.addEventListener("webglcontextrestored", () => {
-  triedRenderer = false;
-  syncMotion();
-});
-new ResizeObserver(() => renderer?.resize()).observe(remnant);
-if (star.closest(".workspace-sky")) {
-  new IntersectionObserver(([entry]) => {
-    inView = entry.isIntersecting;
-    syncMotion();
-  }).observe(star);
-}
-loadEngine();
+document.addEventListener("visibilitychange", () => scenes.forEach(sync));
+reducedMotion.addEventListener("change", () => scenes.forEach(sync));

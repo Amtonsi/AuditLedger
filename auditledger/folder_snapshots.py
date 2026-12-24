@@ -1,4 +1,4 @@
-"""Normalize locally collected Windows facts for the server assessment engine."""
+"""Нормализует локально собранные факты о Windows для серверного механизма оценки."""
 
 from datetime import datetime
 from types import SimpleNamespace
@@ -17,8 +17,8 @@ MAX_BATCH = 32
 
 
 def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk_previous=None):
-    # Legacy WSH and modern PowerShell inputs differ in shape. Preserve their actual
-    # coverage before handing both reports to the same Windows assessor.
+    # Входные данные устаревшего WSH и современного PowerShell различаются по структуре. Сохранять их фактическое
+    # покрытие перед передачей обоих отчётов одному модулю оценки Windows.
     doc = json_document(raw)
     if not isinstance(doc, dict) or doc.get("platform") != "windows":
         raise CatalogError("Ожидается JSON-снимок сборщика Windows.")
@@ -98,7 +98,7 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
             raise CatalogError("Имя Windows в снимке не соответствует источнику.")
     report["node_identity"] = identity
     sections = windows_audit.normalize_sections(sections, role=role)
-    # Missing evidence stays unavailable. Reading an offline export must never probe its address.
+    # Отсутствующие свидетельства остаются недоступными. Чтение автономного экспорта никогда не должно обращаться по его адресу.
     sections = {key: sections.get(key, {"status": "unavailable"}) for key in windows_audit.SECTIONS}
     windows_audit.mark_inapplicable_sections(sections, windows_platform.from_report(report))
     if any(entry["status"] in ("partial", "unavailable") for entry in sections.values()):
@@ -109,7 +109,7 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
 
 
 def store(db, operation_id, project_id, source, report, evidence, *, catalog_revisions=None):
-    # Persist signed provenance next to the assessed facts, including in an encrypted snapshot.
+    # Сохранять подписанные сведения о происхождении рядом с оценёнными фактами, в том числе в зашифрованном снимке.
     report["input_signature"] = evidence
     revisions, cards, records = read_catalogs(db, report, catalog_revisions)
     outcome = {"asset": source.asset, "hostname": report["host"], "platform": "windows",
@@ -122,8 +122,8 @@ def store(db, operation_id, project_id, source, report, evidence, *, catalog_rev
 
 
 def read_catalogs(db, report, selected):
-    # A timed-out read aborts its savepoint. The snapshot and the other catalog
-    # can still be handled in the enclosing write transaction.
+    # Чтение с истёкшим временем ожидания прерывает свою точку сохранения. Снимок и остальной каталог
+    # по-прежнему можно обработать во внешней транзакции записи.
     try:
         with db.transaction():
             revisions = windows_audit.catalog_revisions(db, selected=selected)

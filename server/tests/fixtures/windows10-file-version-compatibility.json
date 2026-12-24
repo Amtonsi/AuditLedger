@@ -1,0 +1,3029 @@
+{
+  "schema": 1,
+  "purpose": "RED/GREEN offline normalization fixture; reference fields are assertions only, never production inputs",
+  "provenance": {
+    "snapshot_id": "f55f0c29-3f32-4db5-9d7f-d1e313be0484",
+    "snapshot_sha256": "3055beec47cf810e88f56c0c405f9b8b289921d3325a982b7db6a3278c0fd912",
+    "root_cause_report": "qa/evidence/production-final-20261224/windows10-evidence-root-causes.json",
+    "root_cause_report_sha256": "cf112db1bd595bb2e59e382c41a7d8548d86bbeed41b8f9489485fa10c372235",
+    "sanitization": "Only public OVAL IDs, file paths, Windows views and version fields; no host, address, user, credentials or raw inventory"
+  },
+  "summary": {
+    "tests": 82,
+    "definitions": 141
+  },
+  "definition_ids": [
+    "oval:ru.altx-soft.win:def:72664",
+    "oval:ru.altx-soft.win:def:87403",
+    "oval:ru.altx-soft.win:def:87407",
+    "oval:ru.altx-soft.win:def:88336",
+    "oval:ru.altx-soft.win:def:88340",
+    "oval:ru.altx-soft.win:def:88341",
+    "oval:ru.altx-soft.win:def:88349",
+    "oval:ru.altx-soft.win:def:88350",
+    "oval:ru.altx-soft.win:def:88359",
+    "oval:ru.altx-soft.win:def:88360",
+    "oval:ru.altx-soft.win:def:88363",
+    "oval:ru.altx-soft.win:def:88370",
+    "oval:ru.altx-soft.win:def:88372",
+    "oval:ru.altx-soft.win:def:88375",
+    "oval:ru.altx-soft.win:def:88379",
+    "oval:ru.altx-soft.win:def:88380",
+    "oval:ru.altx-soft.win:def:88383",
+    "oval:ru.altx-soft.win:def:88385",
+    "oval:ru.altx-soft.win:def:88391",
+    "oval:ru.altx-soft.win:def:88404",
+    "oval:ru.altx-soft.win:def:89193",
+    "oval:ru.altx-soft.win:def:89197",
+    "oval:ru.altx-soft.win:def:89226",
+    "oval:ru.altx-soft.win:def:89229",
+    "oval:ru.altx-soft.win:def:89232",
+    "oval:ru.altx-soft.win:def:89245",
+    "oval:ru.altx-soft.win:def:89695",
+    "oval:ru.altx-soft.win:def:89697",
+    "oval:ru.altx-soft.win:def:89701",
+    "oval:ru.altx-soft.win:def:89711",
+    "oval:ru.altx-soft.win:def:89717",
+    "oval:ru.altx-soft.win:def:89721",
+    "oval:ru.altx-soft.win:def:89726",
+    "oval:ru.altx-soft.win:def:89735",
+    "oval:ru.altx-soft.win:def:89743",
+    "oval:ru.altx-soft.win:def:89748",
+    "oval:ru.altx-soft.win:def:89749",
+    "oval:ru.altx-soft.win:def:90270",
+    "oval:ru.altx-soft.win:def:90271",
+    "oval:ru.altx-soft.win:def:90276",
+    "oval:ru.altx-soft.win:def:90279",
+    "oval:ru.altx-soft.win:def:90281",
+    "oval:ru.altx-soft.win:def:90285",
+    "oval:ru.altx-soft.win:def:90286",
+    "oval:ru.altx-soft.win:def:90289",
+    "oval:ru.altx-soft.win:def:90298",
+    "oval:ru.altx-soft.win:def:90299",
+    "oval:ru.altx-soft.win:def:90300",
+    "oval:ru.altx-soft.win:def:90313",
+    "oval:ru.altx-soft.win:def:90314",
+    "oval:ru.altx-soft.win:def:90315",
+    "oval:ru.altx-soft.win:def:90340",
+    "oval:ru.altx-soft.win:def:90911",
+    "oval:ru.altx-soft.win:def:90914",
+    "oval:ru.altx-soft.win:def:90925",
+    "oval:ru.altx-soft.win:def:90934",
+    "oval:ru.altx-soft.win:def:91976",
+    "oval:ru.altx-soft.win:def:91992",
+    "oval:ru.altx-soft.win:def:92018",
+    "oval:ru.altx-soft.win:def:92022",
+    "oval:ru.altx-soft.win:def:92038",
+    "oval:ru.altx-soft.win:def:92040",
+    "oval:ru.altx-soft.win:def:92052",
+    "oval:ru.altx-soft.win:def:92053",
+    "oval:ru.altx-soft.win:def:92056",
+    "oval:ru.altx-soft.win:def:92057",
+    "oval:ru.altx-soft.win:def:92806",
+    "oval:ru.altx-soft.win:def:92808",
+    "oval:ru.altx-soft.win:def:92810",
+    "oval:ru.altx-soft.win:def:92813",
+    "oval:ru.altx-soft.win:def:92818",
+    "oval:ru.altx-soft.win:def:92820",
+    "oval:ru.altx-soft.win:def:92825",
+    "oval:ru.altx-soft.win:def:92829",
+    "oval:ru.altx-soft.win:def:92830",
+    "oval:ru.altx-soft.win:def:92831",
+    "oval:ru.altx-soft.win:def:92841",
+    "oval:ru.altx-soft.win:def:92845",
+    "oval:ru.altx-soft.win:def:92854",
+    "oval:ru.altx-soft.win:def:92856",
+    "oval:ru.altx-soft.win:def:92857",
+    "oval:ru.altx-soft.win:def:92860",
+    "oval:ru.altx-soft.win:def:92870",
+    "oval:ru.altx-soft.win:def:92871",
+    "oval:ru.altx-soft.win:def:92878",
+    "oval:ru.altx-soft.win:def:92882",
+    "oval:ru.altx-soft.win:def:92888",
+    "oval:ru.altx-soft.win:def:92905",
+    "oval:ru.altx-soft.win:def:92912",
+    "oval:ru.altx-soft.win:def:92915",
+    "oval:ru.altx-soft.win:def:92921",
+    "oval:ru.altx-soft.win:def:94003",
+    "oval:ru.altx-soft.win:def:94005",
+    "oval:ru.altx-soft.win:def:94012",
+    "oval:ru.altx-soft.win:def:94017",
+    "oval:ru.altx-soft.win:def:94023",
+    "oval:ru.altx-soft.win:def:94024",
+    "oval:ru.altx-soft.win:def:94029",
+    "oval:ru.altx-soft.win:def:94039",
+    "oval:ru.altx-soft.win:def:94055",
+    "oval:ru.altx-soft.win:def:94058",
+    "oval:ru.altx-soft.win:def:95123",
+    "oval:ru.altx-soft.win:def:95128",
+    "oval:ru.altx-soft.win:def:95137",
+    "oval:ru.altx-soft.win:def:95146",
+    "oval:ru.altx-soft.win:def:95836",
+    "oval:ru.altx-soft.win:def:95837",
+    "oval:ru.altx-soft.win:def:95838",
+    "oval:ru.altx-soft.win:def:95847",
+    "oval:ru.altx-soft.win:def:95848",
+    "oval:ru.altx-soft.win:def:95851",
+    "oval:ru.altx-soft.win:def:95852",
+    "oval:ru.altx-soft.win:def:95855",
+    "oval:ru.altx-soft.win:def:95856",
+    "oval:ru.altx-soft.win:def:95865",
+    "oval:ru.altx-soft.win:def:95866",
+    "oval:ru.altx-soft.win:def:95874",
+    "oval:ru.altx-soft.win:def:95875",
+    "oval:ru.altx-soft.win:def:95876",
+    "oval:ru.altx-soft.win:def:95877",
+    "oval:ru.altx-soft.win:def:95879",
+    "oval:ru.altx-soft.win:def:95880",
+    "oval:ru.altx-soft.win:def:95881",
+    "oval:ru.altx-soft.win:def:95888",
+    "oval:ru.altx-soft.win:def:95889",
+    "oval:ru.altx-soft.win:def:95891",
+    "oval:ru.altx-soft.win:def:95892",
+    "oval:ru.altx-soft.win:def:95893",
+    "oval:ru.altx-soft.win:def:95905",
+    "oval:ru.altx-soft.win:def:95906",
+    "oval:ru.altx-soft.win:def:95914",
+    "oval:ru.altx-soft.win:def:95916",
+    "oval:ru.altx-soft.win:def:95934",
+    "oval:ru.altx-soft.win:def:95936",
+    "oval:ru.altx-soft.win:def:96173",
+    "oval:ru.altx-soft.win:def:96180",
+    "oval:ru.altx-soft.win:def:96191",
+    "oval:ru.altx-soft.win:def:96196",
+    "oval:ru.altx-soft.win:def:96204",
+    "oval:ru.altx-soft.win:def:96212",
+    "oval:ru.altx-soft.win:def:96213"
+  ],
+  "tests": [
+    {
+      "test": "oval:ru.altx-soft.win:tst:100033",
+      "object": "oval:ru.altx-soft.win:obj:48890",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92921"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3208"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Mstscax.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Mstscax.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\mstscax.dll",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\mstscax.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:100090",
+      "object": "oval:ru.altx-soft.win:obj:50563",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92857"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3208"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:100171",
+      "object": "oval:ru.altx-soft.win:obj:48435",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92882"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3208"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\cldflt.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\cldflt.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\cldflt.sys",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\cldflt.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:100210",
+      "object": "oval:ru.altx-soft.win:obj:52780",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92905"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3031"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\smartscreen.exe",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.5848",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\smartscreen.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:100219",
+      "object": "oval:ru.altx-soft.win:obj:45612",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92915"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3208"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\diagtrack.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6033",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\diagtrack.dll",
+          "version": "10.0.19041.6033"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:100232",
+      "object": "oval:ru.altx-soft.win:obj:47871",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92912"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3031"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\usocoreworker.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.5848",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\usocoreworker.exe",
+          "version": "10.0.19041.5848"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:101095",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:94003",
+        "oval:ru.altx-soft.win:def:94005",
+        "oval:ru.altx-soft.win:def:94017",
+        "oval:ru.altx-soft.win:def:94023",
+        "oval:ru.altx-soft.win:def:94024",
+        "oval:ru.altx-soft.win:def:94029",
+        "oval:ru.altx-soft.win:def:94039",
+        "oval:ru.altx-soft.win:def:94055"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3324"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:101144",
+      "object": "oval:ru.altx-soft.win:obj:53715",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:94012"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3324"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\wwansvc.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\wwansvc.dll",
+          "version": "10.0.19041.5848"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:101237",
+      "object": "oval:ru.altx-soft.win:obj:52831",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:94058"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3324"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\scardbi.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\SCardBi.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103202",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95128",
+        "oval:ru.altx-soft.win:def:95146"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3448"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103207",
+      "object": "oval:ru.altx-soft.win:obj:50563",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95123"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3448"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103240",
+      "object": "oval:ru.altx-soft.win:obj:43385",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95137"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3448"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Clfs.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6157",
+          "product_version": "10.0.19041.6157",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Clfs.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6157",
+          "product_version": "10.0.19041.6157",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\clfs.sys",
+          "version": "10.0.19041.6157"
+        },
+        {
+          "filepath": null,
+          "version": null
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\clfs.sys",
+          "version": "10.0.19041.6157"
+        },
+        {
+          "filepath": null,
+          "version": null
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103886",
+      "object": "oval:ru.altx-soft.win:obj:52589",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95836"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\mixedrealitycapture.pipeline.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.5848",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\MixedRealityCapture.Pipeline.dll",
+          "version": "10.0.19041.5848"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103892",
+      "object": "oval:ru.altx-soft.win:obj:46706",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95837"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\umpo.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.3636",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\umpo.dll",
+          "version": "10.0.19041.3636"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103902",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95838",
+        "oval:ru.altx-soft.win:def:95851",
+        "oval:ru.altx-soft.win:def:95865",
+        "oval:ru.altx-soft.win:def:95866",
+        "oval:ru.altx-soft.win:def:95876",
+        "oval:ru.altx-soft.win:def:95880",
+        "oval:ru.altx-soft.win:def:95893",
+        "oval:ru.altx-soft.win:def:95905",
+        "oval:ru.altx-soft.win:def:95906",
+        "oval:ru.altx-soft.win:def:95914",
+        "oval:ru.altx-soft.win:def:95916"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103938",
+      "object": "oval:ru.altx-soft.win:obj:48715",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95847"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\tcpip.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\tcpip.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\tcpip.sys",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\tcpip.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103954",
+      "object": "oval:ru.altx-soft.win:obj:52534",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95874"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\sqlsrv32.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\sqlsrv32.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103957",
+      "object": "oval:ru.altx-soft.win:obj:48976",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95848"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6392",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Program Files\\Windows NT\\Accessories\\wordpad.exe",
+          "version": "10.0.19041.6392"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103982",
+      "object": "oval:ru.altx-soft.win:obj:50563",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95852",
+        "oval:ru.altx-soft.win:def:95856",
+        "oval:ru.altx-soft.win:def:95936"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:103997",
+      "object": "oval:ru.altx-soft.win:obj:52334",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95875",
+        "oval:ru.altx-soft.win:def:95877",
+        "oval:ru.altx-soft.win:def:95889"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\rasl2tp.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.4355",
+          "product_version": "10.0.19041.4355",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\rasl2tp.sys",
+          "version": "10.0.19041.4355"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104000",
+      "object": "oval:ru.altx-soft.win:obj:50226",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95855"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\wer.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6280",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\wer.dll",
+          "version": "10.0.19041.6280"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104019",
+      "object": "oval:ru.altx-soft.win:obj:52762",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95892"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\dmusic.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.4239",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\dmusic.dll",
+          "version": "10.0.19041.4239"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104029",
+      "object": "oval:ru.altx-soft.win:obj:43385",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95879"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Clfs.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6157",
+          "product_version": "10.0.19041.6157",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Clfs.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6157",
+          "product_version": "10.0.19041.6157",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\clfs.sys",
+          "version": "10.0.19041.6157"
+        },
+        {
+          "filepath": null,
+          "version": null
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\clfs.sys",
+          "version": "10.0.19041.6157"
+        },
+        {
+          "filepath": null,
+          "version": null
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104039",
+      "object": "oval:ru.altx-soft.win:obj:50801",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95881"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\container.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.4355",
+          "product_version": "10.0.19041.4355",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\container.dll",
+          "version": "10.0.19041.4355"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104056",
+      "object": "oval:ru.altx-soft.win:obj:44633",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95888",
+        "oval:ru.altx-soft.win:def:95891"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Npfs.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5915",
+          "product_version": "10.0.19041.5915",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Npfs.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5915",
+          "product_version": "10.0.19041.5915",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\npfs.sys",
+          "version": "10.0.19041.5915"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\npfs.sys",
+          "version": "10.0.19041.5915"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104115",
+      "object": "oval:ru.altx-soft.win:obj:48991",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:95934"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3570"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\rpcss.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6157",
+          "product_version": "10.0.19041.6157",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\rpcss.dll",
+          "version": "10.0.19041.6157"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104288",
+      "object": "oval:ru.altx-soft.win:obj:52586",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:96173"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3693"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\regsvc.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6093",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\regsvc.dll",
+          "version": "10.0.19041.6093"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104376",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:96180",
+        "oval:ru.altx-soft.win:def:96191"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3693"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104384",
+      "object": "oval:ru.altx-soft.win:obj:49340",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:96196",
+        "oval:ru.altx-soft.win:def:96212"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3693"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Ntfs.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Ntfs.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\ntfs.sys",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\ntfs.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104446",
+      "object": "oval:ru.altx-soft.win:obj:48688",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:96204"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3693"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "version": "10.0.19041.5848"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "version": "10.0.19041.5848"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:104466",
+      "object": "oval:ru.altx-soft.win:obj:48994",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:96213"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3693"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\msv1_0.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6328",
+          "product_version": "10.0.19041.6216",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\msv1_0.dll",
+          "version": "10.0.19041.6328"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:70907",
+      "object": "oval:ru.altx-soft.win:obj:46615",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:72664"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "9.21.00.4561"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\HdAudio.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.3636",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\HdAudio.sys",
+          "version": "10.0.19041.3636"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:93167",
+      "object": "oval:ru.altx-soft.win:obj:48436",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:87407"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.1889"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\dmrserver.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.4355",
+          "product_version": "10.0.19041.4355",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\DMRServer.dll",
+          "version": "10.0.19041.4355"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:94626",
+      "object": "oval:ru.altx-soft.win:obj:51275",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:87403"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.1620"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\bdechangepin.exe",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5737",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\bdechangepin.exe",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5737",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\bdechangepin.exe",
+          "version": "10.0.19041.5737"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\bdechangepin.exe",
+          "version": "10.0.19041.5737"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95596",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88350",
+        "oval:ru.altx-soft.win:def:88372",
+        "oval:ru.altx-soft.win:def:88404"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95616",
+      "object": "oval:ru.altx-soft.win:obj:48894",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88336"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\lsasrv.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.5678",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\lsasrv.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.5678",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\lsasrv.dll",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\lsasrv.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95644",
+      "object": "oval:ru.altx-soft.win:obj:48936",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88375"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Localspl.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5794",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Localspl.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5794",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\localspl.dll",
+          "version": "10.0.19041.5794"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\localspl.dll",
+          "version": "10.0.19041.5794"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95653",
+      "object": "oval:ru.altx-soft.win:obj:50508",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88340"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ikeext.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6328",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\IKEEXT.DLL",
+          "version": "10.0.19041.6328"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95660",
+      "object": "oval:ru.altx-soft.win:obj:52334",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88341",
+        "oval:ru.altx-soft.win:def:88379"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\rasl2tp.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.4355",
+          "product_version": "10.0.19041.4355",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\rasl2tp.sys",
+          "version": "10.0.19041.4355"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95693",
+      "object": "oval:ru.altx-soft.win:obj:52832",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88349"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\udwm.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\uDWM.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95731",
+      "object": "oval:ru.altx-soft.win:obj:50249",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88359",
+        "oval:ru.altx-soft.win:def:88380",
+        "oval:ru.altx-soft.win:def:88385",
+        "oval:ru.altx-soft.win:def:88391"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Bcrypt.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5369",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\bcrypt.dll",
+          "version": "10.0.19041.5369"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95736",
+      "object": "oval:ru.altx-soft.win:obj:48994",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88360"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\msv1_0.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6328",
+          "product_version": "10.0.19041.6216",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\msv1_0.dll",
+          "version": "10.0.19041.6328"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95740",
+      "object": "oval:ru.altx-soft.win:obj:51928",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88363"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\iscsiexe.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5438",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\iscsiexe.dll",
+          "version": "10.0.19041.5438"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95772",
+      "object": "oval:ru.altx-soft.win:obj:47473",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88370"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\sdrsvc.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.3636",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\sdrsvc.dll",
+          "version": "10.0.19041.3636"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:95798",
+      "object": "oval:ru.altx-soft.win:obj:52831",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:88383"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2486"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\scardbi.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\SCardBi.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:96405",
+      "object": "oval:ru.altx-soft.win:obj:48867",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89197"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2604"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\schannel.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6328",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\schannel.dll",
+          "version": "10.0.19041.6328"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:96412",
+      "object": "oval:ru.altx-soft.win:obj:50563",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89193"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2604"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:96501",
+      "object": "oval:ru.altx-soft.win:obj:53003",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89229",
+        "oval:ru.altx-soft.win:def:89232"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2604"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\eapprovp.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.5848",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\eapprovp.dll",
+          "version": "10.0.19041.5848"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:96515",
+      "object": "oval:ru.altx-soft.win:obj:53004",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89226"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2604"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\colorcnv.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6093",
+          "product_version": "10.0.19041.6093",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\COLORCNV.DLL",
+          "version": "10.0.19041.6093"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:96546",
+      "object": "oval:ru.altx-soft.win:obj:48605",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89245"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2604"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\fxssvc.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.3636",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\FXSSVC.exe",
+          "version": "10.0.19041.3636"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:96899",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89695",
+        "oval:ru.altx-soft.win:def:89697",
+        "oval:ru.altx-soft.win:def:89701",
+        "oval:ru.altx-soft.win:def:89711",
+        "oval:ru.altx-soft.win:def:89721",
+        "oval:ru.altx-soft.win:def:89748",
+        "oval:ru.altx-soft.win:def:89749"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2728"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:96910",
+      "object": "oval:ru.altx-soft.win:obj:50563",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89717"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2728"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Win32kfull.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\win32kfull.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:96929",
+      "object": "oval:ru.altx-soft.win:obj:48688",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89743"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2728"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "version": "10.0.19041.5848"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "version": "10.0.19041.5848"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:96994",
+      "object": "oval:ru.altx-soft.win:obj:51760",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89726"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2728"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\raspptp.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.3636",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\raspptp.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.3636",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\raspptp.sys",
+          "version": "10.0.19041.3636"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\raspptp.sys",
+          "version": "10.0.19041.3636"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97024",
+      "object": "oval:ru.altx-soft.win:obj:50154",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:89735"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2728"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Hvax64.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Hvax64.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\hvax64.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\hvax64.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97281",
+      "object": "oval:ru.altx-soft.win:obj:43385",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90314"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2846"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Clfs.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6157",
+          "product_version": "10.0.19041.6157",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Clfs.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6157",
+          "product_version": "10.0.19041.6157",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\clfs.sys",
+          "version": "10.0.19041.6157"
+        },
+        {
+          "filepath": null,
+          "version": null
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\clfs.sys",
+          "version": "10.0.19041.6157"
+        },
+        {
+          "filepath": null,
+          "version": null
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97337",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90270",
+        "oval:ru.altx-soft.win:def:90271",
+        "oval:ru.altx-soft.win:def:90276",
+        "oval:ru.altx-soft.win:def:90279",
+        "oval:ru.altx-soft.win:def:90298",
+        "oval:ru.altx-soft.win:def:90315",
+        "oval:ru.altx-soft.win:def:90340"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2846"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97407",
+      "object": "oval:ru.altx-soft.win:obj:48867",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90281"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2846"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\schannel.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6328",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\schannel.dll",
+          "version": "10.0.19041.6328"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97421",
+      "object": "oval:ru.altx-soft.win:obj:48894",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90285"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2846"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\lsasrv.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.5678",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\lsasrv.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.5678",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\lsasrv.dll",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\lsasrv.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97428",
+      "object": "oval:ru.altx-soft.win:obj:53185",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90286"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2846"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\dmenrollengine.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\dmenrollengine.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97459",
+      "object": "oval:ru.altx-soft.win:obj:53186",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90289"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2846"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\clipsp.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\ClipSp.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97508",
+      "object": "oval:ru.altx-soft.win:obj:50446",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90299"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2846"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\gpsvc.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5794",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\gpsvc.dll",
+          "version": "10.0.19041.5794"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97519",
+      "object": "oval:ru.altx-soft.win:obj:50226",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90300"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2846"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\wer.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6280",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\wer.dll",
+          "version": "10.0.19041.6280"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:97535",
+      "object": "oval:ru.altx-soft.win:obj:48890",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90313"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2846"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Mstscax.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Mstscax.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\mstscax.dll",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\mstscax.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:98035",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90934"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2965"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:98073",
+      "object": "oval:ru.altx-soft.win:obj:50475",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90911"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2913"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Rdpudd.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5678",
+          "product_version": "10.0.19041.5678",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\rdpudd.dll",
+          "version": "10.0.19041.5678"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:98090",
+      "object": "oval:ru.altx-soft.win:obj:48688",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:90914",
+        "oval:ru.altx-soft.win:def:90925"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2965"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5848",
+          "product_version": "10.0.19041.3636",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "version": "10.0.19041.5848"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\bthport.sys",
+          "version": "10.0.19041.5848"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99061",
+      "object": "oval:ru.altx-soft.win:obj:50012",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:91976"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3086"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\crypt32.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6157",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\crypt32.dll",
+          "version": "10.0.19041.6157"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99087",
+      "object": "oval:ru.altx-soft.win:obj:48948",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92018"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3086"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\Rmcast.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5915",
+          "product_version": "10.0.19041.5915",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\rmcast.sys",
+          "version": "10.0.19041.5915"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99114",
+      "object": "oval:ru.altx-soft.win:obj:52762",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:91992"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3086"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\dmusic.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.4239",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\dmusic.dll",
+          "version": "10.0.19041.4239"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99144",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92038",
+        "oval:ru.altx-soft.win:def:92057"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3086"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99169",
+      "object": "oval:ru.altx-soft.win:obj:52534",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92022"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3086"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\sqlsrv32.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\sqlsrv32.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99212",
+      "object": "oval:ru.altx-soft.win:obj:47999",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92040"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3086"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\gpprefcl.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5794",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\gpprefcl.dll",
+          "version": "10.0.19041.5794"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99238",
+      "object": "oval:ru.altx-soft.win:obj:53421",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92052"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.746"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\geolocation.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6033",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\Geolocation.dll",
+          "version": "10.0.19041.6033"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99247",
+      "object": "oval:ru.altx-soft.win:obj:46490",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92053"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.2075"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\rdpbase.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6216",
+          "product_version": "10.0.19041.6216",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\rdpbase.dll",
+          "version": "10.0.19041.6216"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99262",
+      "object": "oval:ru.altx-soft.win:obj:48435",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92056"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3086"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\cldflt.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\cldflt.sys",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\cldflt.sys",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\drivers\\cldflt.sys",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99887",
+      "object": "oval:ru.altx-soft.win:obj:48991",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92806",
+        "oval:ru.altx-soft.win:def:92820",
+        "oval:ru.altx-soft.win:def:92825",
+        "oval:ru.altx-soft.win:def:92845"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3155"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\rpcss.dll",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6157",
+          "product_version": "10.0.19041.6157",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\rpcss.dll",
+          "version": "10.0.19041.6157"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99907",
+      "object": "oval:ru.altx-soft.win:obj:44364",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92808"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3031"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Wuaueng.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6093",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\wuaueng.dll",
+          "version": "10.0.19041.6093"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99911",
+      "object": "oval:ru.altx-soft.win:obj:50249",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92810"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3208"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Bcrypt.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.5369",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\bcrypt.dll",
+          "version": "10.0.19041.5369"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99926",
+      "object": "oval:ru.altx-soft.win:obj:44030",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92818",
+        "oval:ru.altx-soft.win:def:92888"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3208"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Iprtrmgr.dll",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\iprtrmgr.dll",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99933",
+      "object": "oval:ru.altx-soft.win:obj:48731",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92813",
+        "oval:ru.altx-soft.win:def:92829",
+        "oval:ru.altx-soft.win:def:92830",
+        "oval:ru.altx-soft.win:def:92854",
+        "oval:ru.altx-soft.win:def:92856",
+        "oval:ru.altx-soft.win:def:92871"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3208"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\Ntoskrnl.exe",
+          "name": "Microsoft® Windows® Operating System",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6456",
+          "product_version": "10.0.19041.6456",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        },
+        {
+          "filepath": "C:\\Windows\\System32\\ntoskrnl.exe",
+          "version": "10.0.19041.6456"
+        }
+      ]
+    },
+    {
+      "test": "oval:ru.altx-soft.win:tst:99986",
+      "object": "oval:ru.altx-soft.win:obj:49053",
+      "definitions": [
+        "oval:ru.altx-soft.win:def:92831",
+        "oval:ru.altx-soft.win:def:92841",
+        "oval:ru.altx-soft.win:def:92860",
+        "oval:ru.altx-soft.win:def:92870",
+        "oval:ru.altx-soft.win:def:92878"
+      ],
+      "comparisons": [
+        {
+          "operation": "less than",
+          "expected": "10.0.19041.3208"
+        }
+      ],
+      "production": [
+        {
+          "filepath": "C:\\Windows\\System32\\spoolsv.exe",
+          "name": "Операционная система Microsoft® Windows®",
+          "vendor": "Microsoft Corporation",
+          "version": "6.2.19041.6093",
+          "product_version": "10.0.19041.4522",
+          "windows_view": "64_bit"
+        }
+      ],
+      "reference_check_only": [
+        {
+          "filepath": "C:\\Windows\\System32\\spoolsv.exe",
+          "version": "10.0.19041.6093"
+        }
+      ]
+    }
+  ]
+}

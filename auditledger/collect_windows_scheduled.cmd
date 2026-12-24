@@ -1,6 +1,6 @@
 @echo off
 setlocal DisableDelayedExpansion
-rem Run locally with the account assigned to this task. Keep one output folder per host.
+rem Запускайте локально под учётной записью, назначенной этой задаче. Храните отдельный каталог вывода для каждого узла.
 if /i "%~1"=="wsh" goto setup
 if /i "%~1"=="powershell" goto setup
 if /i "%~1"=="powershell-gzip" goto setup

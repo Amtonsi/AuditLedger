@@ -120,13 +120,45 @@ SYMBOLS = {
     "snapshot_storage:open_snapshot": "Проверяет целостность и раскрывает полезные данные по серверному ключу.",
 }
 
-TEXT_SUFFIXES = {".py", ".rs", ".sql", ".ps1", ".html", ".js", ".css", ".json", ".xml", ".toml", ".yaml",
-                 ".yml", ".txt", ".svg", ".md", ".nsi"}
-SOURCE_ROOTS = ("auditledger", "worker", "star-engine", "migrations", "contracts", "checks", "tests", "installer")
+TEXT_SUFFIXES = {".py", ".rs", ".cs", ".sql", ".ps1", ".psm1", ".psd1", ".html", ".js", ".mjs", ".cjs",
+                 ".css", ".json", ".xml", ".toml", ".yaml", ".yml", ".txt", ".svg", ".md", ".nsi", ".nsh",
+                 ".sh", ".cmd", ".bat", ".lock", ".vbs", ".wxs"}
+SOURCE_ROOTS = ("auditledger", "worker", "star-engine", "migrations", "contracts", "checks", "tests", "installer",
+                "server", "windows-agent", "linux-agent", "scripts", "qa")
 ROOT_FILES = (".dockerignore", ".env.example", ".gitattributes", ".gitignore", "Cargo.lock", "Cargo.toml", "Dockerfile",
               "compose.yaml", "LICENSE", "README.md", "pyproject.toml", "rust-toolchain.toml", "uv.lock")
-SECRET = re.compile(rb"-----BEGIN (?:RSA |OPENSSH |EC |ENCRYPTED )?PRIVATE KEY-----|"
+SECRET = re.compile(rb"-----BEGIN (?:RSA |OPENSSH |EC |ENCRYPTED )?PRIVATE KEY-----\r?\n|"
                     rb"\b(?:ghp_[a-zA-Z0-9]{36}|AKIA[A-Z0-9]{16}|sk-proj-[A-Za-z0-9_-]{20,})\b")
+EXCLUDED_SOURCE_DIRS = frozenset({
+    ".git", ".venv", ".cargo", ".cargo-home", ".tooling", ".playwright-cli", ".pytest_cache",
+    ".release-upload", ".local",
+    "__pycache__", "node_modules", "pydeps", "vendor", "evidence", "test-evidence", "secrets",
+    "private-vm-credentials", "output", "manual", "build", "dist", "blob", "blobs",
+    "large-evidence", "synthetic-evidence",
+})
+EXCLUDED_SOURCE_SUFFIXES = frozenset({
+    ".pyc", ".key", ".pem", ".p12", ".pfx", ".age", ".pcap", ".pcapng", ".log", ".zip", ".exe",
+    ".dump", ".env", ".blob", ".bin", ".dat", ".dll", ".so", ".dylib", ".a", ".lib", ".o", ".obj",
+    ".iso", ".img", ".tar", ".gz", ".7z", ".rar", ".pdf", ".docx", ".pptx", ".xlsx",
+})
+SENSITIVE_SOURCE_NAMES = frozenset({
+    "owner.json", "agent.json", "enrollment.json", "enrollment-profile.json",
+    "credentials.json", "cookies.json", "cookie.json", "csrf-token.json",
+})
+
+
+def source_selected(path):
+    """Выбирает собственные исходники без сборок, учётных данных и сохранённых evidence."""
+    parts = path.parts
+    if not parts or any(part in EXCLUDED_SOURCE_DIRS or part == "target" or part.startswith("target-")
+                        or part.startswith(".verify-") or part.startswith(".rpc-ownership-") for part in parts):
+        return False
+    if path.suffix.lower() in EXCLUDED_SOURCE_SUFFIXES or path.name.lower() in {".env", ".upload-state.json"}:
+        return False
+    if path.name.lower() in SENSITIVE_SOURCE_NAMES:
+        return False
+    return True
+
 
 
 
@@ -238,6 +270,16 @@ def file_description(path):
         return "Декларативные условия оценки для собранных фактов конфигурации."
     if path.parts[0] == "worker":
         return "Rust-исполнитель локальных проверок. Код расчёта и клиент очереди находятся в src."
+    if path.parts[0] == "server":
+        return "Native Rust-сервер: API, планировщик, project workers, хранение и оценка сохранённых фактов."
+    if path.parts[0] == "windows-agent":
+        return "Native Windows-агент: служба, сбор инвентаризации, продолжение файлового обхода и защищённая передача."
+    if path.parts[0] == "linux-agent":
+        return "Native Linux-агент: systemd-служба, shell-сбор инвентаризации и защищённая передача снимков."
+    if path.parts[0] == "scripts":
+        return "Сценарий сборки, развёртывания или авторизованной приёмки; не является сырым протоколом испытания."
+    if path.parts[0] == "qa":
+        return "Локальный QA-сценарий проекта. Сборочные каталоги и сохранённые evidence в листинг не входят."
     if path.parts[0] == "star-engine":
         return "Исходники и параметры сборки визуальной сцены входа."
     if path.parts[:2] == ("auditledger", "templates"):
@@ -285,7 +327,8 @@ def source_paths():
         yield ROOT / "docs" / name
     for group in SOURCE_ROOTS:
         for path in (ROOT / group).rglob("*"):
-            if path.is_file() and not {"__pycache__", "target", ".venv"}.intersection(path.relative_to(ROOT).parts):
+            relative = path.relative_to(ROOT)
+            if path.is_file() and not path.is_symlink() and source_selected(relative):
                 yield path
 
 

@@ -29,45 +29,44 @@ if ($fallbackPort -or $profileTrust -or (Test-Path -LiteralPath $ca)) {
     }
 }
 $base = $server.GetLeftPart([UriPartial]::Authority) + '/api/v1/endpoint-agent'
-# An enrolled agent connects to the specified IP directly. A desktop proxy
-# cannot present the private CA for the agent listener.
+$fallbackBase = $null
+if ($fallbackPort) {
+    $fallbackUri = [UriBuilder]$server
+    $fallbackUri.Port = $fallbackPort
+    $fallbackBase = $fallbackUri.Uri.GetLeftPart([UriPartial]::Authority) + '/api/v1/endpoint-agent'
+}
+# Зарегистрированный агент подключается непосредственно к указанному IP. Прокси рабочего стола
+# не может предоставить закрытый CA для прослушивателя агента.
 [Net.WebRequest]::DefaultWebProxy = $null
 $headers = @{Authorization = 'Bearer ' + $config.id + '.' + $config.credential; 'X-AuditLedger-File-Walk' = '1'}
 
 function Invoke-AgentRequest([string]$Receipt, [byte[]]$Payload) {
     $arguments = @{UseBasicParsing=$true; Method='Post'; Headers=$headers; MaximumRedirection=0}
+    $path = '/poll'
     if ($Receipt) {
-        $arguments.Uri = $base + '/result/' + $Receipt
+        $path = '/result/' + $Receipt
         $arguments.ContentType = 'application/gzip'
         $arguments.Body = $Payload
         $arguments.TimeoutSec = 45
     } else {
-        $arguments.Uri = $base + '/poll'
         $arguments.TimeoutSec = 20
     }
+    $arguments.Uri = $base + $path
     try {
         return Invoke-RestMethod @arguments
     } catch {
         $failure = $_.Exception
-        if (!$fallbackPort -or $failure -isnot [Net.WebException]) { throw }
+        if (!$fallbackBase -or $failure -isnot [Net.WebException]) { throw }
         if ($failure.Response) {
             if ([int]$failure.Response.StatusCode -notin 502,503,504) { throw }
-        } elseif ([string]$failure.Status -notin 'ConnectFailure','Timeout','ReceiveFailure','SendFailure','ConnectionClosed','KeepAliveFailure') {
-            # Certificate, trust and policy failures are terminal for this request.
+        } elseif ([string]$failure.Status -notin 'ConnectFailure','Timeout','ReceiveFailure','SendFailure','ConnectionClosed','KeepAliveFailure','TrustFailure') {
             throw
         }
     }
-    $frame = @{protocol='auditledger-agent/1'; authorization=$headers.Authorization;
-        operation='poll'; file_walk=$true; size=0}
-    if ($Receipt) {
-        $frame.operation = 'result'
-        $frame.receipt = $Receipt
-        $frame.size = $Payload.Length
-    }
-    $reply = [WindowsAgentTrust]::Exchange($server.DnsSafeHost, $fallbackPort,
-        ($frame | ConvertTo-Json -Compress), $Payload) | ConvertFrom-Json
-    if ($reply.status -ne 200) { throw ('Agent TLS status ' + $reply.status + '.') }
-    $reply.reply
+    # Сервер Rust предоставляет тот же аутентифицированный протокол HTTPS на этом порту.
+    # Проверка закреплённого CA обязательна; это не переход к незашифрованному обмену.
+    $arguments.Uri = $fallbackBase + $path
+    return Invoke-RestMethod @arguments
 }
 
 while ($true) {
@@ -98,7 +97,7 @@ while ($true) {
             }
         }
     } catch {
-        # Request details can contain the authentication header. Report only the error type.
+        # Сведения о запросе могут содержать заголовок аутентификации. Сообщать только тип ошибки.
         $failure = $_.Exception
         $reason = $failure.GetType().Name
         if ($failure -is [Net.WebException]) {

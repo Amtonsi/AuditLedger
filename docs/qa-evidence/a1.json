@@ -1,0 +1,15 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "A1",
+  "title": "Финальная приёмка A1",
+  "status": "PASS",
+  "source_evidence_sha256": "64653b5db1336d898a6214f44b03cf0e5768d6e30f80634ba146f03495a1ab97",
+  "result": {
+    "acceptance_success": true,
+    "definition_disagreements": 0,
+    "remaining_scanoval_test_disagreements": 1,
+    "verified_reference_spec_conflict": "oval:ru.altx-soft.win:tst:80343"
+  },
+  "note": "A1 same-facts завершён с acceptance_success=true. Расхождений definition outcomes нет. Сохранено одно явно подтверждённое расхождение tst:80343 с эталонным ScanOVAL: Python и Rust соответствуют ожидаемому результату спецификации OVAL, поэтому это не скрыто и не представлено как полное совпадение всех test outcomes."
+}

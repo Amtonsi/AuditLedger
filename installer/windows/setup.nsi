@@ -8,7 +8,7 @@ SetCompress off
 !include "x64.nsh"
 !include "WinVer.nsh"
 
-; Use native PowerShell so task registration and registry access use the x64 view.
+; Используем нативный PowerShell, чтобы регистрация задач и доступ к реестру использовали представление x64.
 !define AUDIT_NATIVE_SYSTEM_DIR "$WINDIR\Sysnative"
 !ifdef NSIS_PTR_SIZE
   !if ${NSIS_PTR_SIZE} == 8
@@ -61,7 +61,7 @@ Var Configuring
 
 Function RequestSetupCancellation
   ${If} $Configuring == 1
-    ; Let bootstrap stop its own process before removing the attempt.
+    ; Позволяем bootstrap остановить собственный процесс перед удалением попытки установки.
     ClearErrors
     FileOpen $9 "$PLUGINSDIR\cancel-requested" w
     ${If} ${Errors}

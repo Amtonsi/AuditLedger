@@ -236,6 +236,56 @@ class ManagedExtensionsTests(unittest.TestCase):
         self.assertEqual(report["smb_file_search"], search)
         self.assertEqual(report["collection"]["sections"]["files.smb"], "collected")
 
+    def collect_file_records(self, count):
+        address, computer = "192.168.152.10", "node"
+        profile = managed_inventory.HostProfile.model_validate({
+            "username": "Audit", "transport": "rpc", "dns_suffixes": [],
+        }, context={"web_rpc": True})
+        profile._rpc_targets = {address: computer}
+        profile._audit_account = (uuid4(), uuid4(), uuid4())
+        coverage = {source: {"status": "complete", "records": 0}
+                    for source in managed_inventory.WINDOWS_SOURCES}
+        coverage["files"].update(all_local_disks=True, records=count)
+        raw = json.dumps({
+            "platform": "windows", "os": "Microsoft Windows 10 Pro", "host": "NODE",
+            "release": "10.0.19045", "build": "19045", "architecture": "64-bit",
+            "role": "workstation", "product_type": 1,
+            "software": [{"name": f"file-{index}", "version": "1", "vendor": "Vendor",
+                          "source": "files", "reference": rf"C:\Apps\{index:05}.exe"}
+                         for index in range(count)],
+            "software_coverage": coverage,
+            "rpc_sections": {name: {"status": "collected", "value": {}}
+                             for name in windows_audit.SECTIONS},
+        }).encode()
+        candidate = {"asset": address, "hostname": computer, "computer": computer,
+                     "addresses": [address]}
+        with (patch.object(managed_collectors, "read_winrm", return_value=("unavailable", None)),
+              patch.object(managed_collectors, "read_rpc", return_value=("collected", raw))):
+            outcome, report, _ = managed_inventory.collect_host(
+                candidate, {"windows": profile}, [ip_network("192.168.152.0/24")])
+        return outcome, report
+
+    def test_software_cap_preserves_more_than_legacy_file_path_limit(self):
+        outcome, report = self.collect_file_records(12_001)
+        self.assertEqual(len(report["software"]), 12_001)
+        references = {row["evidence"][0]["reference"] for row in report["software"]}
+        self.assertEqual(len(references), 12_001)
+        files = report["software_coverage"]["files"]
+        self.assertEqual((files["status"], files["records"]), ("complete", 12_001))
+        self.assertFalse(files.get("records_limited", False))
+        self.assertNotIn("software_truncated", report["warnings"])
+        self.assertEqual(outcome["status"], "complete")
+
+    def test_software_cap_remains_bounded_and_marks_file_evidence_partial(self):
+        outcome, report = self.collect_file_records(32_769)
+        self.assertEqual(len(report["software"]), 32_768)
+        self.assertIn("software_truncated", report["warnings"])
+        files = report["software_coverage"]["files"]
+        self.assertEqual((files["status"], files["records"]), ("partial", 32_768))
+        self.assertTrue(files["limited"])
+        self.assertTrue(files["records_limited"])
+        self.assertEqual(outcome["status"], "partial")
+
     def test_workgroup_winrm_keeps_separate_smb_and_wmi_registry_evidence(self):
         address, computer = "192.168.152.10", "NODE"
         profile = managed_inventory.HostProfile.model_validate({"username": "Audit", "transport": "rpc",
@@ -299,6 +349,36 @@ class ManagedExtensionsTests(unittest.TestCase):
                 self.assertEqual(sections["uac"]["status"], expected)
                 self.assertEqual(sections["services"], {"status": "unavailable", "reason": "access_denied"})
                 self.assertIn("windows_audit_incomplete", report["warnings"])
+
+    @staticmethod
+    def rpc_secure_boot_report(secure_boot):
+        sections = {name: {"status": "collected", "value": {}} for name in windows_audit.SECTIONS}
+        sections["secure_boot"] = secure_boot
+        return managed_inventory.windows_report(json.dumps({
+            "platform": "windows", "host": "lab", "os": "Microsoft Windows 10 Pro",
+            "release": "10.0.19045", "build": "19045", "architecture": "x64", "role": "workstation",
+            "product_type": 1, "rpc_sections": sections,
+        }).encode(), rpc=True)
+
+    def test_rpc_preserves_confirmed_secure_boot_not_applicable_without_warning(self):
+        report = self.rpc_secure_boot_report({"status": "not_applicable"})
+        self.assertEqual(report["audit"]["sections"]["secure_boot"], {"status": "not_applicable"})
+        self.assertNotIn("windows_audit_incomplete", report["warnings"])
+
+    def test_rpc_secure_boot_unavailable_still_warns(self):
+        report = self.rpc_secure_boot_report({"status": "unavailable", "reason": "provider_unavailable"})
+        self.assertEqual(report["audit"]["sections"]["secure_boot"],
+                         {"status": "unavailable", "reason": "provider_unavailable"})
+        self.assertIn("windows_audit_incomplete", report["warnings"])
+
+    def test_rpc_rejects_unknown_secure_boot_statuses_as_unavailable(self):
+        for secure_boot in ({"status": "unknown"}, {"status": "NOT_APPLICABLE"}, {"status": None}, {}):
+            with self.subTest(secure_boot=secure_boot):
+                report = self.rpc_secure_boot_report(secure_boot)
+                self.assertEqual(report["audit"]["sections"]["secure_boot"], {"status": "unavailable"})
+                self.assertIn("windows_audit_incomplete", report["warnings"])
+                self.assertTrue(all(row["status"] in windows_audit.SECTION_STATUS
+                                    for row in report["audit"]["sections"].values()))
 
     def test_new_nodes_keep_previous_zone_positions_and_links(self):
         start = datetime(2026, 12, 1, tzinfo=timezone.utc)

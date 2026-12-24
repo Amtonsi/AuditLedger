@@ -1,4 +1,4 @@
-"""Operate on official catalogs and packages staged by the server operator."""
+"""Работает с официальными каталогами и пакетами, подготовленными оператором сервера."""
 
 import hashlib
 import json

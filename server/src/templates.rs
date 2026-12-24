@@ -1,0 +1,598 @@
+use std::sync::OnceLock;
+
+use minijinja::{
+    Environment, Error, ErrorKind, context,
+    value::{Kwargs, Value, from_args},
+};
+
+static TEMPLATES: OnceLock<Result<Environment<'static>, String>> = OnceLock::new();
+
+pub(crate) fn smoke() -> Result<usize, String> {
+    let environment =
+        environment().map_err(|error| format!("Template validation failed: {error}"))?;
+    let names = environment
+        .templates()
+        .map(|(name, _)| name.to_owned())
+        .collect::<Vec<_>>();
+    for name in &names {
+        environment
+            .get_template(name)
+            .map_err(|error| format!("Template {name} failed: {error}"))?;
+    }
+    Ok(names.len())
+}
+
+fn environment() -> Result<Environment<'static>, Error> {
+    let mut env = Environment::new();
+    env.add_function("url_for", static_url);
+    env.add_function("url", template_url);
+    env.add_function("node_html", node_html);
+    env.add_function("source_url", crate::managed_audit_report::source_url);
+    env.add_function("source_codes", crate::managed_audit_report::source_codes);
+    env.add_function("source_counts", crate::managed_audit_report::source_counts);
+    env.add_function(
+        "assignment_label",
+        crate::managed_audit_report::assignment_label,
+    );
+    env.add_function(
+        "process_labels",
+        crate::managed_audit_report::process_labels,
+    );
+    env.add_function("card_heading", crate::managed_audit_report::card_heading);
+    env.add_function(
+        "report_remediation",
+        crate::managed_audit_report::report_remediation,
+    );
+    env.add_function(
+        "affected_range_labels",
+        crate::managed_audit_report::affected_range_labels,
+    );
+    env.add_function(
+        "version_evidence_labels",
+        crate::managed_audit_report::version_evidence_labels,
+    );
+    env.add_function(
+        "review_criteria",
+        crate::managed_audit_report::review_criteria,
+    );
+    env.add_function("anchor", crate::managed_audit_report::anchor);
+    env.add_function(
+        "assessment_for",
+        crate::managed_audit_report::assessment_for,
+    );
+    env.add_function("source_for", |reference: &str| {
+        if reference.starts_with("CVE-") {
+            "cve".to_owned()
+        } else {
+            reference.get(..3).unwrap_or(reference).to_lowercase()
+        }
+    });
+    env.add_function(
+        "report_encryption_required",
+        crate::protected_files::required,
+    );
+    env.add_function(
+        "report_encryption_available",
+        crate::protected_files::available,
+    );
+    env.add_filter("truncate", truncate_text);
+    env.add_filter("tojson", template_tojson);
+    env.add_filter("urlencode", |value: &str| percent_encode(value));
+    env.set_unknown_method_callback(|_, value, name, args| {
+        if name == "get" {
+            let (key, default): (Value, Option<Value>) = from_args(args)?;
+            let found = value.get_item(&key)?;
+            return Ok(if found.is_undefined() {
+                default.unwrap_or_else(|| Value::from(()))
+            } else {
+                found
+            });
+        }
+        if matches!(name, "items" | "values") {
+            let (): () = from_args(args)?;
+            let mut entries = Vec::new();
+            for key in value.try_iter()? {
+                if name == "items" {
+                    entries.push(Value::from_iter([key.clone(), value.get_item(&key)?]));
+                } else {
+                    entries.push(value.get_item(&key)?);
+                }
+            }
+            return Ok(Value::from_iter(entries));
+        }
+        if let Some(value) = value.as_str() {
+            match name {
+                "startswith" => {
+                    let (prefix,): (&str,) = from_args(args)?;
+                    return Ok(Value::from(value.starts_with(prefix)));
+                }
+                "split" => {
+                    let (separator,): (&str,) = from_args(args)?;
+                    if separator.is_empty() {
+                        return Err(Error::new(
+                            ErrorKind::InvalidOperation,
+                            "Разделитель строки не может быть пустым",
+                        ));
+                    }
+                    return Ok(Value::from_iter(value.split(separator).map(Value::from)));
+                }
+                "isoformat" => {
+                    let seconds = if args.is_empty() {
+                        false
+                    } else {
+                        let (kwargs,): (Kwargs,) = from_args(args)?;
+                        let timespec: &str = kwargs.get("timespec")?;
+                        kwargs.assert_all_used()?;
+                        timespec == "seconds"
+                    };
+                    return Ok(Value::from(isoformat(value, seconds)));
+                }
+                "strftime" => {
+                    let (format,): (&str,) = from_args(args)?;
+                    if format == "%d.%m.%Y" {
+                        if let (Some(year), Some(month), Some(day)) =
+                            (value.get(..4), value.get(5..7), value.get(8..10))
+                        {
+                            return Ok(Value::from(format!("{day}.{month}.{year}")));
+                        }
+                    }
+                    if format == "%d.%m.%Y %H:%M" {
+                        if let (Some(year), Some(month), Some(day), Some(time)) = (
+                            value.get(..4),
+                            value.get(5..7),
+                            value.get(8..10),
+                            value.get(11..16),
+                        ) {
+                            return Ok(Value::from(format!("{day}.{month}.{year} {time}")));
+                        }
+                    }
+                    if matches!(
+                        format,
+                        "%d.%m.%Y %H:%M %Z"
+                            | "%d.%m.%Y %H:%M %z"
+                            | "%d.%m.%Y %H:%M:%S"
+                            | "%d.%m.%Y %H:%M:%S %Z"
+                    ) {
+                        let iso = isoformat(value, true);
+                        let with_seconds = format.contains("%S");
+                        let numeric_zone = format.ends_with("%z");
+                        if let (Some(year), Some(month), Some(day), Some(time)) =
+                            (iso.get(..4), iso.get(5..7), iso.get(8..10), iso.get(11..19))
+                        {
+                            let offset = iso.get(19..).unwrap_or("+00:00");
+                            let time = if with_seconds { time } else { &time[..5] };
+                            let zone = if format.ends_with("%Z") || (!with_seconds && !numeric_zone)
+                            {
+                                " UTC"
+                            } else {
+                                ""
+                            };
+                            let offset = if numeric_zone {
+                                offset.replace(':', "")
+                            } else {
+                                offset.to_owned()
+                            };
+                            return Ok(Value::from(format!(
+                                "{day}.{month}.{year} {time}{zone}{offset}"
+                            )));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Err(Error::from(ErrorKind::UnknownMethod))
+    });
+    env.add_template(
+        "base.html",
+        include_str!("../../auditledger/templates/base.html"),
+    )?;
+    env.add_template(
+        "login.html",
+        include_str!("../../auditledger/templates/login.html"),
+    )?;
+    env.add_template(
+        "_supernova.html",
+        include_str!("../../auditledger/templates/_supernova.html"),
+    )?;
+    env.add_template(
+        "_sentinel.html",
+        include_str!("../../auditledger/templates/_sentinel.html"),
+    )?;
+    env.add_template(
+        "_topology_diagram.html",
+        include_str!("../../auditledger/templates/_topology_diagram.html"),
+    )?;
+    env.add_template(
+        "workspace.html",
+        include_str!("../../auditledger/templates/workspace.html"),
+    )?;
+    env.add_template(
+        "home.html",
+        include_str!("../../auditledger/templates/home.html"),
+    )?;
+    env.add_template(
+        "account.html",
+        include_str!("../../auditledger/templates/account.html"),
+    )?;
+    env.add_template(
+        "mfa.html",
+        include_str!("../../auditledger/templates/mfa.html"),
+    )?;
+    env.add_template(
+        "project.html",
+        include_str!("../../auditledger/templates/project.html"),
+    )?;
+    env.add_template(
+        "run.html",
+        include_str!("../../auditledger/templates/run.html"),
+    )?;
+    env.add_template(
+        "tasks.html",
+        include_str!("../../auditledger/templates/tasks.html"),
+    )?;
+    env.add_template(
+        "task_compare.html",
+        include_str!("../../auditledger/templates/task_compare.html"),
+    )?;
+    env.add_template(
+        "task_compare_export.html",
+        include_str!("../../auditledger/templates/task_compare_export.html"),
+    )?;
+    env.add_template(
+        "assessment_profiles.html",
+        include_str!("../../auditledger/templates/assessment_profiles.html"),
+    )?;
+    env.add_template(
+        "report_templates.html",
+        include_str!("../../auditledger/templates/report_templates.html"),
+    )?;
+    env.add_template(
+        "siem_templates.html",
+        include_str!("../../auditledger/templates/siem_templates.html"),
+    )?;
+    env.add_template(
+        "consolidation.html",
+        include_str!("../../auditledger/templates/consolidation.html"),
+    )?;
+    env.add_template(
+        "settings.html",
+        include_str!("../../auditledger/templates/settings.html"),
+    )?;
+    env.add_template(
+        "storage.html",
+        include_str!("../../auditledger/templates/storage.html"),
+    )?;
+    env.add_template(
+        "server_users.html",
+        include_str!("../../auditledger/templates/server_users.html"),
+    )?;
+    env.add_template(
+        "server_security.html",
+        include_str!("../../auditledger/templates/server_security.html"),
+    )?;
+    env.add_template(
+        "catalog_base.html",
+        include_str!("../../auditledger/templates/catalog_base.html"),
+    )?;
+    env.add_template(
+        "catalog.html",
+        include_str!("../../auditledger/templates/catalog.html"),
+    )?;
+    env.add_template(
+        "catalog_record.html",
+        include_str!("../../auditledger/templates/catalog_record.html"),
+    )?;
+    env.add_template(
+        "catalog_compare.html",
+        include_str!("../../auditledger/templates/catalog_compare.html"),
+    )?;
+    env.add_template(
+        "remediation.html",
+        include_str!("../../auditledger/templates/remediation.html"),
+    )?;
+    env.add_template(
+        "network.html",
+        include_str!("../../auditledger/templates/network.html"),
+    )?;
+    env.add_template(
+        "network_monitor.html",
+        include_str!("../../auditledger/templates/network_monitor.html"),
+    )?;
+    env.add_template(
+        "topology.html",
+        include_str!("../../auditledger/templates/topology.html"),
+    )?;
+    env.add_template(
+        "network_analysis.html",
+        include_str!("../../auditledger/templates/network_analysis.html"),
+    )?;
+    env.add_template(
+        "segmentation.html",
+        include_str!("../../auditledger/templates/segmentation.html"),
+    )?;
+    env.add_template(
+        "network_coverage.html",
+        include_str!("../../auditledger/templates/network_coverage.html"),
+    )?;
+    env.add_template(
+        "node_reports.html",
+        include_str!("../../auditledger/templates/node_reports.html"),
+    )?;
+    env.add_template(
+        "node_reports_compare.html",
+        include_str!("../../auditledger/templates/node_reports_compare.html"),
+    )?;
+    env.add_template(
+        "applicability.html",
+        include_str!("../../auditledger/templates/applicability.html"),
+    )?;
+    env.add_template(
+        "collector_evidence.html",
+        include_str!("../../auditledger/templates/collector_evidence.html"),
+    )?;
+    env.add_template(
+        "_report_theme.html",
+        include_str!("../../auditledger/templates/_report_theme.html"),
+    )?;
+    env.add_template(
+        "managed_audit_export.html",
+        include_str!("../../auditledger/templates/managed_audit_export.html"),
+    )?;
+    env.add_template(
+        "managed_run_export.html",
+        include_str!("../../auditledger/templates/managed_run_export.html"),
+    )?;
+    env.add_template(
+        "node_report_export.html",
+        include_str!("../../auditledger/templates/node_report_export.html"),
+    )?;
+    env.add_template(
+        "endpoint_agents.html",
+        include_str!("../../auditledger/templates/endpoint_agents.html"),
+    )?;
+    env.add_template(
+        "managed_inventory.html",
+        include_str!("../../auditledger/templates/managed_inventory.html"),
+    )?;
+    env.add_template(
+        "snapshot_folder.html",
+        include_str!("../../auditledger/templates/snapshot_folder.html"),
+    )?;
+    env.add_global("labels", Value::from_serialize(serde_json::json!({
+        "queued": "В очереди", "running": "Выполняется", "cancel_requested": "Отменяется",
+        "cancelled": "Отменено", "completed": "Завершено", "partial": "Неполное", "failed": "Сбой",
+        "detected": "Обнаружено", "not_detected": "Не обнаружено", "not_applicable": "Неприменимо",
+        "unknown": "Нет данных", "error": "Ошибка", "skipped": "Пропущено",
+        "condition_met": "Условие найдено", "condition_not_met": "Условие отсутствует",
+        "platform_mismatch": "Другая платформа", "missing_fact": "Факт отсутствует в снимке",
+        "fact_unavailable": "Источник факта недоступен", "fact_denied": "Отказ в доступе",
+        "collection_error": "Ошибка сбора", "rule_disabled": "Правило отключено",
+    })));
+    Ok(env)
+}
+
+pub(crate) fn isoformat(value: &str, seconds: bool) -> String {
+    let value = value.replacen(' ', "T", 1);
+    let offset_at = value
+        .char_indices()
+        .skip(11)
+        .find_map(|(index, character)| matches!(character, '+' | '-').then_some(index));
+    let (mut local, offset) = match offset_at {
+        Some(index) => (&value[..index], &value[index..]),
+        None => (value.as_str(), ""),
+    };
+    if seconds {
+        local = local.split('.').next().unwrap_or(local);
+    }
+    let offset = if offset.is_empty() || offset.contains(':') {
+        offset.to_owned()
+    } else {
+        format!("{offset}:00")
+    };
+    format!("{local}{offset}")
+}
+
+fn node_html(snapshot: Value) -> Result<String, Error> {
+    let snapshot = serde_json::to_value(snapshot).map_err(|error| {
+        Error::new(ErrorKind::InvalidOperation, "Некорректный снимок узла").with_source(error)
+    })?;
+    let html = crate::managed_audit_report::render_html(&snapshot).map_err(|_| {
+        Error::new(
+            ErrorKind::InvalidOperation,
+            "Не удалось отрисовать отчёт узла",
+        )
+    })?;
+    String::from_utf8(html).map_err(|error| {
+        Error::new(ErrorKind::InvalidOperation, "Отчёт узла не является UTF-8").with_source(error)
+    })
+}
+
+fn template_tojson(value: &Value, kwargs: Kwargs) -> Result<String, Error> {
+    let indent: Option<usize> = kwargs.get("indent")?;
+    kwargs.assert_all_used()?;
+    if indent.is_some() {
+        serde_json::to_string_pretty(value)
+    } else {
+        serde_json::to_string(value)
+    }
+    .map_err(|error| {
+        Error::new(ErrorKind::InvalidOperation, "Не удалось сериализовать JSON").with_source(error)
+    })
+}
+
+fn truncate_text(value: &str, length: usize, killwords: Option<bool>, end: Option<&str>) -> String {
+    if value.chars().count() <= length {
+        return value.to_owned();
+    }
+    let end = end.unwrap_or("...");
+    let keep = length.saturating_sub(end.chars().count());
+    let mut cut = value.chars().take(keep).collect::<String>();
+    if !killwords.unwrap_or(false) {
+        if let Some(space) = cut.rfind(char::is_whitespace) {
+            cut.truncate(space);
+        }
+    }
+    format!("{cut}{end}")
+}
+
+fn template_url(path: &str, kwargs: Kwargs) -> Result<String, Error> {
+    if !path.starts_with('/') || path.contains(['\r', '\n', '\0']) {
+        return Err(Error::new(
+            ErrorKind::InvalidOperation,
+            "Invalid template URL",
+        ));
+    }
+    let mut query = Vec::new();
+    for key in kwargs.args() {
+        let value: Value = kwargs.peek(key)?;
+        if value.is_none() || value.is_undefined() {
+            continue;
+        }
+        let value = value.to_string();
+        if value.is_empty() {
+            continue;
+        }
+        query.push(format!(
+            "{}={}",
+            percent_encode(key),
+            percent_encode(&value)
+        ));
+    }
+    Ok(if query.is_empty() {
+        path.to_owned()
+    } else {
+        format!("{path}?{}", query.join("&"))
+    })
+}
+
+fn percent_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+fn static_url(endpoint: &str, kwargs: Kwargs) -> Result<String, Error> {
+    let path: &str = kwargs.get("path")?;
+    kwargs.assert_all_used()?;
+    if endpoint != "static"
+        || !path.starts_with('/')
+        || !path[1..].split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+        })
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidOperation,
+            "Invalid static template URL",
+        ));
+    }
+    Ok(format!("/static{path}"))
+}
+
+pub(crate) fn login(message: Option<&str>) -> Result<String, String> {
+    render(
+        "login.html",
+        context!(message => message, user => false, assembly => false),
+    )
+}
+
+pub(crate) fn render(page: &str, fields: Value) -> Result<String, String> {
+    let env = TEMPLATES
+        .get_or_init(|| environment().map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)?;
+    env.get_template(page)
+        .map_err(|error| error.to_string())?
+        .render(fields)
+        .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_node_report_and_comparison_templates() {
+        let selected = serde_json::json!({"id":"r1", "asset":"192.0.2.10", "platform":"windows", "source_name":"QA",
+            "source_key":"upload", "input_sha256":"a", "created_at":"2026-12-13T00:00:00+00:00", "collector_evidence":null,
+            "report":{"os":"Windows 11", "results":[], "policy_results":[], "counts":{}, "total":0}});
+        let rendered = render("node_reports.html", context!(request => serde_json::json!({"url":{"path":"/projects/p/network/node-reports"}}),
+            project => Value::from(()), project_id => "p", user => false, asset => "", scope => "", can_write => false,
+            sources => Vec::<Value>::new(), source_warnings => Vec::<String>::new(), reports => Vec::<Value>::new(),
+            managed_reports => Vec::<Value>::new(), rows => Vec::<Value>::new(), pages => 0, page_number => 1,
+            selected => selected, baselines => Vec::<Value>::new(), message => "", batch => Vec::<Value>::new(),
+            coverage_preview => Value::from(()), targeted_groups => Vec::<Value>::new(),
+            result_labels => serde_json::json!({}), evaluation_reasons => serde_json::json!({}))).unwrap();
+        assert!(rendered.contains("OVAL Results для 192.0.2.10"));
+    }
+
+    #[test]
+    fn renders_snapshot_folder_history_for_project_reader() {
+        let user = crate::sessions::Session {
+            id: "reader".into(),
+            username: "reader".into(),
+            must_change_password: false,
+            server_admin: false,
+            csrf: "reader-csrf".into(),
+            mfa_state: "verified".into(),
+            administrator: false,
+            session_seconds_left: 3600.0,
+        };
+        let project_id = "11111111-1111-1111-1111-111111111111";
+        let history = serde_json::json!([{
+            "id": "22222222-2222-2222-2222-222222222222",
+            "payload": {}, "error": null, "status": "running",
+            "created_at": "2026-12-20T07:00:00+00:00",
+            "result": {
+                "stages": {"expected": 2, "reports": 1},
+                "outcomes": [{
+                    "asset": "192.0.2.44", "origin": "windows-snapshot",
+                    "link": format!("/projects/{project_id}/network/managed-inventory?report=33333333-3333-3333-3333-333333333333")
+                }]
+            }
+        }]);
+        let rendered = render(
+            "snapshot_folder.html",
+            context!(
+                request => serde_json::json!({"url":{"path":format!("/projects/{project_id}/network/snapshot-folder")}}),
+                project => serde_json::json!({"id":project_id, "name":"QA", "training":false}),
+                project_id => project_id, user => user, history => history
+            ),
+        )
+        .unwrap();
+        assert!(rendered.contains("Архив импорта снимков"));
+        assert!(rendered.contains("Отчётов 1/2"));
+        assert!(rendered.contains("192.0.2.44"));
+        assert!(rendered.contains("Снимок Windows"));
+    }
+
+    #[test]
+    fn preserves_unicode_and_python_dictionary_get() {
+        let mut env = environment().unwrap();
+        env.add_template(
+            "unicode.html",
+            "{{ value }}|{{ mapping.get(key, '—') }}|{{ mapping.get(missing, '—') }}",
+        )
+        .unwrap();
+        let rendered = env
+            .get_template("unicode.html")
+            .unwrap()
+            .render(context!(
+                value => "QA Rust очередь",
+                mapping => serde_json::json!({"complete": "Полный снимок"}),
+                key => "complete",
+                missing => Value::from(()),
+            ))
+            .unwrap();
+        assert_eq!(rendered, "QA Rust очередь|Полный снимок|—");
+    }
+}

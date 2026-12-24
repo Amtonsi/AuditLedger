@@ -1,4 +1,4 @@
-"""Discover managed DNS identities and inventory them within a project's authorized range."""
+"""Обнаруживает управляемые DNS-имена и инвентаризирует их в разрешённых пределах проекта."""
 
 import json
 import os
@@ -34,9 +34,10 @@ CURRENT_SNAPSHOTS = sql.SQL("""
     WHERE project_id = %(project)s AND origin_snapshot_id IS NULL
     ORDER BY asset, coalesce(facts_captured_at, captured_at) DESC, captured_at DESC, id DESC
 """)
-MAX_SOFTWARE = 12_000
+# Единый downstream предел сохраняет запас выше 19 240 path records.
+MAX_SOFTWARE = 32_768
 DNS_TIMEOUT = 75
-# The subprocess budget includes startup and both reverse and forward Windows lookups.
+# Бюджет подпроцесса включает запуск и оба поиска Windows — обратный и прямой.
 RPC_NAME_TIMEOUT = 20
 WEB_WINRM = "web-winrm"
 WEB_RPC = "web-rpc"
@@ -600,7 +601,7 @@ def rpc_computer(asset):
 
 
 def discover_vmware(path, first, last, profile, *, now=None):
-    """Read only active IPv4 leases to nominate candidates for verified SSH."""
+    """Читает только активные аренды IPv4, чтобы выбрать кандидатов для проверки по SSH."""
     try:
         with Path(path).open("rb") as stream:
             raw = stream.read(16 * 1024**2 + 1)
@@ -654,7 +655,7 @@ def windows_coverage(raw, platform=None):
         if not isinstance(item, dict):
             item = {}
         status = item.get("status")
-        # Windows editions before 8 / Server 2012 cannot have AppX registrations.
+        # Выпуски Windows до 8 / Server 2012 не поддерживают регистрации AppX.
         if source == "appx" and platform and platform.build[:2] < (6, 2) and not item.get("records"):
             coverage[source] = {"status": "not_applicable", "records": 0}
             continue
@@ -671,6 +672,18 @@ def windows_coverage(raw, platform=None):
                 section[field] = value
         if item.get("limited") is True:
             section["limited"] = True
+        if source == "files":
+            overflow = 0
+            if isinstance(item.get("failures"), list):
+                supplied = item["failures"]
+                section["failures"] = [failure for value in supplied[:64]
+                                       if (failure := file_inventory.validated_failure(value)) is not None]
+                overflow = max(0, len(supplied) - 64)
+            dropped = item.get("failures_dropped")
+            if type(dropped) is int and 0 <= dropped <= 2**63 - 1:
+                section["failures_dropped"] = min(2**63 - 1, dropped + overflow)
+            elif overflow:
+                section["failures_dropped"] = overflow
         if source == "files" and isinstance(item.get("roots"), list):
             section["roots"] = [path for value in item["roots"][:26] if (path := text(value, 235))]
             if item.get("scope") == "drive_roots":
@@ -928,7 +941,7 @@ def supplement_wmi_registry(report, profile, candidate):
     result.update(status=coverage["status"], records=len(records))
     if original != "unavailable" or coverage["status"] not in ("partial", "complete"):
         return
-    # Keep existing application observations and attach independent registry evidence.
+    # Сохранять существующие наблюдения приложений и присоединять независимые свидетельства реестра.
     packages = {(row["name"].casefold(), row["version"].casefold(), row["vendor"].casefold()): row
                 for row in report["software"] if row["kind"] == "application"}
     for row in records:
@@ -949,7 +962,7 @@ def collector_address(candidate):
         return None
     family = socket.AF_INET if address.version == 4 else socket.AF_INET6
     try:
-        # Ask the local routing table for the source address without sending a packet.
+        # Запрашивать исходный адрес у локальной таблицы маршрутизации без отправки пакета.
         with socket.socket(family, socket.SOCK_DGRAM) as route:
             route.connect((str(address), 9))
             source = ip_address(route.getsockname()[0])
@@ -1067,7 +1080,7 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
             if len(report["software"]) > MAX_SOFTWARE:
                 report["software"] = report["software"][:MAX_SOFTWARE]
                 report["warnings"].append("software_truncated")
-                if "file_walk" in report:
+                if "software_coverage" in report:
                     files = report["software_coverage"]["files"]
                     files.update(status="partial", limited=True, records_limited=True,
                                  records=sum(len(row["evidence"]) for row in report["software"] if row["kind"] == "file"))
@@ -1217,7 +1230,7 @@ def store_batch(db, operation, result, batch, catalog=None, topology=None, bdu_c
                   report.get("node_identity", {}).get("dns_name") or None,
                   report.get("node_identity", {}).get("netbios_name") or None,
                   report.get("facts_captured_at"))).fetchone()
-            # Only an initial agent collection owns a receipt for this operation.
+            # Только первичный сбор данных агентом владеет квитанцией этой операции.
             if outcome["transport"] == "agent" and origin is None:
                 db.execute("""
                     UPDATE endpoint_collection_requests SET status = 'consumed', snapshot = NULL, snapshot_sha256 = NULL
@@ -1281,32 +1294,26 @@ def project_result(operation, actor, task):
     profiles = group.profiles(task["platform"])
     windows_profile = profiles.get("windows")
     rpc = windows_profile is not None and windows_profile.transport == "rpc"
-    discovery_only = rpc and not windows_profile._rpc_targets and first != last
-    if not discovery_only:
-        snapshot_storage.load_key()
+    discovery_range = rpc and not windows_profile._rpc_targets and first != last
+    snapshot_storage.load_key()
     range_size = len(windows_profile._rpc_targets) if first is None else int(last) - int(first) + 1
     result = dict(group=group.name, phase="discovery", range_size=range_size,
                   checked=0, scheduled=0, discovered=0, received=0, outcomes=[], window_closed=False,
-                  discovery="DNS · без входа" if discovery_only else
-                  ("RPC/WinRM · утверждённый реестр" if windows_profile._rpc_targets else "RPC · заданный IP")
+                  discovery=("RPC/WinRM · утверждённый реестр" if windows_profile._rpc_targets else
+                             "DNS + RPC · заданная учётная запись" if discovery_range else "RPC · заданный IP")
                   if rpc else "AD · LDAPS + DNS" if group.directory else (
                       "VMware DHCP" if group.vmware_leases else "DNS" if profiles else "Настроенные сервисы"),
                   services=[], collection_protocol=managed_collectors.INVENTORY_PROTOCOL)
     with connect() as db:
         if not check_job(db, operation, actor):
             return {"managed_inventory": {**result, "phase": "done", "window_closed": True}}
-        if not discovery_only:
-            try:
-                with db.transaction():
-                    revisions = windows_audit.catalog_revisions(db)
-            except Error:
-                revisions = {}
-            result["catalogs"] = revisions
+        try:
+            with db.transaction():
+                revisions = windows_audit.catalog_revisions(db)
+        except Error:
+            revisions = {}
+        result["catalogs"] = revisions
         checkpoint(db, operation, result)
-    if discovery_only:
-        found = discover(first, last, {}, names_only=True)
-        return {"managed_inventory": {**result, **found, "phase": "done", "discovery_only": True,
-                                       "discovered": len(found["hosts"])}}
     directory = None
     if group.directory:
         source = {"transport": "ldaps", "status": "unavailable", "attempts": []}
@@ -1319,7 +1326,7 @@ def project_result(operation, actor, task):
         except (CatalogError, OSError):
             pass
         if directory is None and not rpc:
-            # Directory membership is required before using host credentials.
+            # Для использования учётных данных узла требуется членство в каталоге.
             directory = set()
             source["detail"] = "Для входа на узлы требуется подтверждение из каталога AD."
         with connect() as db:
@@ -1339,12 +1346,19 @@ def project_result(operation, actor, task):
     elif rpc:
         if windows_profile._rpc_targets:
             targets = rpc_targets_in_scope(windows_profile, first, last)
+            found = {"scheduled": len(targets), "hosts": [{"asset": asset, "hostname": computer or asset,
+                                                            "computer": computer, "addresses": [asset]}
+                                                           for asset, computer in targets.items()]}
+        elif discovery_range:
+            discovered = discover(first, last, {}, names_only=True)
+            found = {**discovered, "hosts": [{**host, "computer": host.get("computer", ""),
+                                               "addresses": host.get("addresses", [host["asset"]])}
+                                              for host in discovered["hosts"]]}
         else:
             asset = str(first)
-            targets = {asset: rpc_computer(asset)}
-        found = {"scheduled": len(targets), "hosts": [{"asset": asset, "hostname": computer or asset,
-                                                        "computer": computer, "addresses": [asset]}
-                                                       for asset, computer in targets.items()]}
+            computer = rpc_computer(asset)
+            found = {"scheduled": 1, "hosts": [{"asset": asset, "hostname": computer or asset,
+                                                "computer": computer, "addresses": [asset]}]}
     elif group.vmware_leases:
         found = discover_vmware(group.vmware_leases, first, last, next(iter(profiles.values())))
     elif profiles:
@@ -1355,7 +1369,7 @@ def project_result(operation, actor, task):
     for host in found.pop("hosts"):
         if not rpc and directory is not None and host["hostname"] not in directory:
             continue
-        # Agent registrations and RPC targets distinguish nodes by address.
+        # Регистрации агентов и цели RPC различают узлы по адресу.
         key = host["asset"] if rpc or group.agent_only else host["hostname"]
         candidates.setdefault(key, host)
     hosts = list(candidates.values())
@@ -1402,7 +1416,8 @@ def project_result(operation, actor, task):
                 else:
                     snapshot_supplement.fill(report, outcome, target["hostname"], sources)
             if rpc:
-                result["checked"] += len(batch)
+                if not discovery_range:
+                    result["checked"] += len(batch)
                 for outcome, report, _ in batch:
                     if report is not None:
                         result["hosts"].append({"asset": outcome["asset"], "hostname": outcome["hostname"]})
@@ -1435,7 +1450,7 @@ def project_result(operation, actor, task):
                             if report and "audit" in report:
                                 report["warnings"].append("windows_cve_unavailable")
                 store_batch(db, operation, result, batch, (revisions or {}, records.values()), topology, bdu_cards.values())
-                # Commit the progress and its snapshot links with the snapshots themselves.
+                # Фиксировать прогресс и ссылки на снимки вместе с самими снимками.
                 checkpoint(db, operation, result)
     for service in group.services:
         if result["window_closed"]:

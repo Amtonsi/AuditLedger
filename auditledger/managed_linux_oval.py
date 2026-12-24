@@ -1,4 +1,4 @@
-"""Build OVAL package facts from an existing Linux inventory."""
+"""Формирует факты OVAL о пакетах на основе имеющейся инвентаризации Linux."""
 
 import re
 from collections import defaultdict

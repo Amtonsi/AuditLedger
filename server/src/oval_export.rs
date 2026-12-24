@@ -1,0 +1,919 @@
+use std::{fmt::Write as _, fs::File, io::BufWriter, path::PathBuf};
+
+use printpdf::{Mm, PdfDocument, PdfLayerIndex, PdfPageIndex};
+use serde_json::{Value, json};
+
+use crate::auth::AuthError;
+
+const RESULT_ORDER: [&str; 6] = [
+    "true",
+    "false",
+    "unknown",
+    "error",
+    "not evaluated",
+    "not applicable",
+];
+
+fn text(value: &Value) -> Option<String> {
+    match value {
+        Value::Null | Value::Bool(false) => None,
+        Value::String(value) if value.is_empty() => None,
+        Value::String(value) => Some(value.clone()),
+        Value::Number(value) => Some(value.to_string()),
+        Value::Bool(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+fn metadata_row(rows: &mut Vec<Value>, key: &str, label: &str, value: Option<String>) {
+    if let Some(value) = value.filter(|value| !value.is_empty()) {
+        rows.push(json!([key, label, value]));
+    }
+}
+
+pub(crate) fn report_context(saved: &Value) -> Result<Value, AuthError> {
+    let report = saved["report"].clone();
+    if !report.is_object() {
+        return Err(AuthError::Unavailable);
+    }
+    let evaluation = report
+        .get("evaluation")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let signature = evaluation
+        .get("signature")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let targeted = evaluation
+        .get("targeted")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let collector = saved["collector_evidence"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut metadata = Vec::new();
+    let platform = match saved["platform"].as_str() {
+        Some("windows") => Some("Windows".into()),
+        Some("linux") => Some("Linux".into()),
+        _ => None,
+    };
+    metadata_row(&mut metadata, "asset", "Узел", text(&saved["asset"]));
+    metadata_row(&mut metadata, "platform", "Платформа", platform);
+    metadata_row(
+        &mut metadata,
+        "os",
+        "Операционная система",
+        text(&report["os"]),
+    );
+    metadata_row(&mut metadata, "host", "Имя в отчёте", text(&report["host"]));
+    metadata_row(
+        &mut metadata,
+        "addresses",
+        "Адреса из отчёта",
+        report["addresses"]
+            .as_array()
+            .map(|rows| rows.iter().filter_map(text).collect::<Vec<_>>().join(", ")),
+    );
+    metadata_row(
+        &mut metadata,
+        "source",
+        "Источник",
+        text(&saved["source_name"]),
+    );
+    metadata_row(
+        &mut metadata,
+        "engine",
+        "Средство проверки",
+        text(&report["engine"]),
+    );
+    metadata_row(
+        &mut metadata,
+        "schema",
+        "Версия OVAL",
+        text(&report["schema"]),
+    );
+    metadata_row(
+        &mut metadata,
+        "completed_at",
+        "Время по отчёту",
+        text(&report["completed_at"]),
+    );
+    metadata_row(
+        &mut metadata,
+        "created_at",
+        "Сохранён в проекте",
+        text(&saved["created_at"]),
+    );
+    metadata_row(
+        &mut metadata,
+        "input_sha256",
+        "SHA-256 отчёта OVAL",
+        text(&saved["input_sha256"]),
+    );
+    let mode = evaluation.get("mode").and_then(Value::as_str).unwrap_or("");
+    let mode_label = match mode {
+        "altex-recorded" => "ALTEX по сохранённым характеристикам",
+        "windows-recorded" => "Windows OVAL по сохранённым характеристикам",
+        "windows-targeted" => "Точечная оценка Windows OVAL",
+        "imported-with-definitions" => {
+            "Импорт готового результата с метаданными подписанных определений"
+        }
+        other => other,
+    };
+    metadata_row(
+        &mut metadata,
+        "mode",
+        "Режим обработки",
+        Some(mode_label.into()),
+    );
+    for (key, label, value) in [
+        ("facts_at", "Время сбора фактов", evaluation.get("facts_at")),
+        (
+            "facts_sha256",
+            "SHA-256 характеристик",
+            evaluation.get("facts_sha256"),
+        ),
+        (
+            "definitions_sha256",
+            "SHA-256 определений",
+            evaluation.get("definitions_sha256"),
+        ),
+        (
+            "origin_report_id",
+            "Исходный отчёт",
+            targeted.get("origin_report_id"),
+        ),
+        (
+            "supplemental_at",
+            "Время точечного сбора",
+            targeted.get("collected_at"),
+        ),
+        (
+            "signature_algorithm",
+            "Алгоритм проверенной подписи",
+            signature.get("algorithm"),
+        ),
+        (
+            "signature_key_bits",
+            "Размер ключа подписи, бит",
+            signature.get("key_bits"),
+        ),
+        (
+            "spki_sha256",
+            "SHA-256 открытого ключа",
+            signature.get("spki_sha256"),
+        ),
+        (
+            "oval_profile",
+            "Профиль правил OVAL",
+            signature.get("profile"),
+        ),
+        (
+            "oval_signer",
+            "SHA-256 ключа профиля",
+            signature.get("sha256"),
+        ),
+        (
+            "oval_source_sha256",
+            "SHA-256 исходного ZIP ФСТЭК",
+            signature.get("source_sha256"),
+        ),
+        (
+            "oval_verification",
+            "Проверка происхождения OVAL",
+            signature.get("verification"),
+        ),
+        (
+            "collector_name",
+            "Сборщик с проверенной подписью",
+            collector.get("name"),
+        ),
+        (
+            "collector_signed_at",
+            "Время подписи сборщика",
+            collector.get("signed_at"),
+        ),
+        (
+            "collector_public_key_sha256",
+            "SHA-256 ключа сборщика",
+            collector.get("fingerprint"),
+        ),
+        (
+            "collector_input_sha256",
+            "SHA-256 подписанного файла",
+            collector.get("sha256"),
+        ),
+    ] {
+        metadata_row(&mut metadata, key, label, value.and_then(text));
+    }
+    if !targeted.is_empty() {
+        let supplemental_sha256 = targeted
+            .get("evidence")
+            .filter(|value| !value.is_null())
+            .and_then(|_| targeted.get("evidence_sha256"))
+            .and_then(text);
+        metadata_row(
+            &mut metadata,
+            "supplemental_sha256",
+            "SHA-256 дополнительных фактов",
+            supplemental_sha256,
+        );
+        metadata_row(
+            &mut metadata,
+            "supplemental_facts",
+            "Собрано дополнительных фактов",
+            Some(format!(
+                "{} из {}",
+                targeted["collected"].as_u64().unwrap_or(0),
+                targeted["requested"].as_u64().unwrap_or(0)
+            )),
+        );
+    }
+    if let Some(coverage) = evaluation.get("coverage") {
+        metadata_row(
+            &mut metadata,
+            "coverage",
+            "Покрытие объектов OVAL",
+            Some(format!(
+                "{} доступны · {} неполны · {} отсутствуют",
+                coverage["available"].as_u64().unwrap_or(0),
+                coverage["incomplete"].as_u64().unwrap_or(0),
+                coverage["missing"].as_u64().unwrap_or(0)
+            )),
+        );
+    }
+
+    let labels_value = crate::reports::result_labels();
+    let mut labels = serde_json::Map::new();
+    let mut counts = Vec::new();
+    let count_labels = RESULT_ORDER
+        .into_iter()
+        .map(str::to_owned)
+        .chain(["unclassified".into(), "non_vulnerability".into()]);
+    for key in count_labels {
+        let label = labels_value
+            .get(&key)
+            .and_then(|value| value.get(1))
+            .and_then(Value::as_str)
+            .unwrap_or(if key == "unclassified" {
+                "Без класса"
+            } else {
+                "Другой класс"
+            });
+        labels.insert(key.clone(), json!(label));
+        let count = report["counts"]
+            .get(&key)
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if count > 0 {
+            counts.push(json!([key, label, count]));
+        }
+    }
+    let mut results = report["results"].as_array().cloned().unwrap_or_default();
+    results.sort_by_key(|row| row["result"].as_str() != Some("true"));
+    Ok(json!({
+        "id": saved["id"], "title": format!("Отчёт OVAL · {}", saved["asset"].as_str().unwrap_or("")),
+        "metadata": metadata, "total": report["total"], "counts": counts, "results": results,
+        "policy_results": report["policy_results"].as_array().cloned().unwrap_or_default(),
+        "packages": report["packages"].as_array().cloned().unwrap_or_default(),
+        "labels": Value::Object(labels), "reasons": crate::reports::evaluation_reasons(),
+    }))
+}
+
+fn clean_xml(value: &str) -> String {
+    value
+        .chars()
+        .filter_map(|character| match character {
+            '\u{0}'..='\u{8}'
+            | '\u{b}'
+            | '\u{c}'
+            | '\u{e}'..='\u{1f}'
+            | '\u{fffe}'
+            | '\u{ffff}' => Some('\u{fffd}'),
+            other => Some(other),
+        })
+        .collect()
+}
+
+fn escaped(value: &str) -> String {
+    clean_xml(value)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+fn element(output: &mut String, name: &str, value: &str) {
+    let _ = write!(output, "<{name}>{}</{name}>", escaped(value));
+}
+
+pub(crate) fn render_xml(report: &Value) -> Result<Vec<u8>, AuthError> {
+    let mut output = format!(
+        "<?xml version='1.0' encoding='utf-8'?>\n<auditledger_node_report version=\"1\" id=\"{}\">",
+        escaped(report["id"].as_str().unwrap_or(""))
+    );
+    output.push_str("<metadata>");
+    for row in report["metadata"].as_array().into_iter().flatten() {
+        if let (Some(key), Some(value)) = (
+            row.get(0).and_then(Value::as_str),
+            row.get(2).and_then(Value::as_str),
+        ) {
+            element(&mut output, key, value);
+        }
+    }
+    output.push_str("</metadata>");
+    let _ = write!(
+        output,
+        "<counts total=\"{}\">",
+        report["total"].as_u64().unwrap_or(0)
+    );
+    for row in report["counts"].as_array().into_iter().flatten() {
+        let _ = write!(
+            output,
+            "<count status=\"{}\">{}</count>",
+            escaped(row[0].as_str().unwrap_or("")),
+            row[2].as_u64().unwrap_or(0)
+        );
+    }
+    output.push_str("</counts><results>");
+    for row in report["results"].as_array().into_iter().flatten() {
+        let _ = write!(
+            output,
+            "<result id=\"{}\" version=\"{}\" instance=\"{}\" status=\"{}\">",
+            escaped(row["id"].as_str().unwrap_or("")),
+            escaped(row["version"].as_str().unwrap_or("")),
+            escaped(row["instance"].as_str().unwrap_or("")),
+            escaped(row["result"].as_str().unwrap_or(""))
+        );
+        for field in ["title", "description", "remediation", "severity", "cvss"] {
+            if let Some(value) = row[field].as_str().filter(|value| !value.is_empty()) {
+                element(&mut output, field, value);
+            }
+        }
+        for reference in row["references"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            let _ = write!(output, "<reference id=\"{}\"/>", escaped(reference));
+        }
+        for product in row["products"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            element(&mut output, "product", product);
+        }
+        for test in row["tests"].as_array().into_iter().flatten() {
+            let _ = write!(
+                output,
+                "<criterion id=\"{}\" status=\"{}\"",
+                escaped(test["id"].as_str().unwrap_or("")),
+                escaped(test["result"].as_str().unwrap_or(""))
+            );
+            if let Some(reason) = test["reason"].as_str().filter(|value| !value.is_empty()) {
+                let _ = write!(output, " reason=\"{}\"", escaped(reason));
+            }
+            output.push_str("/>");
+        }
+        output.push_str("</result>");
+    }
+    output.push_str("</results>");
+    let policies = report["policy_results"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if !policies.is_empty() {
+        output.push_str("<policy_results>");
+        for row in policies {
+            let _ = write!(
+                output,
+                "<result id=\"{}\" version=\"{}\" instance=\"{}\" status=\"{}\" class=\"{}\">",
+                escaped(row["id"].as_str().unwrap_or("")),
+                escaped(row["version"].as_str().unwrap_or("")),
+                escaped(row["instance"].as_str().unwrap_or("")),
+                escaped(row["result"].as_str().unwrap_or("")),
+                escaped(row["class"].as_str().unwrap_or(""))
+            );
+            element(&mut output, "title", row["title"].as_str().unwrap_or(""));
+            for reference in row["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let _ = write!(output, "<reference id=\"{}\"/>", escaped(reference));
+            }
+            output.push_str("</result>");
+        }
+        output.push_str("</policy_results>");
+    }
+    output.push_str("</auditledger_node_report>\n");
+    Ok(output.into_bytes())
+}
+
+pub(crate) fn render_html(report: &Value) -> Result<Vec<u8>, AuthError> {
+    crate::templates::render(
+        "node_report_export.html",
+        minijinja::Value::from_serialize(report),
+    )
+    .map(String::into_bytes)
+    .map_err(|error| {
+        eprintln!("OVAL HTML export failed: {error}");
+        AuthError::Unavailable
+    })
+}
+
+#[derive(Clone, Copy)]
+enum PdfStyle {
+    Title,
+    Section,
+    Finding,
+    Body,
+    Detail,
+}
+
+pub(crate) enum TextPdfItem {
+    Text(String),
+    Section(String),
+    Table {
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+        widths: Vec<f32>,
+    },
+}
+
+enum PdfBlock {
+    Text(PdfStyle, String),
+    Table {
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+        widths: Vec<f32>,
+    },
+}
+
+fn pdf_story(report: &Value) -> Vec<(PdfStyle, String)> {
+    let mut story = vec![(
+        PdfStyle::Title,
+        report["title"].as_str().unwrap_or("Отчёт OVAL").into(),
+    )];
+    for row in report["metadata"].as_array().into_iter().flatten() {
+        story.push((
+            PdfStyle::Body,
+            format!(
+                "{} · {}",
+                row[1].as_str().unwrap_or(""),
+                row[2].as_str().unwrap_or("")
+            ),
+        ));
+    }
+    story.push((
+        PdfStyle::Section,
+        format!(
+            "Результатов OVAL · {}",
+            report["total"].as_u64().unwrap_or(0)
+        ),
+    ));
+    for row in report["counts"].as_array().into_iter().flatten() {
+        story.push((
+            PdfStyle::Body,
+            format!(
+                "{} · {}",
+                row[1].as_str().unwrap_or(""),
+                row[2].as_u64().unwrap_or(0)
+            ),
+        ));
+    }
+    story.push((PdfStyle::Section, "Проверки уязвимостей".into()));
+    let results = report["results"].as_array().cloned().unwrap_or_default();
+    if results.is_empty() {
+        story.push((
+            PdfStyle::Body,
+            "В отчёте нет результатов класса «уязвимость».".into(),
+        ));
+    }
+    for row in results {
+        let id = row["id"].as_str().unwrap_or("");
+        let title = row["title"].as_str().unwrap_or("");
+        story.push((
+            PdfStyle::Finding,
+            if title.is_empty() {
+                id.into()
+            } else {
+                title.into()
+            },
+        ));
+        let prefix = if title.is_empty() {
+            String::new()
+        } else {
+            format!("{id} · ")
+        };
+        let outcome = report["labels"][row["result"].as_str().unwrap_or("")]
+            .as_str()
+            .unwrap_or(row["result"].as_str().unwrap_or(""));
+        story.push((
+            PdfStyle::Body,
+            format!(
+                "{prefix}версия {} · экземпляр {} · {outcome}",
+                row["version"].as_str().unwrap_or(""),
+                row["instance"].as_str().unwrap_or("")
+            ),
+        ));
+        let references = row["references"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !references.is_empty() {
+            story.push((PdfStyle::Detail, references));
+        }
+        for (field, label) in [
+            ("severity", "Уровень"),
+            ("cvss", "CVSS"),
+            ("description", "Описание"),
+            ("remediation", "Устранение"),
+        ] {
+            if let Some(value) = row[field].as_str().filter(|value| !value.is_empty()) {
+                story.push((PdfStyle::Detail, format!("{label} · {value}")));
+            }
+        }
+        for test in row["tests"].as_array().into_iter().flatten() {
+            let reason = test["reason"].as_str().unwrap_or("");
+            let explanation = report["reasons"][reason].as_str().unwrap_or("");
+            story.push((
+                PdfStyle::Detail,
+                format!(
+                    "{} · {}{}",
+                    test["id"].as_str().unwrap_or(""),
+                    test["result"].as_str().unwrap_or(""),
+                    if explanation.is_empty() {
+                        "".into()
+                    } else {
+                        format!(" · {explanation}")
+                    }
+                ),
+            ));
+        }
+    }
+    let policies = report["policy_results"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if !policies.is_empty() {
+        story.push((PdfStyle::Section, "Исправления и конфигурация".into()));
+        for row in policies {
+            story.push((
+                PdfStyle::Finding,
+                row["title"]
+                    .as_str()
+                    .filter(|value| !value.is_empty())
+                    .unwrap_or(row["id"].as_str().unwrap_or(""))
+                    .into(),
+            ));
+            story.push((
+                PdfStyle::Body,
+                format!(
+                    "{} · {}",
+                    row["class_label"].as_str().unwrap_or(""),
+                    row["label"].as_str().unwrap_or("")
+                ),
+            ));
+        }
+    }
+    story
+}
+
+fn wrap_pdf(value: &str, limit: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    for character in value.chars() {
+        if character == '\n' {
+            lines.push(current.trim().into());
+            current.clear();
+            continue;
+        }
+        current.push(character);
+        if current.chars().count() >= limit {
+            if let Some(space) = current.rfind(char::is_whitespace) {
+                let remainder = current[space + 1..].trim().to_owned();
+                lines.push(current[..space].trim().into());
+                current = remainder;
+            } else {
+                lines.push(current.clone());
+                current.clear();
+            }
+        }
+    }
+    if !current.trim().is_empty() || lines.is_empty() {
+        lines.push(current.trim().into());
+    }
+    lines
+}
+
+fn pdf_font_path() -> Option<PathBuf> {
+    let windows = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:/Windows"));
+    [
+        windows.join("Fonts/arial.ttf"),
+        PathBuf::from("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        PathBuf::from("/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf"),
+        PathBuf::from("/usr/share/fonts/dejavu/DejaVuSans.ttf"),
+        PathBuf::from("/System/Library/Fonts/Supplemental/Arial.ttf"),
+    ]
+    .into_iter()
+    .find(|path| path.is_file())
+}
+
+fn pdf_footer(
+    doc: &printpdf::PdfDocumentReference,
+    page: PdfPageIndex,
+    layer: PdfLayerIndex,
+    font: &printpdf::IndirectFontRef,
+    number: usize,
+) {
+    doc.get_page(page).get_layer(layer).use_text(
+        format!("AuditLedger · Страница {number}"),
+        8.0,
+        Mm(16.0),
+        Mm(10.0),
+        font,
+    );
+}
+
+fn pdf_table_cells(cells: &[String], widths: &[f32]) -> Vec<Vec<String>> {
+    cells
+        .iter()
+        .zip(widths)
+        .map(|(value, width)| wrap_pdf(value, ((*width * 0.7) as usize).max(8)))
+        .collect()
+}
+
+fn draw_pdf_table_line(
+    doc: &printpdf::PdfDocumentReference,
+    page: PdfPageIndex,
+    layer: PdfLayerIndex,
+    font: &printpdf::IndirectFontRef,
+    cells: &[Vec<String>],
+    widths: &[f32],
+    line: usize,
+    y: f32,
+) {
+    let mut x = 16.0;
+    for (cell, width) in cells.iter().zip(widths) {
+        if let Some(value) = cell.get(line) {
+            doc.get_page(page)
+                .get_layer(layer)
+                .use_text(value, 8.0, Mm(x), Mm(y), font);
+        }
+        x += width;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_pdf_table(
+    doc: &printpdf::PdfDocumentReference,
+    mut page: PdfPageIndex,
+    mut layer: PdfLayerIndex,
+    font: &printpdf::IndirectFontRef,
+    page_number: &mut usize,
+    y: &mut f32,
+    columns: Vec<String>,
+    rows: Vec<Vec<String>>,
+    widths: Vec<f32>,
+) -> Result<(PdfPageIndex, PdfLayerIndex), AuthError> {
+    if columns.is_empty()
+        || columns.len() != widths.len()
+        || rows.iter().any(|row| row.len() != columns.len())
+    {
+        return Err(AuthError::Unavailable);
+    }
+    let total = widths.iter().sum::<f32>();
+    if !total.is_finite() || total <= 0.0 || widths.iter().any(|width| *width <= 0.0) {
+        return Err(AuthError::Unavailable);
+    }
+    let widths = widths
+        .into_iter()
+        .map(|width| width * 178.0 / total)
+        .collect::<Vec<_>>();
+    let header = pdf_table_cells(&columns, &widths);
+    let mut table_rows = Vec::with_capacity(rows.len() + 1);
+    table_rows.push(header.clone());
+    for row in rows {
+        table_rows.push(pdf_table_cells(&row, &widths));
+    }
+    for (index, cells) in table_rows.iter().enumerate() {
+        let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+        for line in 0..height {
+            if *y < 20.0 {
+                pdf_footer(doc, page, layer, font, *page_number);
+                (page, layer) = doc.add_page(Mm(210.0), Mm(297.0), "Report");
+                *page_number += 1;
+                *y = 280.0;
+                if index > 0 {
+                    for header_line in 0..header.iter().map(Vec::len).max().unwrap_or(1) {
+                        draw_pdf_table_line(
+                            doc,
+                            page,
+                            layer,
+                            font,
+                            &header,
+                            &widths,
+                            header_line,
+                            *y,
+                        );
+                        *y -= 4.2;
+                    }
+                    *y -= 1.5;
+                }
+            }
+            draw_pdf_table_line(doc, page, layer, font, cells, &widths, line, *y);
+            *y -= 4.2;
+        }
+        *y -= 1.5;
+    }
+    Ok((page, layer))
+}
+
+fn render_pdf_blocks(title: &str, blocks: Vec<PdfBlock>) -> Result<Vec<u8>, AuthError> {
+    let font_path = pdf_font_path().ok_or(AuthError::Unavailable)?;
+    let (doc, mut page, mut layer) = PdfDocument::new(title, Mm(210.0), Mm(297.0), "Report");
+    let font = doc
+        .add_external_font(File::open(font_path).map_err(|_| AuthError::Unavailable)?)
+        .map_err(|_| AuthError::Unavailable)?;
+    let mut y = 280.0;
+    let mut page_number = 1;
+    for block in blocks {
+        match block {
+            PdfBlock::Text(style, value) => {
+                let (size, indent, leading, limit) = match style {
+                    PdfStyle::Title => (20.0, 16.0, 9.0, 48),
+                    PdfStyle::Section => (13.0, 16.0, 7.0, 78),
+                    PdfStyle::Finding => (11.0, 16.0, 5.5, 92),
+                    PdfStyle::Body => (10.0, 16.0, 4.8, 102),
+                    PdfStyle::Detail => (9.0, 20.0, 4.5, 112),
+                };
+                for line in wrap_pdf(&value, limit) {
+                    if y < 20.0 {
+                        pdf_footer(&doc, page, layer, &font, page_number);
+                        (page, layer) = doc.add_page(Mm(210.0), Mm(297.0), "Report");
+                        page_number += 1;
+                        y = 280.0;
+                    }
+                    doc.get_page(page).get_layer(layer).use_text(
+                        line,
+                        size,
+                        Mm(indent),
+                        Mm(y),
+                        &font,
+                    );
+                    y -= leading;
+                }
+                if matches!(style, PdfStyle::Title | PdfStyle::Section) {
+                    y -= 2.0;
+                }
+            }
+            PdfBlock::Table {
+                columns,
+                rows,
+                widths,
+            } => {
+                (page, layer) = render_pdf_table(
+                    &doc,
+                    page,
+                    layer,
+                    &font,
+                    &mut page_number,
+                    &mut y,
+                    columns,
+                    rows,
+                    widths,
+                )?;
+            }
+        }
+    }
+    pdf_footer(&doc, page, layer, &font, page_number);
+    let mut output = Vec::new();
+    doc.save(&mut BufWriter::new(&mut output))
+        .map_err(|_| AuthError::Unavailable)?;
+    Ok(output)
+}
+
+fn render_pdf_story(title: &str, story: Vec<(PdfStyle, String)>) -> Result<Vec<u8>, AuthError> {
+    render_pdf_blocks(
+        title,
+        story
+            .into_iter()
+            .map(|(style, value)| PdfBlock::Text(style, value))
+            .collect(),
+    )
+}
+
+pub(crate) fn render_text_pdf_blocks(
+    title: &str,
+    items: Vec<TextPdfItem>,
+) -> Result<Vec<u8>, AuthError> {
+    let blocks = std::iter::once(PdfBlock::Text(PdfStyle::Title, title.to_owned()))
+        .chain(items.into_iter().map(|item| match item {
+            TextPdfItem::Text(value) => PdfBlock::Text(PdfStyle::Body, value),
+            TextPdfItem::Section(value) => PdfBlock::Text(PdfStyle::Section, value),
+            TextPdfItem::Table {
+                columns,
+                rows,
+                widths,
+            } => PdfBlock::Table {
+                columns,
+                rows,
+                widths,
+            },
+        }))
+        .collect();
+    render_pdf_blocks(title, blocks)
+}
+
+pub(crate) fn render_pdf(report: &Value) -> Result<Vec<u8>, AuthError> {
+    render_pdf_story(
+        report["title"].as_str().unwrap_or("Отчёт OVAL"),
+        pdf_story(report),
+    )
+}
+
+pub(crate) fn render_text_pdf(title: &str, lines: &[String]) -> Result<Vec<u8>, AuthError> {
+    let story = std::iter::once((PdfStyle::Title, title.to_owned()))
+        .chain(lines.iter().cloned().map(|line| (PdfStyle::Body, line)))
+        .collect();
+    render_pdf_story(title, story)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn saved() -> Value {
+        json!({"id":"report-1", "asset":"192.0.2.25", "platform":"windows", "source_name":"QA",
+            "created_at":"2026-12-13T00:00:00+00:00", "input_sha256":"abc", "collector_evidence":null,
+            "report":{"total":1, "counts":{"true":1}, "host":"LAB", "results":[{
+                "id":"oval:test:def:1", "version":"1", "instance":"1", "result":"true", "title":"A < B",
+                "references":["CVE-2099-0001"], "tests":[{"id":"oval:test:tst:1", "result":"true", "reason":"comparison"}]
+            }], "policy_results":[]}})
+    }
+
+    #[test]
+    fn html_export_handles_missing_and_empty_packages() {
+        for packages in [None, Some(json!([]))] {
+            let mut saved = saved();
+            if let Some(packages) = packages {
+                saved["report"]["packages"] = packages;
+            }
+            let context = report_context(&saved).unwrap();
+            assert_eq!(context["packages"], json!([]));
+            let html = String::from_utf8(render_html(&context).unwrap()).unwrap();
+            assert!(!html.contains("Инвентаризация пакетов"));
+        }
+    }
+
+    #[test]
+    fn html_export_includes_nonempty_packages_with_escaped_values() {
+        let mut saved = saved();
+        saved["report"]["packages"] = json!([{
+            "name": "QA <package> & Co",
+            "version": "1.0\"><script>alert(1)</script>",
+            "architecture": "x86_64 & <qa>"
+        }]);
+        let context = report_context(&saved).unwrap();
+        assert_eq!(context["packages"], saved["report"]["packages"]);
+        let html = String::from_utf8(render_html(&context).unwrap()).unwrap();
+        assert!(html.contains("Инвентаризация пакетов · 1"));
+        assert!(html.contains("QA &lt;package&gt; &amp; Co"));
+        assert!(html.contains("1.0&quot;&gt;"));
+        assert!(html.contains("&lt;script&gt;alert(1)"));
+        assert!(html.contains("x86_64 &amp; &lt;qa&gt;"));
+        assert!(!html.contains("QA <package> & Co"));
+        assert!(!html.contains("<script>alert(1)</script>"));
+        assert!(!html.contains("x86_64 & <qa>"));
+    }
+
+    #[test]
+    fn exports_normalized_html_xml_and_unicode_pdf() {
+        let context = report_context(&saved()).unwrap();
+        assert_eq!(context["metadata"][0][2], "192.0.2.25");
+        let xml = String::from_utf8(render_xml(&context).unwrap()).unwrap();
+        assert!(xml.contains("<title>A &lt; B</title>"));
+        assert!(xml.contains("<reference id=\"CVE-2099-0001\"/>"));
+        let html = String::from_utf8(render_html(&context).unwrap()).unwrap();
+        assert!(html.contains("Отчёт OVAL"));
+        assert!(html.contains("A &lt; B"));
+        let pdf = render_pdf(&context).unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf.len() > 10_000);
+    }
+}

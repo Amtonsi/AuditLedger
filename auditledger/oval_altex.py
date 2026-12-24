@@ -1,11 +1,11 @@
-"""Evaluate supported ALTEX and Windows OVAL tests against recorded characteristics."""
+"""Выполняет поддерживаемые тесты ALTEX и Windows OVAL по записанным характеристикам."""
 
 import re
 from functools import lru_cache
 from itertools import product
 from math import prod
 from weakref import proxy
-from xml.etree.ElementTree import Element
+from xml.etree.ElementTree import Element, SubElement
 
 import regex
 
@@ -62,6 +62,7 @@ INDEPENDENT = {
     "environmentvariable": {"name", "value"},
     "environmentvariable58": {"pid", "name", "value"},
     "textfilecontent54": {"filepath", "path", "filename", "pattern", "instance", "text", "subexpression"},
+    "xmlfilecontent": set(),
     "variable": {"var_ref", "value"},
 }
 FIELD_DATATYPE = {
@@ -190,10 +191,16 @@ def compare_record(wanted, actual, *, recorded_string=False, allow_pattern=False
                 choices = [Element(field.tag, attrs) for _ in literals]
                 for choice, literal in zip(choices, literals):
                     choice.text = literal
-            outcomes = [aggregate([compare(choice, value, "string", recorded_string=recorded_string,
-                                           allow_pattern=allow_pattern) for choice in choices],
-                                  field.get("var_check", "all") if reference else "all")
-                        for value in values[name]]
+            outcomes = []
+            for value in values[name]:
+                checks = []
+                for choice in choices:
+                    implicit_pattern = field.get("datatype") is None and choice.get("operation") == "pattern match"
+                    default_type = ("string" if implicit_pattern else
+                                    (value.get("datatype") or "string") if field.get("datatype") is None else "string")
+                    checks.append(compare(choice, value, default_type, recorded_string=recorded_string,
+                                          registry_integer=implicit_pattern, allow_pattern=allow_pattern))
+                outcomes.append(aggregate(checks, field.get("var_check", "all") if reference else "all"))
             results.append(aggregate(outcomes, field.get("entity_check", "all")))
     return join_outcomes(results, "AND")
 
@@ -263,7 +270,7 @@ def compare(wanted, actual, default_type, *, recorded_string=False, registry_int
 
 
 def defender_platform_version(wanted, item, record):
-    # Some rules call the selected Defender platform version "version".
+    # Некоторые правила называют выбранную версию платформы Defender «version».
     if not any(field.tag == f"{DEF}field" and field.get("name") == "version" and
                field.get("datatype") == "version" for field in wanted):
         return record
@@ -285,7 +292,7 @@ def defender_platform_version(wanted, item, record):
     return normalized
 
 
-def compare_state(kind, state, item, definition_ns, facts_ns, fields, resolve_variable=None):
+def compare_state(kind, state, item, definition_ns, facts_ns, fields, resolve_variable=None, filtering=False):
     dimensions = []
     for wanted in state:
         if not wanted.tag.startswith(definition_ns):
@@ -308,13 +315,25 @@ def compare_state(kind, state, item, definition_ns, facts_ns, fields, resolve_va
             registry_integer = registry_value and item.findtext(f"{facts_ns}type") in ("reg_dword", "reg_qword")
             text_capture = kind == "textfilecontent54" and field == "subexpression"
             variable_value = kind == "variable" and field == "value"
-            dimensions.append(aggregate([compare(wanted, part, datatype,
-                                                 recorded_string=registry_value or text_capture or variable_value or cmdlet,
-                                                 registry_integer=registry_integer,
-                                                 allow_pattern=cmdlet or variable_value or kind in ("registry", "textfilecontent54", "wmi57"),
-                                                 resolve_variable=resolve_variable if kind == "wmi57" else None)
-                                         for part in actual],
-                                        wanted.get("entity_check", "all")))
+            choices = [wanted]
+            reference = wanted.get("var_ref") if filtering else None
+            if reference:
+                literals = resolve_variable(reference) if resolve_variable else ()
+                if not literals or wanted.get("datatype", "string") != "string" or len(wanted):
+                    return SKIP
+                attrs = {key: value for key, value in wanted.attrib.items() if key not in ("var_ref", "var_check")}
+                choices = [Element(wanted.tag, attrs) for _ in literals]
+                for choice, literal in zip(choices, literals):
+                    choice.text = literal
+            dimensions.append(aggregate([
+                aggregate([compare(choice, part, datatype,
+                                   recorded_string=registry_value or text_capture or variable_value or cmdlet,
+                                   registry_integer=registry_integer,
+                                   allow_pattern=filtering or cmdlet or variable_value or
+                                   kind in ("registry", "textfilecontent54", "wmi57"),
+                                   resolve_variable=resolve_variable if kind == "wmi57" else None)
+                           for choice in choices], wanted.get("var_check", "all") if reference else "all")
+                for part in actual], wanted.get("entity_check", "all")))
     return join_outcomes(dimensions, state.get("operator", "AND"))
 
 
@@ -343,7 +362,7 @@ class Evaluation:
         self.collected = indexed(facts, f"{SC}collected_objects", "collected_objects", instance=True)
         self.other_instances = {identifier for identifier, instance in self.collected if instance != "1"}
         self.items = indexed(facts, f"{SC}system_data", "system_data")
-        # The caches live on the evaluator. Referencing it weakly lets its XML go when the run ends.
+        # Кэши хранятся в средстве оценки. Слабая ссылка на него позволяет освободить его XML после завершения запуска.
         evaluator = proxy(self)
         self.test_cache = lru_cache(maxsize=max(1, min(len(self.tests), 100_000)))(
             lambda identifier: evaluator.test(identifier))
@@ -378,6 +397,168 @@ class Evaluation:
             return ()
         return tuple("".join(values) for values in product(*parts))
 
+    def recorded_object(self, object_ref, obj, kind, definition_ns, facts_namespaces, fields, path=(), depth=0):
+        records = [record for (identifier, _), record in self.collected.items() if identifier == object_ref]
+        nodes = [node for node in obj if node.tag != f"{DEF}notes"]
+        if len(nodes) != 1 or nodes[0].tag != f"{DEF}set":
+            if depth > 0 and records:
+                return self.merge_recorded_instances(object_ref, obj.get("version", ""), records)
+            record = self.collected.get((object_ref, "1"))
+            if record is None or not obj.get("version") or obj.get("version") != record.get("version"):
+                return None, ("unknown", "object_missing")
+            return record, None
+        if records:
+            # Каждый записанный instance содержит свою вычисленную выборку; UNION объединяет их без повторной фильтрации.
+            return self.merge_recorded_instances(object_ref, obj.get("version", ""), records)
+        if object_ref in path or depth >= 16:
+            return None, (SKIP, "unsupported")
+        # Отсутствующий итоговый объект восстанавливается только из записанных дочерних выборов.
+        return self.resolve_set(nodes[0], object_ref, obj.get("version", ""), kind, definition_ns,
+                                facts_namespaces, fields, (*path, object_ref), depth)
+
+    def merge_recorded_instances(self, object_ref, version, records):
+        references, bindings = [], []
+        complete = False
+        for record in records:
+            if not version or record.get("version") != version:
+                return None, ("unknown", "object_missing")
+            flag = record.get("flag")
+            if flag == "error":
+                return None, ("error", "collection")
+            if flag not in ("complete", "does not exist"):
+                return None, ("not applicable" if flag == "not applicable" else "unknown", "collection")
+            selected = [row.get("item_ref") for row in record.findall(f"{SC}reference")]
+            if flag == "complete" and not selected:
+                return None, ("unknown", "item_missing")
+            complete = complete or flag == "complete"
+            references.extend(selected)
+            bindings.extend((row.get("variable_id"), row.text or "")
+                            for row in record.findall(f"{SC}variable_value"))
+        if any(not reference for reference in references):
+            return None, ("unknown", "item_missing")
+        if any(not identifier for identifier, _ in bindings):
+            return None, (SKIP, "unsupported")
+        references = list(dict.fromkeys(references))
+        bindings = list(dict.fromkeys(bindings))
+        if len(references) > 4096 or len(bindings) > 4096:
+            return None, (SKIP, "unsupported")
+        record = Element(f"{SC}object", {"id": object_ref, "version": version,
+                                        "flag": "complete" if complete else "does not exist"})
+        for identifier, value in bindings:
+            binding = SubElement(record, f"{SC}variable_value", variable_id=identifier)
+            binding.text = value
+        for reference in references:
+            SubElement(record, f"{SC}reference", item_ref=reference)
+        return record, None
+
+    def resolve_set(self, node, object_ref, version, kind, definition_ns, facts_namespaces, fields, path, depth):
+        if node.get("set_operator", "UNION") != "UNION" or depth >= 16:
+            return None, (SKIP, "unsupported")
+        references, bindings, filters = [], [], []
+        complete = False
+        branches = 0
+        for child in node:
+            if child.tag == f"{DEF}object_reference":
+                branches += 1
+                reference = (child.text or "").strip()
+                referenced = self.objects.get(reference)
+                if len(child) or child.attrib or not reference:
+                    return None, (SKIP, "unsupported")
+                if (reference in path or referenced is None or
+                        referenced.tag != f"{definition_ns}{kind}_object"):
+                    return None, (("unknown", "object_missing") if referenced is None or
+                                  referenced.tag != f"{definition_ns}{kind}_object" else (SKIP, "unsupported"))
+                selection, error = self.recorded_object(reference, referenced, kind, definition_ns,
+                                                        facts_namespaces, fields, path, depth + 1)
+                if error:
+                    return None, error
+            elif child.tag == f"{DEF}set":
+                branches += 1
+                selection, error = self.resolve_set(child, object_ref, version, kind, definition_ns,
+                                                    facts_namespaces, fields, path, depth + 1)
+                if error:
+                    return None, error
+            elif child.tag == f"{DEF}filter":
+                action = child.get("action", "include")
+                state_ref = (child.text or "").strip()
+                if len(child) or set(child.attrib) - {"action"} or action not in ("include", "exclude") or not state_ref:
+                    return None, (SKIP, "unsupported")
+                filters.append((action, state_ref))
+                continue
+            else:
+                return None, (SKIP, "unsupported")
+            flag = selection.get("flag")
+            if flag == "error":
+                return None, ("error", "collection")
+            if flag not in ("complete", "does not exist"):
+                return None, ("not applicable" if flag == "not applicable" else "unknown", "collection")
+            complete = complete or flag == "complete"
+            selected_references = [row.get("item_ref") for row in selection.findall(f"{SC}reference")]
+            if flag == "complete" and not selected_references:
+                return None, ("unknown", "item_missing")
+            references.extend(selected_references)
+            bindings.extend((row.get("variable_id"), row.text or "")
+                            for row in selection.findall(f"{SC}variable_value"))
+        if not branches:
+            return None, (SKIP, "unsupported")
+        if any(not reference for reference in references):
+            return None, ("unknown", "item_missing")
+        if any(not identifier for identifier, _ in bindings):
+            return None, (SKIP, "unsupported")
+        references = list(dict.fromkeys(references))
+        bindings = list(dict.fromkeys(bindings))
+        if len(references) > 4096 or len(bindings) > 4096:
+            return None, (SKIP, "unsupported")
+        item_kind = {"process58": "process", "textfilecontent54": "textfilecontent"}.get(kind, kind)
+        item_namespaces = {f"{ns}{item_kind}_item": ns for ns in facts_namespaces}
+        rows = {reference: self.items.get(reference) for reference in references}
+        if filters:
+            kept = []
+            for reference in references:
+                row = rows[reference]
+                if row is None or row.tag not in item_namespaces:
+                    return None, ("unknown", "item_missing")
+                status = row.get("status", "exists")
+                if status not in ("exists", "does not exist"):
+                    return None, ("error" if status == "error" else "unknown", "collection")
+                if status == "does not exist":
+                    kept.append(reference)
+                    continue
+                votes = []
+                for action, state_ref in filters:
+                    state = self.states.get(state_ref)
+                    if state is None or state.tag != f"{definition_ns}{kind}_state":
+                        return None, ("unknown", "state_missing")
+                    outcome = compare_state(kind, state, row, definition_ns, item_namespaces[row.tag], fields,
+                                            self.state_variable, filtering=True)
+                    if outcome == TRUE:
+                        votes.append(action == "include")
+                    elif outcome == FALSE:
+                        votes.append(action == "exclude")
+                    elif outcome == SKIP:
+                        return None, (SKIP, "unsupported")
+                    elif outcome == "error":
+                        return None, ("error", "collection")
+                    else:
+                        votes.append(None)
+                if False in votes:
+                    continue
+                if None in votes:
+                    return None, ("unknown", "collection")
+                kept.append(reference)
+            references = kept
+            if complete:
+                complete = any(reference in kept and rows[reference].get("status", "exists") == "exists"
+                               for reference in references)
+        record = Element(f"{SC}object", {"id": object_ref, "version": version,
+                                        "flag": "complete" if complete else "does not exist"})
+        for identifier, value in bindings:
+            binding = SubElement(record, f"{SC}variable_value", variable_id=identifier)
+            binding.text = value
+        for reference in references:
+            SubElement(record, f"{SC}reference", item_ref=reference)
+        return record, None
+
     def test(self, identifier):
         test = self.tests.get(identifier)
         if test is None:
@@ -407,27 +588,27 @@ class Evaluation:
         obj = self.objects.get(object_ref)
         if obj is None or obj.tag != f"{definition_ns}{kind}_object":
             return "unknown", "object_missing"
-        record = self.collected.get((object_ref, "1"))
-        if record is None or not obj.get("version") or obj.get("version") != record.get("version"):
-            return "unknown", "object_missing"
+        record, error = self.recorded_object(object_ref, obj, kind, definition_ns, facts_namespaces, fields)
+        if error:
+            return error
         flag = record.get("flag")
+        if flag == "error":
+            return "error", "collection"
         variables = {row.get("var_ref") for row in obj.iter() if row.get("var_ref")}
         bindings = record.findall(f"{SC}variable_value")
         has_set = any(row.tag in (f"{DEF}set", f"{DEF}filter") for row in obj.iter())
         if variables or bindings or has_set:
-            # The matching object revision already contains the collector's resolved selection.
-            # Reuse it only when instance 1 is the sole instance and direct bindings are recorded.
+            # Ревизия соответствующего объекта уже содержит вычисленный сборщиком выбор.
+            # Повторно использовать её, только если экземпляр 1 единственный и записаны прямые привязки.
             can_reuse_selection = ((definition_ns == WIN_DEF and (kind in ("file", "registry") or
                                      kind == "service" and not variables and not bindings))
                                    or (definition_ns == IND_DEF and kind in ("textfilecontent54", "variable")))
-            if (not can_reuse_selection or object_ref in self.other_instances
+            if (not can_reuse_selection or not has_set and object_ref in self.other_instances
                     or not variables.issubset({value.get("variable_id") for value in bindings})):
                 return SKIP, "unsupported"
         expected = test.get("check_existence", "at_least_one_exists")
         if expected not in ("at_least_one_exists", "none_exist", "all_exist"):
             return SKIP, "unsupported"
-        if flag == "error":
-            return "error", "collection"
         if flag == "not applicable":
             return "not applicable", "collection"
         item_kind = {"process58": "process", "textfilecontent54": "textfilecontent"}.get(kind, kind)
@@ -435,7 +616,7 @@ class Evaluation:
         identifiers = [row.get("item_ref") for row in record.findall(f"{SC}reference")]
         rows = [self.items.get(identifier) for identifier in identifiers]
         if flag == "does not exist":
-            # A collector can retain explicit negative items for each candidate.
+            # Сборщик может сохранять явные отрицательные элементы для каждого кандидата.
             if any(row is None or row.tag not in item_namespaces or row.get("status") != "does not exist"
                    for row in rows):
                 return "unknown", "collection"

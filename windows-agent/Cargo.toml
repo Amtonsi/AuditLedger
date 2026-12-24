@@ -1,0 +1,48 @@
+[package]
+name = "auditledger-windows-agent"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.77"
+license = "MIT"
+
+[workspace]
+
+[dependencies]
+base64 = "=0.22.1"
+chrono = { version = "=0.4.39", default-features = false, features = ["clock", "std", "serde"] }
+flate2 = { version = "=1.0.35", default-features = false, features = ["rust_backend"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "=2.2.0"
+serde = { version = "=1.0.217", features = ["derive"] }
+serde_json = "=1.0.138"
+sha2 = "=0.10.8"
+wmi = { version = "=0.14.3", default-features = false, features = ["chrono"] }
+windows = { version = "=0.58.0", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_NetworkManagement_WindowsFirewall",
+    "Win32_Networking_WinSock",
+    "Win32_Security",
+    "Win32_Security_Authentication_Identity",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_ApplicationInstallationAndServicing",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
+    "Win32_System_Registry",
+    "Win32_System_Rpc",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_System_WindowsProgramming",
+    "Win32_System_Wmi",
+    "Win32_UI_Shell"
+] }
+zeroize = "=1.8.1"

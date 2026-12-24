@@ -1,4 +1,4 @@
-"""Compare an approved reference with uploaded network observations."""
+"""Сравнивает утверждённый эталон с загруженными сетевыми наблюдениями."""
 
 from collections import Counter
 

@@ -112,7 +112,7 @@ function createProgram(gl, vertexSource, fragmentSource) {
 }
 
 export function createPlasmaRenderer(canvas, engine) {
-  const gl = canvas.getContext("webgl2", { alpha: true, antialias: false, depth: false });
+  const gl = canvas.getContext("webgl2", { alpha: true, antialias: false, depth: false, preserveDrawingBuffer: true });
   if (!gl) return null;
 
   const core = createProgram(gl, CORE_VERTEX, CORE_FRAGMENT);
@@ -165,7 +165,7 @@ export function createPlasmaRenderer(canvas, engine) {
     gl.uniform1i(near, 0);
     gl.drawArrays(gl.POINTS, 0, particleCount);
 
-    // The bright core covers plasma behind it while foreground particles pass in front.
+    // Яркое ядро закрывает плазму позади, а частицы переднего плана проходят спереди.
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(core);
     gl.bindVertexArray(null);

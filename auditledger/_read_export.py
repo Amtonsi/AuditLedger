@@ -1,4 +1,4 @@
-"""Bound a single file read so a stalled network mount cannot hold a web request."""
+"""Ограничивает время чтения одного файла, чтобы зависшее сетевое монтирование не блокировало веб-запрос."""
 
 import json
 import os
@@ -52,7 +52,7 @@ def list_exports(path, limit):
 
 
 def check_folder(path, _limit):
-    # Reject links or Windows junctions anywhere in a UI-configured path.
+    # Отклонять ссылки и точки соединения Windows в любом месте пути, настроенного через интерфейс.
     try:
         original = path
         while True:

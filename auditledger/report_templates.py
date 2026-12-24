@@ -1,4 +1,4 @@
-"""Project-scoped, declarative options for PDF and HTML report exports."""
+"""Декларативные параметры экспорта отчётов в PDF и HTML в рамках проекта."""
 
 from .sources.base import CatalogError
 
@@ -21,7 +21,7 @@ def configuration(name, severities, sections):
 
 
 def severity_level(finding):
-    # OVAL retains the catalog's severity label, while version matching stores a key.
+    # OVAL сохраняет метку серьёзности каталога, а сопоставление версий сохраняет ключ.
     value = finding.get("severity")
     return SEVERITY_KEYS.get(value.strip().casefold(), "unknown") if isinstance(value, str) else "unknown"
 

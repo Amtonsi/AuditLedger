@@ -1,4 +1,4 @@
-"""Publish and consume a signed local mirror through a read-only file share."""
+"""Публикует и использует подписанное локальное зеркало через общий файловый ресурс только для чтения."""
 
 import os
 import re
@@ -147,7 +147,7 @@ def publish(directory, kind, source, extra=None):
         try:
             check_file(content, manifest)
         except (FileNotFoundError, CatalogError):
-            # A verified copy can restore a missing or damaged content-addressed file.
+            # Проверенная копия может восстановить отсутствующий или повреждённый файл с контентной адресацией.
             stage.replace(content)
         manifest_file = Path(temp) / "latest.json"
         manifest_file.write_bytes(canonical({"manifest": manifest, "signature": json_document(signature)}))

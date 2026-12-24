@@ -1,8 +1,19 @@
+x-runtime-environment: &runtime-environment
+  AUDIT_TLS_CERT_FILE:
+  AUDIT_TLS_KEY_FILE:
+  AUDIT_AGENT_HTTPS_ADDR:
+  AUDIT_AGENT_FALLBACK_PORT:
+  AUDIT_MANAGED_TLS_DIR:
+  AUDIT_INVENTORY_ENCRYPTION_KEY_FILE:
+  AUDIT_INVENTORY_ENCRYPTION_REQUIRED:
+
 x-app: &app
   build:
     context: .
     target: api
+  entrypoint: ["/usr/local/bin/auditledger-server"]
   environment:
+    <<: *runtime-environment
     AUDIT_DATABASE_URL: postgresql://audit_runtime:${AUDIT_DB_APP_PASSWORD:?set AUDIT_DB_APP_PASSWORD}@db:5432/audit
   security_opt:
     - no-new-privileges:true
@@ -36,15 +47,16 @@ services:
         condition: service_healthy
   api:
     <<: *app
-    entrypoint: ["/opt/audit-env/bin/python", "-m", "uvicorn"]
-    command: ["auditledger.app:application", "--host", "0.0.0.0", "--port", "8080", "--no-proxy-headers", "--no-server-header"]
+    entrypoint: ["/usr/local/bin/audit-api-entrypoint"]
+    command: []
     environment:
+      <<: *runtime-environment
       AUDIT_DATABASE_URL: postgresql://audit_runtime:${AUDIT_DB_APP_PASSWORD:?set AUDIT_DB_APP_PASSWORD}@db:5432/audit
       AUDIT_WORKER_TOKEN: ${AUDIT_WORKER_TOKEN:?set AUDIT_WORKER_TOKEN}
     ports:
       - "127.0.0.1:${AUDIT_WEB_PORT:-8080}:8080"
     healthcheck:
-      test: [CMD, /opt/audit-env/bin/python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/readyz', timeout=2)"]
+      test: [CMD, curl, --fail, --silent, --show-error, --max-time, "2", "http://127.0.0.1:8080/readyz"]
       interval: 3s
       timeout: 3s
       retries: 15
@@ -53,7 +65,10 @@ services:
         condition: service_completed_successfully
   scheduler:
     <<: *app
-    command: [scheduler]
+    command: [schedule]
+    environment:
+      <<: *runtime-environment
+      AUDIT_DATABASE_URL: postgresql://audit_runtime:${AUDIT_DB_APP_PASSWORD:?set AUDIT_DB_APP_PASSWORD}@db:5432/audit
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -61,12 +76,13 @@ services:
     build:
       context: .
       target: worker
+    command: [serve]
     network_mode: service:api
     security_opt:
       - no-new-privileges:true
     cap_drop: [ALL]
     environment:
-      AUDIT_HTTP_ADDR: 127.0.0.1:8080
+      AUDIT_HTTP_ADDR: 127.0.0.1:8081
       AUDIT_WORKER_TOKEN: ${AUDIT_WORKER_TOKEN:?set AUDIT_WORKER_TOKEN}
     depends_on:
       api:

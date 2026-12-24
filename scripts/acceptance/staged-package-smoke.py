@@ -1,4 +1,4 @@
-"""Exercise an extracted Windows package using a fresh, disposable loopback instance."""
+"""Проверяет распакованный пакет Windows на новом одноразовом экземпляре на loopback."""
 
 import argparse
 import json

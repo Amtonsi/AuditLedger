@@ -17,14 +17,14 @@ CVE_ID = re.compile(r"CVE-[0-9]{4}-[0-9]{4,19}")
 
 
 def cve_identifiers(element):
-    """Read the identifiers asserted by the source, independently of any version range."""
+    """Читает заявленные источником идентификаторы независимо от диапазона версий."""
     return sorted({value for child in element.findall("identifiers/identifier")
                    if child.get("type") == "CVE"
                    and CVE_ID.fullmatch(value := (child.text or "").strip())})
 
 
 def recorded_cves(record):
-    """Use typed fields so already imported revisions work without republishing."""
+    """Использует типизированные поля, чтобы уже импортированные ревизии работали без повторной публикации."""
     return sorted({child["text"] for field in record.get("fields", []) if field["name"] == "identifiers"
                    for child in field.get("children", []) if child["name"] == "identifier"
                    and child.get("attributes", {}).get("type") == "CVE"

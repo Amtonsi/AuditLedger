@@ -35,7 +35,7 @@ public static class WindowsAgentTrust {
         };
     }
 
-    // A fixed, length-prefixed request over a separate TLS connection.
+    // Фиксированный запрос с префиксом длины через отдельное TLS-соединение.
     public static string Exchange(string host, int port, string request, byte[] snapshot) {
         IPAddress address;
         using (var connection = IPAddress.TryParse(host, out address)

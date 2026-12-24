@@ -1,4 +1,4 @@
-"""Render completed task reports and publish opted-in exports to the server."""
+"""Формирует отчёты завершённых задач и публикует на сервере экспорты, разрешённые пользователем."""
 
 import os
 import re

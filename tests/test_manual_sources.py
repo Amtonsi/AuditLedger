@@ -1,0 +1,327 @@
+"""Проверка включения нативных компонентов в листинг руководства."""
+
+import hashlib
+import importlib.util
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+
+ROOT = Path(__file__).resolve().parents[1]
+MANUALS = ROOT / "docs" / "manuals"
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+BUILD = load_module("audit_manual_build", MANUALS / "build.py")
+previous_build = sys.modules.get("build")
+sys.modules["build"] = BUILD
+try:
+    EDITION = load_module("audit_manual_build_edition", MANUALS / "edition" / "build_edition.py")
+finally:
+    if previous_build is None:
+        sys.modules.pop("build", None)
+    else:
+        sys.modules["build"] = previous_build
+
+
+class ManualSourceSelectionTests(unittest.TestCase):
+    def test_native_sources_reach_selection_and_source_index(self):
+        """Оба селектора и реестр включают нативные исходники, но исключают target."""
+        representatives = (
+            "server/src/main.rs",
+            "windows-agent/src/lib.rs",
+            "linux-agent/src/main.rs",
+        )
+        selected_paths = {
+            path.relative_to(ROOT).as_posix()
+            for path in BUILD.source_paths()
+        }
+
+        for name in representatives:
+            with self.subTest(source=name):
+                self.assertTrue((ROOT / name).is_file())
+                self.assertIn(name, selected_paths)
+                self.assertTrue(EDITION.selected(Path(name)))
+
+        for component in ("server", "windows-agent", "linux-agent"):
+            with self.subTest(excluded=component):
+                self.assertFalse(any(
+                    name.startswith(f"{component}/target/")
+                    for name in selected_paths
+                ))
+                self.assertFalse(EDITION.selected(
+                    Path(component) / "target" / "release" / "agent"
+                ))
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            source = (
+                (name, (ROOT / name).read_bytes())
+                for name in representatives
+            )
+            inventory, _, _ = EDITION.source_listing(source, output)
+            index = json.loads((output / "source-index.json").read_text(encoding="utf-8"))
+            self.assertEqual(index, inventory)
+            self.assertEqual(
+                [item["path"] for item in index],
+                list(representatives),
+            )
+
+    def test_new_component_and_nested_tests_are_discovered_automatically(self):
+        """Новый компонент и его тесты не требуют правки ручного списка корней."""
+        with tempfile.TemporaryDirectory(dir=ROOT) as directory:
+            component = Path(directory)
+            production = component / "src" / "new_module.py"
+            test = component / "tests" / "test_new_module.py"
+            production.parent.mkdir()
+            test.parent.mkdir()
+            production.write_text("# Новый production-модуль.\n", encoding="utf-8")
+            test.write_text("# Проверка нового production-модуля.\n", encoding="utf-8")
+            expected = {
+                production.relative_to(ROOT).as_posix(),
+                test.relative_to(ROOT).as_posix(),
+            }
+
+            actual = {name for name, _ in EDITION.source_files(None)}
+
+            self.assertEqual(expected - actual, set())
+
+    def test_private_profiles_and_captured_sessions_are_excluded(self):
+        """Enrollment-файлы, owner.json и сохранённые сессии не попадают в снимок."""
+        names = (
+            "server/owner.json",
+            "qa/enrollment/agent.json",
+            "qa/enrollment/enrollment.json",
+            "qa/credentials.json",
+            "qa/cookies.json",
+            "qa/csrf-token.json",
+            "qa/.ENV",
+        )
+        for name in names:
+            with self.subTest(path=name):
+                self.assertFalse(EDITION.selected(Path(name)))
+
+    def test_literal_credentials_and_live_session_tokens_are_rejected(self):
+        """Литеральные пароли, enrollment token, cookie и CSRF запрещены в листинге."""
+        samples = (
+            b'password = "real-' b'production-password-123456"\n',
+            b'{"username": "qa", "password": "real-' b'production-password-123456"}\n',
+            b'{"enrollment_token": "12345678' b'90abcdef1234567890abcdef"}\n',
+            b'Set-Cookie: session=1234567890abcdef' b'1234567890abcdef; HttpOnly\n',
+            b'{"csrf_token": "12345678' b'90abcdef1234567890abcdef"}\n',
+        )
+        for sample in samples:
+            with self.subTest(sample=sample.split(b"=", 1)[0]):
+                with self.assertRaisesRegex(ValueError, "секрет"):
+                    EDITION.safe_source("qa/sanitized-input.json", sample)
+
+
+class FinalQaPlaceholderTests(unittest.TestCase):
+    EVIDENCE = {
+        "A1": (
+            "qa/evidence/a1-same-facts-20261224/final-verification.json",
+            "64653b5db1336d898a6214f44b03cf0e5768d6e30f80634ba146f03495a1ab97",
+        ),
+        "WIN-SAME-STATE": (
+            "qa/evidence/production-final-20261224/windows10-collection-final-status.json",
+            "3da5a2eeb357acc2eb71c36ce08022941da47895391473115b03f2919b4941f2",
+        ),
+        "PARALLEL-SCHEDULER": (
+            "qa/evidence/parallel-claim/live-two-running.json",
+            "12d7e503d20d42af072b06142de5db5b26d88b56623d1b84c36b1679b096b73a",
+        ),
+        "WINRM": (
+            "qa/evidence/winrm-production-remediation-20261224/summary.json",
+            "00187e6735198561912f72c3e4a373e61a37a81d6ef1524adc6d91fd19ba93d6",
+        ),
+        "XP-LIMITATIONS": (
+            "qa/evidence/windowsxp-import-verification-a797eee5.json",
+            "6076cb9be670809e36e30930d26811eb1aca056177beb6b9196730014375feb8",
+        ),
+        "LINUX": (
+            "qa/evidence/linux-agent-1.0.0-soak-recovery-summary.json",
+            "af6d222123247d2066f096c81ca9b74d278633b89f968ec26fffffd05af8df35",
+        ),
+        "LINUX-DOWNGRADE": (
+            "qa/evidence/linux-agent-1.0.0-soak-recovery-summary.json",
+            "af6d222123247d2066f096c81ca9b74d278633b89f968ec26fffffd05af8df35",
+        ),
+    }
+    STATUSES = {
+        "A1": "PASS",
+        "WIN-SAME-STATE": "BLOCKED",
+        "PARALLEL-SCHEDULER": "PASS",
+        "WINRM": "PASS",
+        "XP-LIMITATIONS": "PASS",
+        "LINUX": "PASS",
+        "LINUX-DOWNGRADE": "BLOCKED",
+        "UI-EVERY-CONTROL": "PENDING",
+        "MEMORY-SOAK": "PENDING",
+        "CLEAN-INSTALL": "PENDING",
+    }
+    RELATED_EVIDENCE = {
+        "WIN-SAME-STATE": [
+            (
+                "qa/evidence/production-final-20261224/windows7-collection-final-status.json",
+                "15e12036f535d365f1d159188670e77b104b62b07f5029da8f80f75666789e27",
+            ),
+        ],
+    }
+
+    def test_final_qa_statuses_paths_and_hashes_match_evidence(self):
+        """Завершённые результаты ссылаются на точные evidence, остальные остаются PENDING."""
+        source = MANUALS / "edition" / "final-qa.json"
+        self.assertTrue(source.is_file(), "Нет реестра обязательных финальных QA-проверок")
+        document = json.loads(source.read_text(encoding="utf-8"))
+        rows = document["checks"]
+        by_id = {row["id"]: row for row in rows}
+
+        self.assertEqual(set(by_id), set(self.STATUSES))
+        self.assertFalse(document["release_ready"])
+        for code, status in self.STATUSES.items():
+            with self.subTest(check=code):
+                row = by_id[code]
+                self.assertEqual(row["status"], status)
+                if status == "PENDING":
+                    self.assertIsNone(row["evidence"])
+                    self.assertFalse(row["sanitized"])
+                else:
+                    path, digest = self.EVIDENCE[code]
+                    self.assertEqual(row["evidence"], path)
+                    self.assertEqual(row["evidence_sha256"], digest)
+                    self.assertTrue(row["sanitized"])
+                    evidence = ROOT.parent / path
+                    self.assertTrue(evidence.is_file())
+                    self.assertEqual(hashlib.sha256(evidence.read_bytes()).hexdigest(), digest)
+                    related = [
+                        (item["path"], item["sha256"])
+                        for item in row.get("related_evidence", [])
+                    ]
+                    self.assertEqual(related, self.RELATED_EVIDENCE.get(code, []))
+                    for related_path, related_digest in related:
+                        related_file = ROOT.parent / related_path
+                        self.assertTrue(related_file.is_file())
+                        self.assertEqual(
+                            hashlib.sha256(related_file.read_bytes()).hexdigest(),
+                            related_digest,
+                        )
+
+        chapter = (MANUALS / "edition" / "05-testing.md").read_text(encoding="utf-8")
+        self.assertIn("[[final-qa]]", chapter)
+        rendered = EDITION.final_qa_sections(rows)
+        self.assertIn("PENDING", rendered)
+        self.assertIn(">PASS<", rendered)
+        self.assertIn(">BLOCKED<", rendered)
+        self.assertNotIn("GREEN", rendered)
+
+    def test_completed_statuses_are_supported_by_evidence_content(self):
+        """Фактические JSON подтверждают каждый PASS и отдельный Linux BLOCKED."""
+        documents = {
+            code: json.loads((ROOT.parent / path).read_text(encoding="utf-8"))
+            for code, (path, _) in self.EVIDENCE.items()
+        }
+        a1 = documents["A1"]
+        self.assertTrue(a1["acceptance_success"])
+        self.assertEqual(a1["remaining_scanoval_test_disagreements"], 1)
+        self.assertEqual(
+            a1["verified_reference_spec_conflict"]["test_id"],
+            "oval:ru.altx-soft.win:tst:80343",
+        )
+        for case in a1["cases"]:
+            self.assertEqual(case["definition_outcomes"]["rust_scanoval"], 0)
+
+        same10 = documents["WIN-SAME-STATE"]
+        same7 = json.loads(
+            (ROOT.parent / self.RELATED_EVIDENCE["WIN-SAME-STATE"][0][0]).read_text(encoding="utf-8")
+        )
+        for document, disagreements, unknown, other in (
+            (same10, 27950, 26823, 1475),
+            (same7, 28194, 26962, 1476),
+        ):
+            self.assertFalse(document["success"])
+            self.assertFalse(document["definition_parity"])
+            self.assertEqual(document["issue_counts"]["status_disagreements"], disagreements)
+            self.assertEqual(document["summary"]["snapshot_statuses"]["unknown"], unknown)
+            self.assertEqual(document["summary"]["snapshot_statuses"]["other"], other)
+
+        parallel = documents["PARALLEL-SCHEDULER"]
+        self.assertTrue(parallel["both_running_observed"])
+        self.assertEqual(len(parallel["operations"]), 2)
+        self.assertTrue(all(row["final_status"] == "completed" for row in parallel["operations"]))
+        self.assertEqual(documents["WINRM"]["overall_status"], "PASS")
+
+        xp = documents["XP-LIMITATIONS"]
+        self.assertTrue(xp["success"])
+        self.assertEqual(xp["statuses"]["processes"], "partial")
+        self.assertEqual(xp["msi"]["status"], "partial")
+        self.assertEqual(xp["msi"]["errors"], 1)
+        self.assertEqual(xp["scanoval_comparison"], "not_run_windows_xp")
+
+        linux = documents["LINUX"]
+        self.assertTrue(linux["checks"]["real_process_soak"])
+        self.assertTrue(linux["checks"]["service_recovery"])
+        self.assertTrue(linux["checks"]["inventory_and_snapshots"])
+        self.assertEqual(
+            linux["downgrade"]["status"],
+            "blocked_not_applicable_missing_previous_installer",
+        )
+        self.assertFalse(linux["downgrade"]["downgrade_performed"])
+
+    def test_readme_contains_current_parity_and_release_limitations(self):
+        """README не смешивает candidate-результаты с фактическими ограничениями 1.0.0."""
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for fragment in (
+            "27 950",
+            "28 194",
+            "26 823",
+            "26 962",
+            "1 475",
+            "1 476",
+            "production parity не достигнуто",
+            "UI/memory/clean install",
+            "BLOCKED",
+        ):
+            self.assertIn(fragment, readme)
+        self.assertNotIn("candidate 1.0.0", readme.lower())
+        self.assertNotIn("333/0", readme)
+
+    def test_final_qa_evidence_hash_is_verified(self):
+        """Изменённый SHA-256 запрещает вывод результата по другому файлу."""
+        row = {
+            "id": "WINRM",
+            "title": "WinRM",
+            "status": "PASS",
+            "evidence": self.EVIDENCE["WINRM"][0],
+            "evidence_sha256": "0" * 64,
+            "sanitized": True,
+            "note": "Проверка хеша.",
+        }
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            EDITION.final_qa_sections([row])
+
+    def test_final_qa_pass_requires_sanitized_evidence(self):
+        """Пустая ссылка на evidence не позволяет заявить финальный PASS."""
+        render = getattr(EDITION, "final_qa_sections", None)
+        self.assertIsNotNone(render)
+        row = {
+            "id": "A1",
+            "title": "Финальная приёмка",
+            "status": "PASS",
+            "evidence": None,
+            "sanitized": False,
+        }
+        with self.assertRaisesRegex(ValueError, "sanitized QA evidence"):
+            render([row])
+
+
+if __name__ == "__main__":
+    unittest.main()

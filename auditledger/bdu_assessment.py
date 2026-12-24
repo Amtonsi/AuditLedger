@@ -1,4 +1,4 @@
-"""Evaluate explicit product criteria from the active BDU catalog."""
+"""Проверяет явные критерии для продуктов по активному каталогу БДУ."""
 
 import re
 

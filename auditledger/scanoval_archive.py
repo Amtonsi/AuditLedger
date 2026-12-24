@@ -1,4 +1,4 @@
-"""Import the signed Astra Linux SE 1.8 rules from a local ScanOVAL APT bundle."""
+"""Импортирует подписанные правила Astra Linux SE 1.8 из локального комплекта ScanOVAL APT."""
 
 import gzip
 import io

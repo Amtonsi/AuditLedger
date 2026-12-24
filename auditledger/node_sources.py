@@ -1,4 +1,4 @@
-"""Read fixed audit exports through the operating system's authenticated session."""
+"""Читает фиксированные экспорты аудита через аутентифицированный сеанс операционной системы."""
 
 import gzip
 import hashlib
