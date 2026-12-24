@@ -1,0 +1,14 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "CLEAN-INSTALL",
+  "title": "Чистая установка финального комплекта",
+  "status": "BLOCKED",
+  "source_evidence_sha256": "fcec5c4c8113835b1c98dd0848601f17db5a1cd5b4e98a02fe38f797f2d54403",
+  "result": {
+    "visible_install_attempts": 2,
+    "clean_install_completed": false,
+    "uac_cancelled": true
+  },
+  "note": "Два графических запуска финального установщика были отклонены на этапе UAC. Мастер не запустился, изменения в системе не выполнялись, чистая установка и последующий regression не заявляются."
+}

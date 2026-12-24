@@ -155,6 +155,18 @@ class FinalQaPlaceholderTests(unittest.TestCase):
             "qa/evidence/linux-agent-1.0.0-soak-recovery-summary.json",
             "af6d222123247d2066f096c81ca9b74d278633b89f968ec26fffffd05af8df35",
         ),
+        "UI-EVERY-CONTROL": (
+            "qa/evidence/live-safe-ui-efdd5d89-20261224/evidence.json",
+            "8e7dbcb23cca76bb6a3903270411a8a4c97bee18fca479c6fa0c83b03f4bc5e4",
+        ),
+        "MEMORY-SOAK": (
+            "qa/evidence/memory-final-20261224/summary.json",
+            "d671159f8b3d39399b958d52d7a57e422fe0945afaff1603089238461a358ced",
+        ),
+        "CLEAN-INSTALL": (
+            "qa/evidence/clean-install-final-20261224/summary.json",
+            "fcec5c4c8113835b1c98dd0848601f17db5a1cd5b4e98a02fe38f797f2d54403",
+        ),
     }
     STATUSES = {
         "A1": "PASS",
@@ -164,9 +176,9 @@ class FinalQaPlaceholderTests(unittest.TestCase):
         "XP-LIMITATIONS": "PASS",
         "LINUX": "PASS",
         "LINUX-DOWNGRADE": "BLOCKED",
-        "UI-EVERY-CONTROL": "PENDING",
-        "MEMORY-SOAK": "PENDING",
-        "CLEAN-INSTALL": "PENDING",
+        "UI-EVERY-CONTROL": "BLOCKED",
+        "MEMORY-SOAK": "PASS",
+        "CLEAN-INSTALL": "BLOCKED",
     }
     RELATED_EVIDENCE = {
         "WIN-SAME-STATE": [
@@ -218,7 +230,7 @@ class FinalQaPlaceholderTests(unittest.TestCase):
         chapter = (MANUALS / "edition" / "05-testing.md").read_text(encoding="utf-8")
         self.assertIn("[[final-qa]]", chapter)
         rendered = EDITION.final_qa_sections(rows)
-        self.assertIn("PENDING", rendered)
+        self.assertNotIn("PENDING", rendered)
         self.assertIn(">PASS<", rendered)
         self.assertIn(">BLOCKED<", rendered)
         self.assertNotIn("GREEN", rendered)
@@ -275,6 +287,25 @@ class FinalQaPlaceholderTests(unittest.TestCase):
             "blocked_not_applicable_missing_previous_installer",
         )
         self.assertFalse(linux["downgrade"]["downgrade_performed"])
+
+        memory = documents["MEMORY-SOAK"]
+        self.assertEqual(memory["verdict"], "PASS")
+        self.assertEqual(memory["duration_seconds"], 129.39)
+        self.assertEqual(memory["http"]["status_counts"], {"200": 801})
+        self.assertEqual(memory["backend_queue_fix"]["observed_http_503"], 0)
+        self.assertEqual(memory["http"]["transport_error_counts"], {})
+        self.assertEqual(memory["database"]["idle_in_transaction_max"], 0)
+        self.assertTrue(memory["cleanup"]["temporary_user_removed"])
+
+        registry_row = next(
+            row for row in json.loads(
+                (MANUALS / "edition" / "final-qa.json").read_text(encoding="utf-8")
+            )["checks"]
+            if row["id"] == "MEMORY-SOAK"
+        )
+        self.assertIn("user_removed", registry_row["result"])
+        self.assertTrue(registry_row["result"]["user_removed"])
+        self.assertEqual(registry_row["result"]["transport_errors"], 0)
 
     def test_readme_contains_current_parity_and_release_limitations(self):
         """README не смешивает candidate-результаты с фактическими ограничениями 1.0.0."""

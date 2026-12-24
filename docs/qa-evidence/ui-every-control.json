@@ -1,0 +1,17 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "UI-EVERY-CONTROL",
+  "title": "UI: каждый элемент управления",
+  "status": "BLOCKED",
+  "source_evidence_sha256": "8e7dbcb23cca76bb6a3903270411a8a4c97bee18fca479c6fa0c83b03f4bc5e4",
+  "result": {
+    "status": "INCOMPLETE_INTERRUPTED",
+    "templates": 44,
+    "static_controls": 179,
+    "occurrences": 184,
+    "visited_routes": 18,
+    "full_coverage": false
+  },
+  "note": "Runtime-проверка была остановлена для стабилизации релиза до записи полного runtime набора. Static inventory завершён, но runtime PASS/FAIL counts и console/HTTP errors не восстановлены; непроверенные controls и маршруты остаются BLOCKED. Предыдущие targeted logout и memory/HTTP PASS не заменяют полный UI regression."
+}

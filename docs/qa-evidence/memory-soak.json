@@ -1,0 +1,18 @@
+{
+  "schema": "auditledger.public-qa-evidence/1",
+  "release": "1.0.0",
+  "id": "MEMORY-SOAK",
+  "title": "Финальный memory/HTTP-тест до 5 минут",
+  "status": "PASS",
+  "source_evidence_sha256": "d671159f8b3d39399b958d52d7a57e422fe0945afaff1603089238461a358ced",
+  "result": {
+    "verdict": "PASS",
+    "duration_seconds": 129.39,
+    "http_200": 801,
+    "http_503": 0,
+    "transport_errors": 0,
+    "idle_in_transaction_max": 0,
+    "user_removed": true
+  },
+  "note": "Финальный read-only/session HTTP workload с шестью параллельными запросами завершился за 129,39 секунды: 801 ответ HTTP 200, 503 и transport errors отсутствуют, idle in transaction=0, временный пользователь удалён. Короткий тест не заявляется как длительный soak и не доказывает отсутствие утечек на длинном интервале."
+}

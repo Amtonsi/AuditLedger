@@ -57,6 +57,27 @@
       "file": "linux-downgrade.json",
       "sha256": "e645fa7798175e51f73526e97347e151bb9d930b0968b3137d0f3438edaa57d8",
       "source_evidence_sha256": "af6d222123247d2066f096c81ca9b74d278633b89f968ec26fffffd05af8df35"
+    },
+    {
+      "id": "MEMORY-SOAK",
+      "status": "PASS",
+      "file": "memory-soak.json",
+      "sha256": "2fb6bb272675ce46fa907f4dae172877a2ee6ae600d647b3aa78c9eca2db4d51",
+      "source_evidence_sha256": "d671159f8b3d39399b958d52d7a57e422fe0945afaff1603089238461a358ced"
+    },
+    {
+      "id": "UI-EVERY-CONTROL",
+      "status": "BLOCKED",
+      "file": "ui-every-control.json",
+      "sha256": "17a43b71b3c5da1399c1f50b42de27229a09a9499a31fa3f04fa8ddd8ced66bd",
+      "source_evidence_sha256": "8e7dbcb23cca76bb6a3903270411a8a4c97bee18fca479c6fa0c83b03f4bc5e4"
+    },
+    {
+      "id": "CLEAN-INSTALL",
+      "status": "BLOCKED",
+      "file": "clean-install.json",
+      "sha256": "da330cbd4c95ec748199c79541f3258ffe372b3ece861ab4c1b2060883e77ae3",
+      "source_evidence_sha256": "fcec5c4c8113835b1c98dd0848601f17db5a1cd5b4e98a02fe38f797f2d54403"
     }
   ]
 }

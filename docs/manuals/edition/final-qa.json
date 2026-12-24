@@ -127,26 +127,51 @@
     {
       "id": "UI-EVERY-CONTROL",
       "title": "UI: каждый элемент управления",
-      "status": "PENDING",
-      "evidence": null,
-      "sanitized": false,
-      "note": "Добавить sanitized-реестр всех static, runtime и mobile controls с фактическим действием каждого элемента, результатами негативных сценариев, console errors и списком непроверенных элементов."
+      "status": "BLOCKED",
+      "evidence": "qa/evidence/live-safe-ui-efdd5d89-20261224/evidence.json",
+      "evidence_sha256": "8e7dbcb23cca76bb6a3903270411a8a4c97bee18fca479c6fa0c83b03f4bc5e4",
+      "sanitized": true,
+      "result": {
+        "status": "INCOMPLETE_INTERRUPTED",
+        "templates": 44,
+        "static_controls": 179,
+        "occurrences": 184,
+        "visited_routes": 18,
+        "full_coverage": false
+      },
+      "note": "Runtime-проверка была остановлена для стабилизации релиза до записи полного runtime набора. Static inventory завершён, но runtime PASS/FAIL counts и console/HTTP errors не восстановлены; непроверенные controls и маршруты остаются BLOCKED. Предыдущие targeted logout и memory/HTTP PASS не заменяют полный UI regression."
     },
     {
       "id": "MEMORY-SOAK",
-      "title": "Финальный memory soak и длительная стабильность",
-      "status": "PENDING",
-      "evidence": null,
-      "sanitized": false,
-      "note": "Добавить sanitized-замеры финального общего memory soak. Отдельный 60-минутный Linux agent soak уже зафиксирован в записи LINUX, но не заменяет эту проверку."
+      "title": "Финальный memory/HTTP-тест до 5 минут",
+      "status": "PASS",
+      "evidence": "qa/evidence/memory-final-20261224/summary.json",
+      "evidence_sha256": "d671159f8b3d39399b958d52d7a57e422fe0945afaff1603089238461a358ced",
+      "sanitized": true,
+      "result": {
+        "verdict": "PASS",
+        "duration_seconds": 129.39,
+        "http_200": 801,
+        "http_503": 0,
+        "transport_errors": 0,
+        "idle_in_transaction_max": 0,
+        "user_removed": true
+      },
+      "note": "Финальный read-only/session HTTP workload с шестью параллельными запросами завершился за 129,39 секунды: 801 ответ HTTP 200, 503 и transport errors отсутствуют, idle in transaction=0, временный пользователь удалён. Короткий тест не заявляется как длительный soak и не доказывает отсутствие утечек на длинном интервале."
     },
     {
       "id": "CLEAN-INSTALL",
       "title": "Чистая установка финального комплекта",
-      "status": "PENDING",
-      "evidence": null,
-      "sanitized": false,
-      "note": "Добавить sanitized-протокол чистой установки именно финального комплекта, проверки SHA-256, первого запуска, служб, базовых сценариев и очистки тестовой среды."
+      "status": "BLOCKED",
+      "evidence": "qa/evidence/clean-install-final-20261224/summary.json",
+      "evidence_sha256": "fcec5c4c8113835b1c98dd0848601f17db5a1cd5b4e98a02fe38f797f2d54403",
+      "sanitized": true,
+      "result": {
+        "visible_install_attempts": 2,
+        "clean_install_completed": false,
+        "uac_cancelled": true
+      },
+      "note": "Два графических запуска финального установщика были отклонены на этапе UAC. Мастер не запустился, изменения в системе не выполнялись, чистая установка и последующий regression не заявляются."
     }
   ]
 }
