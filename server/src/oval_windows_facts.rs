@@ -7032,6 +7032,97 @@ mod tests {
 
     // Exercise the production materialization path separately from replay of
     // System Characteristics. This process never receives ScanOVAL outcomes.
+    /// Exercise the production importer and count object coverage only.
+    /// No definitions, OVAL tests, saved outcomes or reference facts are evaluated.
+    #[test]
+    fn native_snapshot_quality() {
+        use std::{collections::BTreeMap, fs, io::{Read, Write}, path::PathBuf};
+
+        fn project(report: &Value, rules: &[u8]) -> Value {
+            let mut objects = super::oval::document(
+                rules, super::oval::MAX_DEFINITIONS_FILE, "definitions",
+            ).unwrap();
+            assert!(objects.is(super::DEF, "oval_definitions"));
+            objects.children.retain(|node| {
+                node.is(super::DEF, "objects") || node.is(super::DEF, "variables")
+                    || node.is(super::DEF, "states")
+            });
+            assert!(objects.child(super::DEF, "objects").is_some());
+            let measured = |input: &Value| {
+                let stamp = super::collection_timestamp(input).unwrap();
+                let facts = super::snapshot_facts(input, &objects, stamp).unwrap();
+                let mut coverage = super::oval_evaluator::coverage(&objects, &facts);
+                coverage.as_object_mut().unwrap().remove("examples");
+                coverage
+            };
+            let mut baseline = report.clone();
+            baseline.as_object_mut().unwrap().remove("registry_facts");
+            json!({
+                "profile_sha256":super::sha256(rules),
+                "with_registry":measured(report),
+                "without_registry":measured(&baseline),
+            })
+        }
+
+        let (_, rules) = fixture("registry", "");
+        let mut example = super::fixture::snapshot();
+        example["facts_captured_at"] = json!("2026-01-01T00:00:00Z");
+        let control = project(&example, &rules);
+        assert_eq!(control["with_registry"]["available"], 1);
+        assert_eq!(control["with_registry"], control["without_registry"]);
+        assert!(!control.to_string().contains("example"));
+
+        let Some(folder) = std::env::var_os("AUDITLEDGER_QA_INVENTORY_DIR") else { return };
+        let root = PathBuf::from(folder);
+        assert!(root.is_absolute());
+        let read = |name: &str, limit: usize| {
+            let mut data = Vec::new();
+            fs::File::open(root.join(name)).unwrap().take(limit as u64 + 1)
+                .read_to_end(&mut data).unwrap();
+            assert!(!data.is_empty() && data.len() <= limit);
+            data
+        };
+        let raw = read("snapshot.json", 128 * 1024 * 1024);
+        let source: Value = serde_json::from_slice(&raw).unwrap();
+        assert!(source["format"] == "auditledger-windows-offline/1");
+        assert!(source["file_walk_only"] != true);
+        let input = &source["inventory"]["registry_facts"];
+        assert!(input.as_object().is_some_and(|map| !map.is_empty()));
+        let report = crate::windows_snapshots::parse(&raw, "", None, None, None).unwrap();
+        // Avoid printing sensitive values in assertion failures.
+        assert!(input == &report["registry_facts"], "registry observations changed on import");
+        let original = chrono::DateTime::parse_from_rfc3339(source["captured_at"].as_str().unwrap()).unwrap();
+        let recorded = chrono::DateTime::parse_from_rfc3339(super::collection_timestamp(&report).unwrap()).unwrap();
+        assert!(original == recorded, "collector timestamp changed on import");
+        let mut sections = BTreeMap::<&str, usize>::new();
+        for section in report["audit"]["sections"].as_object().unwrap().values() {
+            let state = match section["status"].as_str() {
+                Some(s @ ("collected" | "partial" | "not_applicable" | "unavailable")) => s,
+                _ => "other",
+            };
+            *sections.entry(state).or_default() += 1;
+        }
+        let mut profiles = Vec::new();
+        for index in 0..8 {
+            let name = format!("profile-{index}.xml");
+            if !root.join(&name).is_file() { break }
+            let profile = read(&name, super::oval::MAX_DEFINITIONS_FILE);
+            profiles.push(project(&report, &profile));
+        }
+        let summary = json!({
+            "snapshot_sha256":super::sha256(&raw),
+            "registry_records":input.as_object().unwrap().len(),
+            "registry_views":super::RecordedRegistry::new(&report).summary(),
+            "audit_sections":sections,
+            "audit_incomplete":report["warnings"].as_array().unwrap().iter()
+                .any(|warning| warning == "windows_audit_incomplete"),
+            "profiles":profiles,
+        });
+        let mut output = std::io::BufWriter::new(fs::File::create_new(root.join("quality.json")).unwrap());
+        serde_json::to_writer(&mut output, &summary).unwrap();
+        output.flush().unwrap();
+    }
+
     #[test]
     fn native_snapshot_replay() {
         fn replay(report: &Value, rules: &[u8]) -> Value {
@@ -7056,7 +7147,7 @@ mod tests {
                 "rules_sha256":super::sha256(rules),
                 "definitions":rows,
                 "coverage":{"available":coverage["available"],"incomplete":coverage["incomplete"],
-                            "missing":coverage["missing"]},
+                            "missing":coverage["missing"],"diagnostics":coverage["diagnostics"]},
                 "registry_views":super::RecordedRegistry::new(report).summary(),
             })
         }
