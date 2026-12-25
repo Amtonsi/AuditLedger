@@ -726,6 +726,7 @@ fn snapshot_history<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result
 #[derive(Default, Deserialize)]
 pub(crate) struct SnapshotQuery {
     pub report: Option<String>,
+    pub before: Option<String>,
     #[serde(default)]
     pub q: String,
     #[serde(default)]
@@ -737,6 +738,9 @@ pub(crate) struct SnapshotQuery {
 }
 
 fn snapshot_row(database: &mut Client, project: &str, snapshot: &str) -> Result<Value, AuthError> {
+    if !crate::consolidation::valid_uuid(snapshot) {
+        return Err(AuthError::InvalidInput("Некорректный идентификатор снимка.".into()));
+    }
     let row = database.query_opt(
         "SELECT s.id::text, s.project_id::text, s.operation_id::text, host(s.asset) AS address,
                 s.hostname, s.platform, s.transport, s.identity, s.captured_at, s.sha256, s.report,
@@ -873,6 +877,102 @@ pub(crate) fn snapshot_json(
     Ok(saved)
 }
 
+fn snapshot_filters(query: &SnapshotQuery, history: bool) -> String {
+    let mut fields = Vec::new();
+    for (key, value) in [
+        ("q", query.q.trim()),
+        ("subnet", query.subnet.trim()),
+        ("sort", query.sort.as_str()),
+    ] {
+        if !value.is_empty() && !(key == "sort" && value == "recent") {
+            fields.push(format!("{key}={}", crate::templates::percent_encode(value)));
+        }
+    }
+    if history {
+        fields.push("history=1".to_owned());
+    }
+    fields.join("&")
+}
+
+fn snapshot_list(
+    database: &mut impl postgres::GenericClient,
+    project: &str,
+    query: &SnapshotQuery,
+) -> Result<(Vec<Value>, Option<String>), AuthError> {
+    let q = query.q.trim();
+    if q.chars().count() > 253 || q.contains('\0') {
+        return Err(AuthError::InvalidInput("Некорректный фильтр узлов.".into()));
+    }
+    if query.before.as_deref().is_some_and(|id| !crate::consolidation::valid_uuid(id)) {
+        return Err(AuthError::InvalidInput("Некорректная граница страницы снимков.".into()));
+    }
+    let address = q.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string());
+    let subnet = query.subnet.trim();
+    let network = if subnet.is_empty() {
+        None
+    } else {
+        if subnet.contains('%') || subnet.len() > 64 {
+            return Err(AuthError::InvalidInput(
+                "Укажите подсеть без идентификатора области.".into(),
+            ));
+        }
+        let net = subnet.parse::<ipnet::IpNet>()
+            .or_else(|_| subnet.parse::<std::net::IpAddr>().map(ipnet::IpNet::from))
+            .map_err(|_| AuthError::InvalidInput(
+                "Укажите подсеть в формате CIDR, например 192.168.152.0/24 или 2001:db8::/64.".into()
+            ))?;
+        Some(net.trunc().to_string())
+    };
+    // A timestamp alone is not a stable cursor. Use the same tuple for the
+    // comparison and ORDER BY, including the unique ID when timestamps tie.
+    let (order, beyond) = match query.sort.as_str() {
+        "" | "recent" => (
+            "s.captured_at DESC, s.id DESC",
+            "(s.captured_at, s.id) < (anchor.captured_at, anchor.id)",
+        ),
+        "subnet_asc" => (
+            "s.asset ASC, s.captured_at ASC, s.id ASC",
+            "(s.asset, s.captured_at, s.id) > (anchor.asset, anchor.captured_at, anchor.id)",
+        ),
+        "subnet_desc" => (
+            "s.asset DESC, s.captured_at DESC, s.id DESC",
+            "(s.asset, s.captured_at, s.id) < (anchor.asset, anchor.captured_at, anchor.id)",
+        ),
+        _ => return Err(AuthError::InvalidInput("Неизвестная сортировка снимков.".into())),
+    };
+    let source = if query.history {
+        "SELECT id, asset, hostname, platform, transport, captured_at, origin_snapshot_id
+         FROM managed_inventory_snapshots WHERE project_id = $1::text::uuid"
+    } else {
+        "SELECT DISTINCT ON (asset) id, asset, hostname, platform, transport, captured_at, origin_snapshot_id
+         FROM managed_inventory_snapshots WHERE project_id = $1::text::uuid AND origin_snapshot_id IS NULL
+         ORDER BY asset, coalesce(facts_captured_at, captured_at) DESC, captured_at DESC, id DESC"
+    };
+    let sql = format!(
+        "WITH snapshots AS ({source})
+         SELECT s.id::text, host(s.asset), s.hostname, s.platform, s.transport, s.captured_at, s.origin_snapshot_id::text
+         FROM snapshots s LEFT JOIN snapshots anchor ON anchor.id = $4::text::uuid
+         WHERE ($2::text = '' OR strpos(lower(s.hostname COLLATE pg_catalog.pg_c_utf8),
+                                         lower($2::text COLLATE pg_catalog.pg_c_utf8)) > 0
+           OR CASE WHEN $5::text IS NULL THEN strpos(host(s.asset), lower($2::text)) > 0
+                   ELSE s.asset = $5::text::inet END)
+           AND ($3::text IS NULL OR s.asset <<= $3::text::inet)
+           AND ($4::text IS NULL OR {beyond})
+         ORDER BY {order} LIMIT 51"
+    );
+    let params: &[&(dyn postgres::types::ToSql + Sync)] =
+        &[&project, &q, &network, &query.before, &address];
+    let mut rows = database.query(&sql, params)?.into_iter().map(|row| json!({
+        "id":row.get::<_, String>(0), "asset":row.get::<_, String>(1), "hostname":row.get::<_, String>(2),
+        "platform":row.get::<_, String>(3), "transport":row.get::<_, String>(4),
+        "captured_at":row.get::<_, DateTime<Utc>>(5).to_rfc3339_opts(SecondsFormat::AutoSi, false),
+        "origin_snapshot_id":row.get::<_, Option<String>>(6)
+    })).collect::<Vec<_>>();
+    let next = (rows.len() > 50).then(|| rows[49]["id"].as_str().unwrap().to_owned());
+    rows.truncate(50);
+    Ok((rows, next))
+}
+
 pub(crate) fn page(
     user: &crate::sessions::Session,
     project: &str,
@@ -886,56 +986,9 @@ pub(crate) fn page(
             &[&project],
         )?
         .get::<_, bool>(0);
+    let (rows, next_page) = snapshot_list(&mut database, project, query)?;
     let q = query.q.trim();
-    if q.len() > 253 || q.contains('\0') {
-        return Err(AuthError::InvalidInput("Некорректный фильтр узлов.".into()));
-    }
     let subnet = query.subnet.trim();
-    let network = if subnet.is_empty() {
-        None
-    } else {
-        if subnet.contains('%') {
-            return Err(AuthError::InvalidInput(
-                "Укажите подсеть без идентификатора области.".into(),
-            ));
-        }
-        Some(
-            subnet
-                .parse::<ipnet::IpNet>()
-                .map_err(|_| {
-                    AuthError::InvalidInput(
-            "Укажите подсеть в формате CIDR, например 192.168.152.0/24 или 2001:db8::/64.".into())
-                })?
-                .to_string(),
-        )
-    };
-    let order = match query.sort.as_str() {
-        "" | "recent" => "captured_at DESC, id DESC",
-        "subnet_asc" => "asset ASC, captured_at DESC, id DESC",
-        "subnet_desc" => "asset DESC, captured_at DESC, id DESC",
-        _ => {
-            return Err(AuthError::InvalidInput(
-                "Неизвестная сортировка снимков.".into(),
-            ));
-        }
-    };
-    let source = if query.history {
-        "SELECT id, asset, hostname, platform, transport, captured_at, origin_snapshot_id FROM managed_inventory_snapshots WHERE project_id = $1::text::uuid"
-    } else {
-        "SELECT DISTINCT ON (asset) id, asset, hostname, platform, transport, captured_at, origin_snapshot_id FROM managed_inventory_snapshots WHERE project_id = $1::text::uuid AND origin_snapshot_id IS NULL ORDER BY asset, coalesce(facts_captured_at, captured_at) DESC, captured_at DESC, id DESC"
-    };
-    let sql = format!(
-        "WITH snapshots AS ({source}) SELECT id::text, host(asset), hostname, platform, transport,
-        captured_at, origin_snapshot_id::text FROM snapshots
-        WHERE ($2 = '' OR strpos(lower(hostname), lower($2)) > 0 OR host(asset) = $2)
-          AND ($3::text IS NULL OR asset <<= $3::text::inet) ORDER BY {order} LIMIT 50"
-    );
-    let rows = database.query(&sql, &[&project, &q, &network])?.into_iter().map(|row| json!({
-        "id":row.get::<_, String>(0), "asset":row.get::<_, String>(1), "hostname":row.get::<_, String>(2),
-        "platform":row.get::<_, String>(3), "transport":row.get::<_, String>(4),
-        "captured_at":row.get::<_, DateTime<Utc>>(5).to_rfc3339_opts(SecondsFormat::AutoSi, false),
-        "origin_snapshot_id":row.get::<_, Option<String>>(6)
-    })).collect::<Vec<_>>();
     let selected = query
         .report
         .as_deref()
@@ -962,6 +1015,9 @@ pub(crate) fn page(
                 .and_then(Value::as_object)
                 .is_some_and(|sections| !sections.is_empty());
     }
+    let coverage = selected.as_ref()
+        .map(crate::managed_audit_report::snapshot_coverage)
+        .unwrap_or_default();
     let software_sources = json!({"registry":"Общесистемный реестр", "user_registry":"Реестр пользователей",
         "msi":"Windows Installer", "appx":"AppX/MSIX", "services":"Службы Windows", "files":"Поиск по файлам"});
     Ok(minijinja::context!(
@@ -969,8 +1025,8 @@ pub(crate) fn page(
         user => user, project => json!({"id":project}), rows => rows, selected => selected,
         can_reassess => can_reassess, reassessments => reassessments, can_manage_agents => role == "administrator",
         snapshot_query => q, snapshot_subnet => subnet, snapshot_sort => if query.sort.is_empty(){"recent"}else{&query.sort},
-        snapshot_filters => if query.history{"history=1"}else{""}, snapshot_filter_error => Value::Null,
-        snapshot_history => query.history, snapshot_view_filters => if query.history{""}else{"history=1"},
+        snapshot_filters => snapshot_filters(query, query.history), snapshot_filter_error => Value::Null,
+        snapshot_history => query.history, snapshot_view_filters => snapshot_filters(query, !query.history),
         software_sources => software_sources,
         software_coverage_labels => json!({"complete":"Собрано", "partial":"Частично", "unavailable":"Недоступно",
             "not_configured":"Не настроено", "not_applicable":"Неприменимо"}),
@@ -980,8 +1036,25 @@ pub(crate) fn page(
             "unconfirmed":"Доступ не подтверждён", "unverified":"Локальное наблюдение", "local":"Только loopback"}),
         audit_levels => json!({"critical":"Критический", "high":"Высокий", "medium":"Средний", "low":"Низкий", "info":"Сведения"}),
         file_collection_states => json!({"collected":"Собрано", "partial":"Частично", "unavailable":"Недоступно", "skipped":"Пропущено"}),
-        audit_coverage_rows => Vec::<Value>::new(), snapshot_rejection_labels => json!({}), password_fields => json!({}),
-        next_page => Value::Null, managed_native_exports => false
+        audit_coverage_rows => coverage,
+        snapshot_rejection_labels => json!({
+            "invalid":"не удалось прочитать снимок или проверить подпись",
+            "identity":"имя или сборка Windows не совпали",
+            "time":"время сбора отсутствует, снимок устарел или датирован будущим",
+            "conflict":"есть разные снимки с одинаковым временем сбора"
+        }),
+        password_fields => json!({
+            "MinimumPasswordLength":"Минимальная длина, символов",
+            "PasswordHistorySize":"История паролей, записей",
+            "PasswordComplexity":"Требование сложности (1 = включено)",
+            "ClearTextPassword":"Обратимое шифрование (1 = включено)",
+            "MaximumPasswordAge":"Максимальный возраст, дней",
+            "MinimumPasswordAge":"Минимальный возраст, дней",
+            "LockoutBadCount":"Порог блокировки, попыток",
+            "LockoutDuration":"Длительность блокировки, минут",
+            "ResetLockoutCount":"Сброс счётчика, минут"
+        }),
+        next_page => next_page, managed_native_exports => false
     ))
 }
 
@@ -1031,6 +1104,123 @@ mod tests {
                 "history={value:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn snapshot_links_retain_filters_without_injecting_query_parameters() {
+        let input = SnapshotQuery {
+            q: "  Узел + &x=2  ".into(),
+            subnet: "  2001:db8::/64 ".into(),
+            sort: "subnet_asc".into(),
+            before: Some("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa".into()),
+            ..Default::default()
+        };
+        let query = snapshot_filters(&input, true);
+        assert!(query.contains("%2B%20%26x%3D2&subnet=2001%3Adb8%3A%3A%2F64"));
+        let uri = format!("/inventory?{query}").parse().unwrap();
+        let parsed = axum::extract::Query::<SnapshotQuery>::try_from_uri(&uri).unwrap().0;
+        assert_eq!(parsed.q, input.q.trim());
+        assert_eq!(parsed.subnet, input.subnet.trim());
+        assert!(parsed.history);
+        assert_eq!(parsed.sort, "subnet_asc");
+        assert!(parsed.before.is_none());
+        assert_eq!(snapshot_filters(&input, false), query.trim_end_matches("&history=1"));
+        assert!(snapshot_filters(&SnapshotQuery::default(), false).is_empty());
+    }
+
+    #[test]
+    fn current_and_exported_snapshot_coverage_preserves_partial_and_supplement() {
+        let snapshot = json!({"transport":"agent", "report":{
+            "audit":{"sections":{"processes":{"status":"partial"},
+                                 "services":{"status":"collected"}}},
+            "software_coverage":{"msi":{"status":"partial"}}
+        }});
+        let rows = crate::managed_audit_report::snapshot_coverage(&snapshot);
+        assert!(rows.iter().any(|row| row["label"] == "Запущенные процессы"
+            && row["status"] == "Собрано частично"
+            && row["observations"][0] == "Агент HTTPS · Собрано частично"));
+        assert!(rows.iter().any(|row| row["label"] == "Windows Installer"
+            && row["status"] == "Собрано частично"));
+        let supplemented = json!({"report":{
+            "audit":{"sections":{"services":{"status":"collected"}}},
+            "collection":{"transport":"rpc","sections":{"services":"collected"},
+                "supplement":{"original":{"services":"unavailable"},
+                              "sections":{"services":"collected"},"adopted":["services"]}}
+        }});
+        let rows = crate::managed_audit_report::snapshot_coverage(&supplemented);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["observations"], json!(["WMI/RPC · Недоступно", "Подписанный снимок · Собрано"]));
+        assert_eq!(rows[0]["adopted"], true);
+        assert!(crate::managed_audit_report::snapshot_coverage(&json!({})).is_empty());
+    }
+
+    #[test]
+    #[ignore = "requires an isolated PostgreSQL test database"]
+    fn snapshot_pagination_respects_projects_filters_tied_dates_and_history() {
+        let mut database = crate::db::connect_from_environment().unwrap();
+        let mut tx = database.transaction().unwrap();
+        tx.batch_execute(
+            "CREATE TEMP TABLE managed_inventory_snapshots (
+                id uuid PRIMARY KEY DEFAULT gen_random_uuid(), project_id uuid NOT NULL,
+                asset inet, hostname text, platform text DEFAULT 'windows', transport text DEFAULT 'agent',
+                captured_at timestamptz DEFAULT now(), facts_captured_at timestamptz, origin_snapshot_id uuid
+             ) ON COMMIT DROP;",
+        ).unwrap();
+        let project = "11111111-1111-1111-1111-111111111111";
+        tx.execute(
+            "INSERT INTO managed_inventory_snapshots(project_id, asset, hostname)
+             SELECT $1::text::uuid, '192.0.2.0'::inet + n::bigint, 'Узел ' || n
+             FROM generate_series(1, 101) AS n",
+            &[&project],
+        ).unwrap();
+        tx.execute(
+            "INSERT INTO managed_inventory_snapshots(project_id, asset, hostname, origin_snapshot_id)
+             SELECT project_id, asset, hostname, id FROM managed_inventory_snapshots
+             WHERE asset='192.0.2.1'::inet",
+            &[],
+        ).unwrap();
+        let foreign: String = tx.query_one(
+            "INSERT INTO managed_inventory_snapshots(project_id, asset, hostname)
+             VALUES (gen_random_uuid(), '192.0.2.1', 'Узел другого проекта') RETURNING id::text",
+            &[],
+        ).unwrap().get(0);
+        for sort in ["recent", "subnet_asc", "subnet_desc"] {
+            for history in [true, false] {
+                let mut query = SnapshotQuery {
+                    q: "узел".into(), subnet: "192.0.2.77/24".into(), sort: sort.into(),
+                    history, ..Default::default()
+                };
+                let mut seen = std::collections::HashSet::new();
+                for expected in [50, 50, if history { 2 } else { 1 }] {
+                    let (page, next) = snapshot_list(&mut tx, project, &query).unwrap();
+                    assert_eq!(page.len(), expected);
+                    if expected == 50 {
+                        assert_eq!(next.as_deref(), page[49]["id"].as_str());
+                    }
+                    for row in page {
+                        let id = row["id"].as_str().unwrap();
+                        assert_ne!(id, foreign);
+                        assert!(seen.insert(id.to_owned()));
+                        if !history {
+                            assert!(row["origin_snapshot_id"].is_null());
+                        }
+                    }
+                    query.before = next;
+                }
+                assert!(query.before.is_none());
+            }
+        }
+        let mut query = SnapshotQuery { q: "192.0.2.1".into(), ..Default::default() };
+        assert_eq!(snapshot_list(&mut tx, project, &query).unwrap().0.len(), 1);
+        query.q = "192.0.2.10".into();
+        assert_eq!(snapshot_list(&mut tx, project, &query).unwrap().0.len(), 1);
+        query.q = "0.2.".into();
+        assert_eq!(snapshot_list(&mut tx, project, &query).unwrap().0.len(), 50);
+        query.before = Some(foreign);
+        assert!(snapshot_list(&mut tx, project, &query).unwrap().0.is_empty());
+        query.before = Some("invalid".into());
+        assert!(snapshot_list(&mut tx, project, &query).is_err());
+        tx.rollback().unwrap();
     }
 
     struct ReassessmentCleanup {

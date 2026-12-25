@@ -1,0 +1,74 @@
+{# Shared by the inventory card and the downloaded report. Raw observations stay in JSON. #}
+{% set warnings = inventory.warnings or [] %}
+{% if inventory.registry_facts or inventory.windows_oval or 'windows_oval_incomplete' in warnings or 'windows_oval_unavailable' in warnings %}
+<section aria-labelledby="snapshot-oval-heading"{% if snapshot_export %} class="card snapshot-oval"{% endif %}>
+  {% if snapshot_export %}
+    <h2 id="snapshot-oval-heading">Windows OVAL · данные снимка</h2>
+  {% else %}
+    <h3 id="snapshot-oval-heading">Windows OVAL · данные снимка</h3>
+  {% endif %}
+  {% if 'windows_oval_unavailable' in warnings %}
+  <p class="alert">Не удалось выполнить расчёт Windows OVAL. Проверьте редакцию правил и доступность данных снимка.</p>
+  {% endif %}
+  {% if 'windows_oval_incomplete' in warnings %}
+  <p class="alert">Для части объектов или правил Windows OVAL недостаточно данных. Сверьте покрытие с исходным снимком.</p>
+  {% endif %}
+  {% if inventory.registry_facts %}
+  <p>Записей реестра с результатом сбора · {{ inventory.registry_facts | length }}.
+    {% if inventory.registry_facts_inherited %}Перенесены из предыдущего этапа обхода.
+    {% if inventory.registry_facts_at %}Собраны {{ inventory.registry_facts_at }}.{% else %}Время сбора неизвестно.{% endif %}{% endif %}
+  </p>
+  {% else %}
+  <p class="exchange-note">В снимке нет отдельных наблюдений реестра. По нему нельзя подтвердить отсутствие ключа или значения.</p>
+  {% endif %}
+  {% if inventory.windows_oval %}
+  {% set assessment = inventory.windows_oval %}
+  {% if assessment.evaluation and assessment.evaluation.evaluated_at %}
+    <p>Время расчёта · {{ assessment.evaluation.evaluated_at }}{% if assessment.evaluation.reused_from_snapshot %}. Использован расчёт предыдущего снимка с теми же фактами и правилами{% endif %}.</p>
+  {% endif %}
+  {% if assessment.evaluation and assessment.evaluation.registry_views %}
+  <ul class="clean">{% for view in assessment.evaluation.registry_views %}
+    <li>Реестр Windows, {% if view.windows_view == '64_bit' %}64{% else %}32{% endif %} бита ·
+      найдено {{ view.present }}, подтверждено отсутствие {{ view.absent }},
+      недоступно или противоречиво {{ view.unavailable }}.</li>
+  {% endfor %}</ul>
+  {% endif %}
+  {% if assessment.counts %}
+  <p>Правила класса «Уязвимость» · условие выполнено {{ assessment.counts.get('true', 0) }} ·
+     не выполнено {{ assessment.counts.get('false', 0) }} · неизвестно {{ assessment.counts.get('unknown', 0) }} ·
+     ошибок {{ assessment.counts.get('error', 0) }} · не вычислено {{ assessment.counts.get('not evaluated', 0) }} ·
+     неприменимо {{ assessment.counts.get('not applicable', 0) }}.</p>
+  {% if assessment.counts.get('non_vulnerability') or assessment.counts.get('unclassified') %}
+  <p>Другие классы OVAL · {{ assessment.counts.get('non_vulnerability', 0) }}{% if assessment.policy_results %},
+     из них исправления и конфигурация · {{ assessment.policy_results | length }}{% endif %}.
+     Без класса · {{ assessment.counts.get('unclassified', 0) }}. Эти результаты не входят в число уязвимостей.</p>
+  {% endif %}
+  {% endif %}
+  {% if assessment.evaluation and assessment.evaluation.parts %}
+  <ul class="clean">{% for part in assessment.evaluation.parts %}
+    {% if part.coverage %}<li><strong>{{ part.profile }}</strong> · Доступно {{ part.coverage.available }},
+      неполных {{ part.coverage.incomplete }}, нет в снимке {{ part.coverage.missing }}.
+      {% if part.coverage.diagnostics %}
+      {% set d = part.coverage.diagnostics %}
+      <br>Подтверждено отсутствие {{ d.confirmed_absent }} · неприменимо {{ d.not_applicable }}.
+      Ошибки сбора {{ d.error }} · не собрано {{ d.not_collected }} · частичные данные {{ d.partial }}.
+      {% if d.mentions_absence or d.mentions_error %}
+      <p class="exchange-note">Среди ошибок сбора есть ссылки на отсутствующий объект · {{ d.mentions_absence }},
+      на другой объект с ошибкой · {{ d.mentions_error }}. Ссылки сверены с этим снимком.</p>
+      {% endif %}
+      {% if d.gaps %}
+      {% set types = {"registry":"Реестр", "file":"Файлы", "service":"Службы", "variable":"Переменные", "text":"Текст", "xml":"XML", "cmdlet":"Командлеты", "environment":"Среда", "appx":"AppX", "wmi":"WMI", "other":"Прочее"} %}
+      <br>Нет данных или сбор неполный по типам объектов.
+      {% for kind, count in d.gaps.items() %}{{ types.get(kind, "Прочее") }} · {{ count }}{% if not loop.last %}, {% endif %}{% endfor %}.
+      {% endif %}
+      {% endif %}
+      {% if part.reassigned_instances %}Повторяющихся определений с новым номером · {{ part.reassigned_instances }}.
+      Исходные номера и части каталога сохранены.{% endif %}
+      {% if part.rules_sha256 %}<br>SHA-256 правил · <code>{{ part.rules_sha256 }}</code>{% endif %}
+    </li>{% endif %}
+  {% endfor %}</ul>
+  <p class="exchange-note">Доступный объект может содержать подтверждённое отсутствие. Объект без данных не подтверждает отсутствие уязвимости.</p>
+  {% endif %}
+  {% endif %}
+</section>
+{% endif %}

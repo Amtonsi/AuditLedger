@@ -336,6 +336,10 @@ fn environment() -> Result<Environment<'static>, Error> {
         include_str!("../../auditledger/templates/_report_theme.html"),
     )?;
     env.add_template(
+        "_snapshot_oval.html",
+        include_str!("../../auditledger/templates/_snapshot_oval.html"),
+    )?;
+    env.add_template(
         "managed_audit_export.html",
         include_str!("../../auditledger/templates/managed_audit_export.html"),
     )?;
@@ -466,7 +470,7 @@ fn template_url(path: &str, kwargs: Kwargs) -> Result<String, Error> {
     })
 }
 
-fn percent_encode(value: &str) -> String {
+pub(crate) fn percent_encode(value: &str) -> String {
     let mut encoded = String::new();
     for byte in value.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
@@ -535,13 +539,19 @@ mod tests {
                 "registry_facts_inherited":true, "registry_facts_at":"2025-11-30T00:00:00Z",
                 "registry_facts":{"EXAMPLE":["DO_NOT_RENDER_RAW_REGISTRY_VALUES"]},
                 "warnings":["windows_oval_incomplete", "windows_oval_unavailable"],
-                "windows_oval":{"counts":{"true":3, "unknown":5, "not evaluated":1}, "total":12,
+                "windows_oval":{"counts":{"true":3, "unknown":5, "not evaluated":1, "non_vulnerability":3},
+                    "total":12, "policy_results":[{"class":"patch", "result":"true"}],
                     "evaluation":{"mode":"windows-recorded","evaluated_at":"2026-01-01T00:00:00Z",
                         "registry_views":[{"windows_view":"64_bit","present":12,"absent":31,"unavailable":6},
                                           {"windows_view":"32_bit","present":7,"absent":36,"unavailable":0}],
                         "parts":[{"profile":"fixture-profile","rules_sha256":"e".repeat(64),"reassigned_instances":22,
                                   "coverage":summary}]}}
             }});
+        let mut export = crate::managed_audit_report::rich_snapshot();
+        for field in ["registry_facts", "registry_facts_inherited", "registry_facts_at", "warnings", "windows_oval"] {
+            export["report"][field] = selected["report"][field].clone();
+        }
+        let downloaded = String::from_utf8(crate::managed_audit_report::render_html(&export).unwrap()).unwrap();
         let page = render("managed_inventory.html", context!(
             request => serde_json::json!({"url":{"path":"/projects/p/network/managed-inventory"}}),
             project => serde_json::json!({"id":"p"}), user => false, rows => Vec::<Value>::new(),
@@ -552,16 +562,22 @@ mod tests {
             snapshot_view_filters => "history=1", next_page => Value::from(()),
             audit_coverage_rows => Vec::<Value>::new()
         )).unwrap();
-        for label in ["fixture-profile", "Доступно 47", "неполных 4", "нет в снимке 2",
+        assert!(page.contains("download?format=json") && page.contains("Скачать JSON"));
+        assert!(page.contains("download?format=html") && page.contains("Скачать HTML"));
+        assert!(!page.contains("download?format=pdf"));
+        for label in ["Windows OVAL · данные снимка", "Другие классы OVAL · 3",
+                      "исправления и конфигурация · 1", "fixture-profile", "Доступно 47", "неполных 4", "нет в снимке 2",
                       "расчёт Windows OVAL", "недостаточно данных", "2025-11-30T00:00:00Z",
                       "Реестр · 4", "Файлы · 2", "Подтверждено отсутствие 28",
                       "на отсутствующий объект · 2", "на другой объект с ошибкой · 1",
                       "Ошибки сбора 3", "не собрано 1", "частичные данные 0",
                       "64 бита", "32 бита", "найдено 12", "подтверждено отсутствие 36",
                       "недоступно или противоречиво 6", "с новым номером · 22", &"e".repeat(64)] {
-            assert!(page.contains(label), "missing {label}");
+            assert!(page.contains(label), "missing {label} in inventory");
+            assert!(downloaded.contains(label), "missing {label} in HTML export");
         }
         assert!(!page.contains("DO_NOT_RENDER_RAW_REGISTRY_VALUES"));
+        assert!(!downloaded.contains("DO_NOT_RENDER_RAW_REGISTRY_VALUES"));
     }
 
     #[test]

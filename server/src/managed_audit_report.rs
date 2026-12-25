@@ -976,6 +976,17 @@ fn status_label(status: &str) -> &str {
     }
 }
 
+pub(crate) fn snapshot_coverage(snapshot: &Value) -> Vec<Value> {
+    let report = &snapshot["report"];
+    if !report.pointer("/audit/sections")
+        .and_then(Value::as_object)
+        .is_some_and(|sections| !sections.is_empty())
+    {
+        return Vec::new();
+    }
+    coverage_rows(report, snapshot["transport"].as_str().unwrap_or("offline"))
+}
+
 fn coverage_rows(report: &Value, transport: &str) -> Vec<Value> {
     let receipt = report
         .get("collection")
@@ -1182,21 +1193,7 @@ pub(crate) fn render_html(snapshot: &Value) -> Result<Vec<u8>, AuthError> {
         .into_iter()
         .map(|(level, label)| (level.into(), json!(label)))
         .collect();
-    let coverage = if audit
-        .get("sections")
-        .and_then(Value::as_object)
-        .is_some_and(|sections| !sections.is_empty())
-    {
-        coverage_rows(
-            &report,
-            snapshot
-                .get("transport")
-                .and_then(Value::as_str)
-                .unwrap_or("offline"),
-        )
-    } else {
-        Vec::new()
-    };
+    let coverage = snapshot_coverage(snapshot);
     let windows_items: Vec<Value> = order
         .matches
         .iter()

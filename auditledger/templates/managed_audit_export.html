@@ -1,3 +1,16 @@
+{# The inventory card imports this macro without a report context. #}
+{% macro msi_diagnostics(msi) -%}
+  {{ "Собрано частично" if msi.status == "partial" else "Недоступно" }}
+  {% if msi.status == "partial" and msi.records is integer and msi.records >= 0 %} · записей {{ msi.records }}{% endif %}
+  {% if msi.errors is integer and msi.errors > 0 %} · ошибок {{ msi.errors }}{% endif %}
+  {% if msi.stage in ("CreateObject", "ProductsEx") and msi.stage != msi.failed_operation %}<br>Этап · {{ msi.stage }}{% endif %}
+  {% if msi.failed_operation in ("CreateObject", "ProductsEx", "Enumerator", "Product") %}<br>Операция с ошибкой · {{ msi.failed_operation }}{% endif %}
+  {% if msi.hresult is integer and msi.hresult >= -2147483648 and msi.hresult <= 4294967295 %}<br>Код ошибки HRESULT · {{ msi.hresult }}{% endif %}
+  {% if msi.fallback == "Installer.Products" and msi.scope == "machine/current-user" %}
+    <br>Резервный источник Installer.Products. Область сбора — компьютер и текущий пользователь.
+  {% endif %}
+{%- endmacro %}
+{% if snapshot is defined and report is defined -%}
 <!doctype html>
 <html lang="ru">
 <head>
@@ -20,6 +33,10 @@
   header .muted { color:#e5e1d8; }
   .top { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr); gap:1rem; margin-bottom:1.25rem; }
   .card, main > details { padding:1.1rem; background:white; border:1px solid var(--report-line); border-radius:.5rem; }
+  .snapshot-oval, .snapshot-msi { margin-bottom:1.25rem; overflow-wrap:anywhere; }
+  .snapshot-oval .alert { padding-inline-start:.75rem; border-inline-start:4px solid var(--report-gold); }
+  .snapshot-oval p, .snapshot-oval li { margin-top:.6rem; }
+  .snapshot-oval ul { padding-inline-start:1.25rem; }
   .contents { margin-bottom:1.25rem; border-inline-start:4px solid var(--report-gold); }
   .contents ul { display:flex; flex-wrap:wrap; gap:.35rem 1.15rem; padding:0; margin:.65rem 0 0; list-style:none; }
   .contents a { display:inline-block; padding-block:.25rem; }
@@ -95,6 +112,17 @@
       {% if audit.version_disagreements %}<li><a href="#version-disagreements">Расхождения версий</a></li>{% endif %}
     </ul>
   </nav>
+  {% if snapshot.platform == "windows" or report.platform == "windows" or report.windows_oval %}
+    {% set inventory = report %}
+    {% set snapshot_export = true %}
+    {% include "_snapshot_oval.html" %}
+  {% endif %}
+  {% if report.software_coverage and report.software_coverage.msi and report.software_coverage.msi.status in ("partial", "unavailable") %}
+  <section class="card snapshot-msi" aria-labelledby="snapshot-msi-heading">
+    <h2 id="snapshot-msi-heading">Windows Installer (MSI)</h2>
+    <p>{{ msi_diagnostics(report.software_coverage.msi) }}</p>
+  </section>
+  {% endif %}
   {% if audit.version_disagreements %}
   <details id="version-disagreements"><summary>Расхождения версий ПО · {{ audit.version_disagreements | length }}</summary>
     <div class="interior">
@@ -295,3 +323,4 @@
 </main>
 </body>
 </html>
+{% endif %}
