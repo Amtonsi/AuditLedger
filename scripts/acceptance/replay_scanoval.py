@@ -1,0 +1,401 @@
+"""Offline conformance check for one archived Windows OVAL export and the two AuditLedger engines.
+
+Use the Rust unit-test executable built from this checkout. It receives only
+facts and rules. Reference decisions never enter either evaluation engine.
+"""
+import argparse
+import hashlib
+import json
+import os
+from collections import Counter
+from pathlib import Path
+import subprocess
+import tempfile
+
+from defusedxml.ElementTree import iterparse
+
+from auditledger import oval, oval_altex, oval_evaluator
+
+
+R, D, S, C = (f"{{{oval.NS[prefix]}}}" for prefix in "rdsc")
+SECTIONS = {D + name for name in ("definitions", "tests", "objects", "states", "variables")}
+BASE = (R + "oval_results", R + "results", R + "system")
+# The archive embeds a complete rule set as well as the recorded outcomes.
+# This is a streaming-only offline limit, separate from the web upload limit.
+MAX_ARCHIVE = 384 * 1024 * 1024
+
+
+class CheckedStream:
+    """Hash exactly the bytes passed to the XML parser, including trailing whitespace."""
+
+    def __init__(self, source, limit):
+        self.source = source
+        self.remaining = limit
+        self.digest = hashlib.sha256()
+
+    def read(self, size=-1):
+        count = self.remaining + 1
+        chunk = self.source.read(count if size < 0 else min(count, size))
+        self.remaining -= len(chunk)
+        if self.remaining < 0:
+            raise ValueError("Archive exceeds permitted size")
+        self.digest.update(chunk)
+        return chunk
+
+    def hexdigest(self):
+        return self.digest.hexdigest()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def structure(node, depth=0):
+    if depth > 64:
+        raise ValueError("Excessive depth in archived XML")
+    # Expanded names handle namespace aliases. Exclude layout whitespace,
+    # but preserve whitespace in leaf values and mixed content.
+    text = node.text or ""
+    children = [(structure(child, depth + 1), child.tail if (child.tail or "").strip() else "")
+                for child in node]
+    return node.tag, sorted(node.attrib.items()), text if not children or text.strip() else "", children
+
+
+def fingerprint(node):
+    return sha(json.dumps(structure(node), ensure_ascii=False, separators=(",", ":")).encode())
+
+
+def insert(index, key, value):
+    if key in index:
+        raise ValueError("Duplicate record in OVAL export")
+    index[key] = value
+
+
+def index_key(kind, identifier, version, instance="1"):
+    pattern = oval.DEFINITION_ID if kind == "definitions" else oval.TEST_ID
+    if not (pattern.fullmatch(identifier or "") and oval.POSITIVE.fullmatch(version or "")
+            and oval.POSITIVE.fullmatch(instance or "")):
+        raise ValueError("Invalid OVAL identifier, version or instance")
+    return identifier, version, instance
+
+
+def source_rules(document):
+    rows = {}
+    seen = set()
+    for section in document:
+        if section.tag in SECTIONS:
+            if section.tag in seen:
+                raise ValueError("Duplicate rule section")
+            seen.add(section.tag)
+            for obj in section:
+                insert(rows, (section.tag, obj.get("id")), fingerprint(obj))
+    if not rows:
+        raise ValueError("Empty definitions document")
+    return rows
+
+
+def source_facts(document):
+    rows = {}
+    for child in document:
+        if child.tag == S + "generator":
+            # These exports are saved seconds apart. Keep the generator identity
+            # and schema version, ignoring only its timestamp for fact equality.
+            timestamps = child.findall(C + "timestamp")
+            if len(timestamps) > 1:
+                raise ValueError("Duplicate generator timestamp")
+            insert(rows, child.tag, (sorted(child.attrib.items()),
+                                     [fingerprint(item) for item in child if item.tag != C + "timestamp"]))
+        else:
+            insert(rows, child.tag, fingerprint(child))
+    if not {S + "system_info", S + "system_data", S + "collected_objects"} <= rows.keys():
+        raise ValueError("Incomplete system characteristics document")
+    return rows
+
+
+def read_result(element, index, kind):
+    attr = "definition_id" if kind == "definitions" else "test_id"
+    key = index_key(kind, element.get(attr), element.get("version"), element.get("variable_instance", "1"))
+    outcome = element.get("result")
+    if outcome not in oval.RESULT_LABELS:
+        raise ValueError("Unknown OVAL outcome")
+    insert(index[kind], key, outcome)
+    if kind == "tests":
+        tested = {}
+        for item in element.findall(R + "tested_item"):
+            item_id, result = item.get("item_id"), item.get("result")
+            if not item_id or result not in oval.RESULT_LABELS:
+                raise ValueError("Invalid tested item")
+            insert(tested, item_id, result)
+        index["items"][key] = tested
+        index["checks"][key] = (element.get("check_existence", "at_least_one_exists"), element.get("check"))
+
+
+def reference(stream):
+    """Retain a single rule or result at a time, plus the embedded characteristics."""
+    index = {"definitions": {}, "tests": {}, "items": {}, "checks": {}, "rules": {}}
+    stack = []
+    systems = rules = sections = nodes = 0
+    seen = set()
+    selected = None
+    for event, node in iterparse(stream, ("start", "end"), forbid_dtd=True):
+        if event == "start":
+            nodes += 1
+            stack.append(node)
+            if len(stack) > 64 or nodes > 8_000_000:
+                raise ValueError("Excessive depth or node count")
+            if selected is not None:
+                continue
+            path = tuple(n.tag for n in stack)
+            if ((path[:-1] == (BASE[0], D + "oval_definitions") and path[-1] in SECTIONS)
+                    or (path[:-1] == BASE and path[-1] in {R + "definitions", R + "tests"})):
+                if path in seen:
+                    raise ValueError("Duplicate archive section")
+                seen.add(path)
+            if path == BASE:
+                systems += 1
+            elif path == (BASE[0], D + "oval_definitions"):
+                rules += 1
+            elif len(path) == 4 and path[:2] == (BASE[0], D + "oval_definitions") and path[2] in SECTIONS:
+                selected = ("rule", len(path))
+            elif path == (*BASE, S + "oval_system_characteristics"):
+                sections += 1
+                selected = ("facts", len(path))
+            elif path == (*BASE, R + "definitions", R + "definition"):
+                selected = ("definitions", len(path))
+            elif path == (*BASE, R + "tests", R + "test"):
+                selected = ("tests", len(path))
+            continue
+        if selected is not None:
+            kind, depth = selected
+            if len(stack) > depth:
+                stack.pop()
+                continue
+            if kind == "rule":
+                insert(index["rules"], (stack[-2].tag, node.get("id")), fingerprint(node))
+            elif kind == "facts":
+                index["facts"] = source_facts(node)
+                index["timestamp"] = node.findtext(f"{S}generator/{C}timestamp")
+            else:
+                read_result(node, index, kind)
+            selected = None
+        stack.pop()
+        if stack:
+            stack[-1].remove(node)
+    if (systems, rules, sections) != (1, 1, 1) or not index["definitions"] or not index["tests"]:
+        raise ValueError("Expected one complete OVAL export with embedded rules, facts, definitions and tests")
+    return index
+
+
+def validate_inputs(reference_data, facts, rules):
+    if source_facts(facts) != reference_data["facts"]:
+        raise ValueError("The supplied facts do not match the characteristics embedded in the reference")
+    if source_rules(rules) != reference_data["rules"]:
+        raise ValueError("The supplied rules do not match the definitions embedded in the reference")
+
+
+def outcomes(engine):
+    rows = {"tests": {}, "definitions": {}}
+    for kind, evaluate in (("definitions", engine.definition), ("tests", engine.test_cache)):
+        for identifier, obj in getattr(engine, kind).items():
+            key = index_key(kind, identifier, obj.get("version"))
+            insert(rows[kind], key, evaluate(identifier)[0])
+    return rows
+
+
+def native_outcomes(executable, facts, rules):
+    with tempfile.TemporaryDirectory(prefix="oval-replay-") as path:
+        root = Path(path)
+        (root / "facts.xml").write_bytes(facts)
+        (root / "definitions.xml").write_bytes(rules)
+        subprocess.run([str(executable.resolve(strict=True)), "--exact", "oval_altex::tests::native_recorded_replay",
+                        "--test-threads=1"], check=True, timeout=600, cwd=root, stdin=subprocess.DEVNULL,
+                       env={**os.environ, "AUDITLEDGER_QA_REPLAY_DIR": str(root)},
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        data = json.loads((root / "native.json").read_bytes())
+    if (data["facts_sha256"], data["rules_sha256"]) != (sha(facts), sha(rules)):
+        raise ValueError("Native replay used different inputs")
+    rows = {"tests": {}, "definitions": {}}
+    for kind, index in rows.items():
+        for row in data[kind]:
+            if row[3] not in oval.RESULT_LABELS:
+                raise ValueError("Invalid native outcome")
+            insert(index, index_key(kind, *row[:3]), row[3])
+    return rows
+
+
+def summarize(expected, actual):
+    common = expected.keys() & actual.keys()
+    transitions = Counter((expected[k], actual[k]) for k in common if expected[k] != actual[k])
+    changed = sum(transitions.values())
+    return {"matched": len(common) - changed, "different": changed,
+            "missing": len(expected.keys() - actual.keys()), "extra": len(actual.keys() - expected.keys()),
+            "changes": [{"from": x, "to": y, "count": count} for (x, y), count in sorted(transitions.items())]}
+
+
+def mixed_file_evidence(engine, archived, key):
+    """Explain only a fully documented mixed selection. No test ID exceptions."""
+    identifier, version, instance = key
+    rule = engine.tests.get(identifier)
+    if (rule is None or rule.tag != oval_altex.WIN_DEF + "file_test" or rule.get("version") != version
+            or instance != "1" or archived["checks"].get(key) != ("at_least_one_exists", "all")
+            or rule.get("check_existence", "at_least_one_exists") != "at_least_one_exists"
+            or rule.get("check") != "all" or rule.find(oval_altex.WIN_DEF + "state") is None):
+        return None
+    objects = rule.findall(oval_altex.WIN_DEF + "object")
+    if len(objects) != 1:
+        return None
+    obj = objects[0].get("object_ref")
+    record = engine.collected.get((obj, instance))
+    if record is None or record.get("flag") != "complete" or obj in engine.other_instances:
+        return None
+    ids = [n.get("item_ref") for n in record.findall(S + "reference")]
+    tested = archived["items"][key]
+    if len(ids) != len(tested) or set(ids) != tested.keys():
+        return None
+    counts = Counter()
+    for item_id, outcome in tested.items():
+        item = engine.items.get(item_id)
+        if item is None or item.tag != oval_altex.WIN_FACTS + "file_item":
+            return None
+        pair = item.get("status", "exists"), outcome
+        if pair not in (("exists", "true"), ("does not exist", "false")):
+            return None
+        counts[pair[0]] += 1
+    if counts["exists"] and counts["does not exist"]:
+        return {"code": "all_on_existing_files", "existing_passed": counts["exists"],
+                "absent_reported_false": counts["does not exist"]}
+    return None
+
+
+def differences(archived, python, native, engine):
+    examples, reasons = [], Counter()
+    for key in sorted(archived["tests"].keys() & python["tests"].keys() & native["tests"].keys()):
+        a, b, c = (source["tests"][key] for source in (archived, python, native))
+        if a == b == c:
+            continue
+        detail = mixed_file_evidence(engine, archived, key) if a == "false" and b == c == "true" else None
+        reasons[detail["code"] if detail else "unclassified"] += 1
+        if len(examples) < 25:
+            examples.append({"id": key[0], "version": key[1], "instance": key[2],
+                             "reference": a, "python": b, "rust": c, "evidence": detail})
+    return {"totals": dict(reasons), "examples": examples}
+
+
+def bounded_read(path, limit):
+    if not 0 < path.stat().st_size <= limit:
+        raise ValueError("XML file outside permitted size range")
+    with path.open("rb") as source:
+        data = source.read(limit + 1)
+    if not 0 < len(data) <= limit:
+        raise ValueError("XML file changed during read")
+    return data
+
+
+def unique_object(pairs):
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError("Duplicate field in saved inventory")
+        data[key] = value
+    return data
+
+
+def saved_inventory(snapshot):
+    """Only the agent report goes to the isolated engine. Drop old OVAL decisions."""
+    raw = bounded_read(snapshot, 256 * 1024 * 1024)
+    data = json.loads(raw, object_pairs_hook=unique_object)
+    report = data.get("report") if isinstance(data, dict) else None
+    if not isinstance(report, dict) or report.get("platform") != "windows":
+        raise ValueError("Expected an exported Windows snapshot")
+    for field in ("windows_oval", "linux_oval", "linux_cpe", "evaluation"):
+        report.pop(field, None)
+    inventory = json.dumps(report, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+    if len(inventory) > 128 * 1024 * 1024:
+        raise ValueError("Inventory exceeds permitted size")
+    return sha(raw), inventory
+
+
+def snapshot_outcomes(executable, snapshot, rules, expected):
+    """No reference facts are copied into this process or its temporary directory."""
+    digest, inventory = saved_inventory(snapshot)
+    with tempfile.TemporaryDirectory(prefix="oval-inventory-") as path:
+        root = Path(path)
+        (root / "inventory.json").write_bytes(inventory)
+        (root / "definitions.xml").write_bytes(rules)
+        subprocess.run([str(executable.resolve(strict=True)), "--exact", "oval_windows_facts::tests::native_snapshot_replay",
+                        "--test-threads=1"], check=True, timeout=600, cwd=root, stdin=subprocess.DEVNULL,
+                       env={**os.environ, "AUDITLEDGER_QA_SNAPSHOT_REPLAY_DIR": str(root)},
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        data = json.loads((root / "native.json").read_bytes())
+    if (data["inventory_sha256"], data["rules_sha256"]) != (sha(inventory), sha(rules)):
+        raise ValueError("Snapshot replay used different inputs")
+    index = {}
+    for row in data["definitions"]:
+        if row[3] not in oval.RESULT_LABELS:
+            raise ValueError("Invalid snapshot outcome")
+        insert(index, index_key("definitions", *row[:3]), row[3])
+    comparison = summarize(expected, index)
+    return {"snapshot_sha256": digest, "inventory_sha256": sha(inventory),
+            "same_state_proven": False, "coverage": data["coverage"], "registry_views": data["registry_views"],
+            "counts": dict(Counter(index.values())), "definitions": comparison,
+            "equal_outcomes": not any(comparison[key] for key in ("different", "missing", "extra"))}
+
+
+def replay(definitions, facts, results, native_test, snapshot=None):
+    rules_bytes = bounded_read(definitions, oval.MAX_DEFINITIONS_FILE)
+    facts_bytes = bounded_read(facts, oval.MAX_RESULTS_FILE)
+    if not 0 < results.stat().st_size <= MAX_ARCHIVE:
+        raise ValueError("Unexpected archive size")
+    with results.open("rb") as source:
+        stream = CheckedStream(source, MAX_ARCHIVE)
+        archived = reference(stream)
+        reference_hash = stream.hexdigest()
+    rules = oval_evaluator.definitions_document(rules_bytes)
+    characteristics = oval_evaluator.characteristics_document(facts_bytes)
+    validate_inputs(archived, characteristics, rules)
+    native = native_outcomes(native_test, facts_bytes, rules_bytes)
+    engine = oval_altex.Evaluation(rules, characteristics)
+    python = outcomes(engine)
+    comparison = {}
+    for label, first, second in (("reference_python", archived, python), ("reference_rust", archived, native),
+                                 ("python_rust", python, native)):
+        comparison[label] = {kind: summarize(first[kind], second[kind]) for kind in ("definitions", "tests")}
+    exact = {kind: all(comparison[name][kind]["matched"] == len(archived[kind])
+                       and not any(comparison[name][kind][field] for field in ("different", "missing", "extra"))
+                       for name in comparison) for kind in ("definitions", "tests")}
+    timestamp = characteristics.findtext(f"{S}generator/{C}timestamp")
+    report = {"schema": "auditledger.oval-replay/1", "rules_sha256": sha(rules_bytes),
+            "facts_sha256": sha(facts_bytes), "reference_sha256": reference_hash,
+            "same_rule_content": True, "same_fact_content": True,
+            "generator_timestamp_equal": timestamp == archived["timestamp"] if timestamp and archived["timestamp"] else None,
+            "definitions": len(archived["definitions"]), "tests": len(archived["tests"]),
+            "exact": exact, "comparisons": comparison,
+            "test_differences": differences(archived, python, native, engine)}
+    if snapshot is not None:
+        report["independent_snapshot"] = snapshot_outcomes(native_test, snapshot, rules_bytes, archived["definitions"])
+    return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("definitions", "facts", "results", "native-test", "output"):
+        parser.add_argument("--" + name, type=Path, required=True)
+    parser.add_argument("--snapshot", type=Path,
+                        help="Independently replay a Windows agent export. Identical host state is not assumed.")
+    args = parser.parse_args()
+    if args.output.exists():
+        parser.error("Choose a new output file")
+    report = replay(args.definitions, args.facts, args.results, args.native_test, args.snapshot)
+    with args.output.open("x", encoding="utf-8") as output:
+        json.dump(report, output, indent=2, ensure_ascii=False)
+        output.write("\n")
+    print(json.dumps({key: report[key] for key in ("definitions", "tests", "exact")}))
+    # Even a documented disagreement must result in a non-zero strict check.
+    independent = report.get("independent_snapshot")
+    if independent:
+        print(json.dumps({"snapshot_definitions": independent["definitions"]}))
+    return 0 if all(report["exact"].values()) and (not independent or independent["equal_outcomes"]) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
