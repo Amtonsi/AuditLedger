@@ -17,20 +17,31 @@ RESULTS = f"{{{oval.NS['r']}}}"
 
 def indexed_results(source):
     """Сохраняет версию определения и экземпляр переменной в ключе сравнения."""
-    stack, found = [], {}
+    stack, found, systems = [], {}, 0
     expected = [RESULTS + name for name in ("oval_results", "results", "system", "definitions")]
     for event, element in iterparse(source, events=("start", "end"), forbid_dtd=True):
         if event == "start":
             stack.append(element)
+            if len(stack) == 3 and [node.tag for node in stack] == expected[:3]:
+                systems += 1
+                if systems > 1:
+                    raise ValueError("Expected a single OVAL system")
             continue
         if len(stack) == 5 and element.tag == RESULTS + "definition" and [n.tag for n in stack[:-1]] == expected:
             key = (element.get("definition_id"), element.get("version"), element.get("variable_instance", "1"))
+            if not (oval.DEFINITION_ID.fullmatch(key[0] or "")
+                    and oval.POSITIVE.fullmatch(key[1] or "")
+                    and oval.POSITIVE.fullmatch(key[2])
+                    and element.get("result") in oval.RESULT_LABELS):
+                raise ValueError("Invalid definition, version, instance or result")
             if key in found:
                 raise ValueError(f"Duplicate OVAL definition instance: {key}")
             found[key] = element.get("result")
         stack.pop()
         if stack:
             stack[-1].remove(element)
+    if not found:
+        raise ValueError("No OVAL definition results to compare")
     return found
 
 
@@ -44,27 +55,39 @@ def compare(definitions, facts, results):
     reported_true = {key for key, row in rows.items() if row["result"] == "true"}
     missed = native_true - reported_true
     absent_from_engine = native.keys() - engine_results.keys()
-    absent_from_reference = rows.keys() - native.keys()
-    disagreements = Counter((native[key], row["result"]) for key, row in rows.items()
-                            if key in native and native[key] != row["result"])
+    absent_from_reference = engine_results.keys() - native.keys()
+    # The human-facing report filters out inventory and other definition classes.
+    # Compare whole XML result sets and check that the filtered view agrees with its source.
+    common = engine_results.keys() & native.keys()
+    disagreements = Counter((native[key], engine_results[key]) for key in common
+                            if native[key] != engine_results[key])
+    inconsistent_view = sum(engine_results.get(key) != row["result"] for key, row in rows.items())
+    if len(rows) != len(report["results"]):
+        raise ValueError("Duplicate definition instance in report")
     mismatches = Counter(rows[key]["result"] for key in missed)
     reasons = Counter(test.get("reason", "reported") for key in missed for test in rows[key]["tests"]
                       if test["result"] in ("unknown", "error", "not evaluated"))
-    positive_parity = not (absent_from_engine or absent_from_reference or missed or reported_true - native_true)
+    all_positive_disagreements = sum(count for pair, count in disagreements.items() if "true" in pair)
+    positive_parity = not (all_positive_disagreements or absent_from_engine or absent_from_reference or missed
+                           or reported_true - native_true or inconsistent_view)
     with results.open("rb") as source:
         native_digest = file_digest(source, "sha256").hexdigest()
     return {"definition_file": definitions.name, "same_host": report["host"], "vulnerability_definitions": len(rows),
             "rules_sha256": sha256(rules).hexdigest(), "facts_sha256": report["evaluation"]["facts_sha256"],
             "reference_sha256": native_digest, "reference_definitions_missing_from_engine": len(absent_from_engine),
-            "vulnerability_definitions_missing_from_reference": len(absent_from_reference),
+            "engine_definitions_missing_from_reference": len(absent_from_reference),
+            "vulnerability_definitions_missing_from_reference": len(rows.keys() - native.keys()),
+            "all_definitions": len(engine_results), "reference_definitions": len(native),
+            "report_disagreements": inconsistent_view,
             "sample_missing_from_engine": sorted(absent_from_engine)[:25],
             "sample_missing_from_reference": sorted(absent_from_reference)[:25],
             "scanoval_true": len(native_true), "auditledger_true": len(reported_true),
             "true_overlap": len(native_true & reported_true), "audit_only_true": len(reported_true - native_true),
             "missed_true": len(missed),
+            "all_positive_disagreements": all_positive_disagreements,
             "positive_parity": positive_parity,
             "status_parity": positive_parity and not disagreements,
-            "status_matches": len(rows) - len(absent_from_reference) - sum(disagreements.values()),
+            "status_matches": len(common) - sum(disagreements.values()),
             "status_disagreements": [{"reference": a, "auditledger": b, "count": count}
                                      for (a, b), count in sorted(disagreements.items())],
             "missed_outcomes": dict(mismatches), "missed_test_reasons": dict(reasons),
