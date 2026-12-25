@@ -25,8 +25,35 @@ pub(crate) const SECTIONS: [&str; 17] = [
 fn object(value: &Value) -> Map<String, Value> {
     value.as_object().cloned().unwrap_or_default()
 }
+
+// Older Windows agents wrapped a system_files section twice. Accept just that
+// shape. A direct list, even an empty one, must never be replaced by a nested
+// list from another field. Callers can read stored reports without rewriting them.
+fn legacy_file_sample<'a>(name: &str, value: &'a Map<String, Value>) -> Option<(&'a str, &'a Map<String, Value>)> {
+    if name != "system_files" || value.len() != 2 {
+        return None;
+    }
+    let status = value.get("status")?.as_str()?;
+    let inner = value.get("value")?.as_object()?;
+    if !matches!(status, "collected" | "partial")
+        || !["files", "folders"].iter().all(|key| {
+            inner.get(*key).and_then(Value::as_array).is_some_and(|rows| rows.iter().all(Value::is_object))
+        })
+    {
+        return None;
+    }
+    Some((status, inner))
+}
+
 pub(crate) fn section_value<'a>(sections: &'a Value, name: &str) -> Option<&'a Map<String, Value>> {
-    sections.get(name)?.get("value")?.as_object()
+    let entry = sections.get(name)?;
+    let value = entry.get("value")?.as_object()?;
+    if matches!(entry["status"].as_str(), Some("collected" | "partial")) {
+        if let Some((_, inner)) = legacy_file_sample(name, value) {
+            return Some(inner);
+        }
+    }
+    Some(value)
 }
 
 fn normalize_accounts(value: &Map<String, Value>) -> Value {
@@ -85,6 +112,11 @@ pub(crate) fn normalize(document: &Value, role: &str) -> Value {
         let mut normalized = match status {
             "collected" | "partial" if entry.get("value").is_some_and(Value::is_object) => {
                 let value = entry.get("value").unwrap().as_object().unwrap();
+                let (status, value) = match legacy_file_sample(name, value) {
+                    Some(("partial", inner)) => ("partial", inner),
+                    Some((_, inner)) => (status, inner),
+                    None => (status, value),
+                };
                 json!({"status": status, "value": if name == "local_accounts" { normalize_accounts(value) } else { Value::Object(value.clone()) }})
             }
             "unavailable" => json!({"status": "unavailable"}),
@@ -524,6 +556,31 @@ pub(crate) fn ports(sections: &Value, asset: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_system_file_samples_are_read_once_without_promoting_partial_evidence() {
+        let value = json!({"files":[{"path":"fixture.dll","version":"2.0"}],"folders":[{"status":"unavailable"}]});
+        for (outer, inner, status) in [
+            ("collected", "collected", "collected"),
+            ("collected", "partial", "partial"),
+            ("partial", "collected", "partial"),
+        ] {
+            let saved = json!({"system_files":{"status":outer,"value":{"status":inner,"value":value}}});
+            let normalized = normalize(&saved, "workstation");
+            assert_eq!(section_value(&saved, "system_files"), value.as_object());
+            assert_eq!(normalized["system_files"], json!({"status":status,"value":value}));
+            assert_eq!(normalize(&normalized, "workstation"), normalized);
+            assert_eq!(saved["system_files"]["value"]["value"], value);
+        }
+        let direct = json!({"status":"collected","value":value,"files":[]});
+        let saved = json!({"system_files":{"status":"collected","value":direct},
+                           "processes":{"status":"collected","value":{"status":"collected","value":value}}});
+        assert_eq!(section_value(&saved, "system_files"), direct.as_object());
+        assert_eq!(normalize(&saved, "workstation"), saved);
+        let invalid = json!({"system_files":{"status":"collected","value":{
+            "status":"collected","value":{"files":["invalid"],"folders":[]}}}});
+        assert_eq!(normalize(&invalid, "workstation"), invalid);
+    }
 
     fn rpc_section_report(name: &str, section: Value) -> Value {
         let mut sections = Map::new();

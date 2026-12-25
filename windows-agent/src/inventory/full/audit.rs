@@ -1135,16 +1135,23 @@ fn service_entries(rows: &[ServiceRecord]) -> Value {
     json!({"entries":entries})
 }
 
-fn process_entries(rows: Vec<ProcessRecord>, services: &BTreeMap<u32, Vec<String>>) -> Value {
+fn process_section(rows: Vec<ProcessRecord>, services: &BTreeMap<u32, Vec<String>>) -> Value {
     let total = rows.len();
     let mut entries = rows
         .into_iter()
         .take(4096)
         .enumerate()
         .map(|(item_index, process)| {
-            let pid = process.pid.unwrap_or(0);
+            let pid = process.pid;
             let path = process.path.unwrap_or_default();
-            let evidence = if path.is_empty() {
+            let path_status = if !path.trim().is_empty() {
+                "collected"
+            } else if matches!(pid, Some(0 | 4)) {
+                "not_applicable"
+            } else {
+                "unavailable"
+            };
+            let evidence = if path_status != "collected" {
                 None
             } else {
                 crate::inventory::diagnostic::stage("process.evidence", Some(item_index), || {
@@ -1155,16 +1162,24 @@ fn process_entries(rows: Vec<ProcessRecord>, services: &BTreeMap<u32, Vec<String
             };
             json!({
                 "pid":pid, "parent":process.parent.unwrap_or(0), "name":process.name,
-                "path":path, "vendor":evidence.as_ref().map(|row| row.vendor.clone()),
+                "path":path, "path_status":path_status,
+                "vendor":evidence.as_ref().map(|row| row.vendor.clone()),
                 "product":evidence.as_ref().map(|row| row.name.clone()),
                 "version":evidence.as_ref().map(|row| row.version.clone()),
                 "file_version":evidence.as_ref().map(|row| row.version.clone()),
-                "services":services.get(&pid).cloned().unwrap_or_default(),
+                "services":pid.and_then(|id| services.get(&id)).cloned().unwrap_or_default(),
             })
         })
         .collect::<Vec<_>>();
     entries.sort_by_key(|row| row["pid"].as_u64().unwrap_or(0));
-    json!({"total":total, "entries":entries})
+    let incomplete = total != entries.len()
+        || entries.iter().any(|row| row["path_status"] == "unavailable");
+    let value = json!({"total":total, "entries":entries});
+    if incomplete {
+        partial(value)
+    } else {
+        collected(value)
+    }
 }
 
 fn ipv4(address: u32) -> String {
@@ -1737,6 +1752,10 @@ fn sha256_file(path: &Path) -> Result<String, String> {
 
 fn system_files_section() -> Value {
     let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    system_files_in(root)
+}
+
+fn system_files_in(root: String) -> Value {
     let folders = [
         root.clone(),
         format!("{}\\System32", root),
@@ -1749,24 +1768,28 @@ fn system_files_section() -> Value {
     ];
     let folder_values = folders.into_iter().map(|folder| {
         let path = Path::new(&folder);
-        if !path.is_dir() {
-            return json!({"path":folder, "status":"absent"});
-        }
         let mut files = 0usize;
         let mut binaries = 0usize;
         match std::fs::read_dir(path) {
             Ok(entries) => {
-                for entry in entries.flatten() {
-                    let Ok(kind) = entry.file_type() else { continue };
+                let mut enumeration = "collected";
+                for entry in entries {
+                    let Ok(entry) = entry else { enumeration = "partial"; continue };
+                    let Ok(kind) = entry.file_type() else { enumeration = "partial"; continue };
                     if !kind.is_file() { continue; }
                     files += 1;
                     if matches!(entry.path().extension().and_then(|value| value.to_str()).map(|value| value.to_ascii_lowercase()).as_deref(), Some("exe" | "dll" | "sys")) {
                         binaries += 1;
                     }
                 }
-                json!({"path":folder, "status":"unavailable", "files":files, "binaries":binaries})
+                // Directory counts do not prove that ACLs were read.
+                json!({"path":folder, "status":"unavailable", "enumeration":enumeration,
+                       "files":files, "binaries":binaries})
             }
-            Err(_) => json!({"path":folder, "status":"unavailable"}),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                json!({"path":folder, "status":"absent", "enumeration":"absent"})
+            }
+            Err(_) => json!({"path":folder, "status":"unavailable", "enumeration":"unavailable"}),
         }
     }).collect::<Vec<_>>();
     let tracked = [
@@ -1787,6 +1810,8 @@ fn system_files_section() -> Value {
         "Microsoft.NET\\Framework64\\v4.0.30319\\System.Data.dll",
         "Microsoft.NET\\Framework\\v4.0.30319\\System.Data.dll",
     ];
+    let mut absent = Vec::new();
+    let mut unreadable = Vec::new();
     let file_values = tracked
         .into_iter()
         .enumerate()
@@ -1794,10 +1819,17 @@ fn system_files_section() -> Value {
             let full = Path::new(&root).join(relative);
             let (metadata, evidence) =
                 crate::inventory::diagnostic::stage("system_files.file", Some(item_index), || {
-                    let metadata = std::fs::metadata(&full).ok()?;
-                    if !metadata.is_file() {
-                        return None;
-                    }
+                    let metadata = match std::fs::metadata(&full) {
+                        Ok(metadata) if metadata.is_file() => metadata,
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            absent.push(relative);
+                            return None;
+                        }
+                        _ => {
+                            unreadable.push(relative);
+                            return None;
+                        }
+                    };
                     let evidence = crate::file_walk::read_file_evidence(&full).ok().flatten();
                     Some((metadata, evidence))
                 })?;
@@ -1820,7 +1852,20 @@ fn system_files_section() -> Value {
             }))
         })
         .collect::<Vec<_>>();
-    collected(json!({"folders":folder_values, "files":file_values}))
+    // Missing files must not masquerade as observed files for consumers of
+    // this list. Keep the request and the reasons separately for reconciliation.
+    let incomplete = !unreadable.is_empty()
+        || folder_values.iter().any(|row| {
+            !matches!(row["enumeration"].as_str(), Some("absent" | "collected"))
+        })
+        || file_values.iter().any(|row| row["sha256"].is_null());
+    let value = json!({"folders":folder_values, "files":file_values,
+        "expected":tracked, "absent":absent, "unavailable":unreadable});
+    if incomplete {
+        partial(value)
+    } else {
+        collected(value)
+    }
 }
 
 pub fn collect() -> Value {
@@ -1964,14 +2009,12 @@ pub fn collect() -> Value {
     sections.insert(
         "processes".to_string(),
         process_rows
-            .map(|rows| collected(process_entries(rows, &service_processes)))
+            .map(|rows| process_section(rows, &service_processes))
             .unwrap_or_else(unavailable),
     );
     sections.insert(
         "system_files".to_string(),
-        crate::inventory::diagnostic::stage("audit.system_files", None, || {
-            collected(system_files_section())
-        }),
+        crate::inventory::diagnostic::stage("audit.system_files", None, system_files_section),
     );
     sections.insert(
         "local_accounts".to_string(),
@@ -1989,6 +2032,51 @@ pub fn collect() -> Value {
 mod tests {
     use super::*;
     use sha2::Digest;
+
+    #[test]
+    fn system_file_sample_has_one_envelope_and_reconciles_all_requests() {
+        let temp = std::env::temp_dir().join(format!(
+            "auditledger-sample-{}-{}",
+            std::process::id(), chrono::Utc::now().timestamp_micros()
+        ));
+        std::fs::create_dir(&temp).unwrap();
+        let system = temp.join("System32");
+        std::fs::create_dir(&system).unwrap();
+        let file = system.join("ntdll.dll");
+        std::fs::write(&file, b"fixture").unwrap();
+        let directory = system.join("ntoskrnl.exe");
+        std::fs::create_dir(&directory).unwrap();
+        let sample = system_files_in(temp.to_string_lossy().to_string());
+        std::fs::remove_file(&file).unwrap();
+        std::fs::remove_dir(&directory).unwrap();
+        std::fs::remove_dir(&system).unwrap();
+        std::fs::remove_dir(&temp).unwrap();
+        assert_eq!(sample["status"], "partial");
+        let value = &sample["value"];
+        assert!(value.get("value").is_none());
+        assert_eq!(value["folders"].as_array().unwrap().len(), 8);
+        assert_eq!(value["folders"][1]["enumeration"], "collected");
+        assert_eq!(value["folders"][1]["binaries"], 1);
+        assert_eq!(value["files"].as_array().unwrap().len(), 1);
+        assert_eq!(value["files"][0]["relative_path"], r"System32\ntdll.dll");
+        assert_eq!(value["unavailable"], json!([r"System32\ntoskrnl.exe"]));
+        assert_eq!(value["expected"].as_array().unwrap().len(), 16);
+        assert_eq!(value["absent"].as_array().unwrap().len(), 14);
+    }
+
+    #[test]
+    fn missing_process_paths_are_not_reported_as_collected() {
+        let row = |pid| ProcessRecord { pid, path: None, parent: None, name: None };
+        let system = process_section(vec![row(Some(0)), row(Some(4))], &BTreeMap::new());
+        assert_eq!(system["status"], "collected");
+        assert_eq!(system["value"]["entries"][0]["path_status"], "not_applicable");
+        let user = process_section(vec![row(Some(42)), row(None)], &BTreeMap::new());
+        assert_eq!(user["status"], "partial");
+        assert_eq!(user["value"]["total"], 2);
+        assert!(user["value"]["entries"][0]["pid"].is_null());
+        assert_eq!(user["value"]["entries"][0]["path_status"], "unavailable");
+        assert_eq!(user["value"]["entries"][1]["path_status"], "unavailable");
+    }
 
     #[test]
     fn shared_sha256_file_streams_content_and_enforces_the_existing_size_cap() {

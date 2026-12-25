@@ -132,8 +132,25 @@ ACCOUNT_FLAGS = ("enabled", "locked", "password_required", "password_changeable"
 ACCOUNT_TIMES = ("password_last_set", "password_expires", "account_expires", "last_logon")
 
 
+def _sample_fields(name, entry):
+    """Read the original double envelope without modifying the archived document."""
+    status, value = entry.get("status"), entry.get("value")
+    if (name == "system_files" and status in ("collected", "partial") and isinstance(value, dict)
+            and value.keys() == {"status", "value"} and value["status"] in ("collected", "partial")):
+        inner = value["value"]
+        if isinstance(inner, dict) and all(isinstance(inner.get(key), list)
+                                           and all(isinstance(row, dict) for row in inner[key])
+                                           for key in ("files", "folders")):
+            return ("partial" if value["status"] == "partial" else status), inner
+    return status, value
+
+
 def section_value(sections, name):
-    return sections.get(name, {}).get("value", {})
+    entry = sections.get(name)
+    if not isinstance(entry, dict):
+        return {}
+    _, value = _sample_fields(name, entry)
+    return value if isinstance(value, dict) else {}
 
 
 def normalize_accounts(data):
@@ -290,7 +307,8 @@ def normalize_sections(document, *, role=None):
         entry = document[key]
         if not isinstance(entry, dict):
             continue
-        status, value, reason = entry.get("status"), entry.get("value"), entry.get("reason")
+        status, value = _sample_fields(key, entry)
+        reason = entry.get("reason")
         if status in ("collected", "partial") and isinstance(value, dict):
             sections[key] = {"status": status, "value": normalize_accounts(value) if key == "local_accounts" else value}
         elif status == "unavailable":

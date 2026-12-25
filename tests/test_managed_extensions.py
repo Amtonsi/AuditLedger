@@ -337,6 +337,23 @@ class ManagedExtensionsTests(unittest.TestCase):
         with self.assertRaisesRegex(managed_collectors.CatalogError, "за пределами"):
             managed_collectors.merge_rpc_directory_files(response, frame)
 
+    def test_old_agent_file_section_preserves_rows_and_never_promotes_partial_data(self):
+        sample = {"files": [{"path": "fixture.dll", "version": "2.0"}], "folders": [{"status": "unavailable"}]}
+        for outer, inner, status in (("collected", "collected", "collected"),
+                                     ("collected", "partial", "partial"), ("partial", "collected", "partial")):
+            saved = {"system_files": {"status": outer, "value": {"status": inner, "value": sample}}}
+            normalized = windows_audit.normalize_sections(saved)
+            self.assertEqual(windows_audit.section_value(saved, "system_files"), sample)
+            self.assertEqual(normalized, {"system_files": {"status": status, "value": sample}})
+            self.assertEqual(windows_audit.normalize_sections(normalized), normalized)
+            self.assertEqual(saved["system_files"]["value"]["value"], sample)
+        for section, value in (("system_files", {"status": "collected", "value": sample, "files": []}),
+                               ("system_files", {"status": "collected", "value": {"files": [0], "folders": []}}),
+                               ("processes", {"status": "collected", "value": sample})):
+            direct = {section: {"status": "collected", "value": value}}
+            self.assertEqual(windows_audit.normalize_sections(direct), direct)
+            self.assertEqual(windows_audit.section_value(direct, section), value)
+
     def test_rpc_marks_only_known_pre_vista_sections_inapplicable(self):
         payload = {"platform": "windows", "host": "lab", "os": "Microsoft Windows XP Professional",
                    "release": "5.1.2600", "build": "2600", "architecture": "x86", "role": "workstation",

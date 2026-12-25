@@ -350,10 +350,9 @@ impl InventoryAssessment {
 }
 
 fn section_value(sections: &Value, name: &str) -> Value {
-    sections
-        .get(name)
-        .and_then(|section| section.get("value"))
+    crate::windows_audit::section_value(sections, name)
         .cloned()
+        .map(Value::Object)
         .unwrap_or_else(|| json!({}))
 }
 
