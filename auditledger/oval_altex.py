@@ -352,6 +352,32 @@ def indexed(root, container, section, key="id", instance=False):
     return values
 
 
+def existence_result(check, existing, absent, errors, uncollected):
+    """OVAL ExistenceEnumeration for item references with a complete collection flag."""
+    if ((check == "all_exist" and absent) or (check == "none_exist" and existing)
+            or (check == "only_one_exists" and existing > 1)):
+        return FALSE
+    if (check in ("at_least_one_exists", "any_exist") and existing) or (check == "any_exist" and not errors):
+        return TRUE
+    if errors:
+        return "error"
+    if uncollected:
+        return "unknown"
+    return TRUE if check == "none_exist" or existing else FALSE
+
+
+def bounded_evidence(groups, result):
+    """Preserve the decisive child when a large tree exceeds the report budget."""
+    if sum(len(group) for _, group in groups) > 32:
+        groups.sort(key=lambda group: group[0] != result)
+    evidence = []
+    for _, group in groups:
+        evidence.extend(group[:32 - len(evidence)])
+        if len(evidence) == 32:
+            break
+    return evidence
+
+
 class Evaluation:
     def __init__(self, definitions, facts):
         self.definitions = indexed(definitions, f"{DEF}definitions", "definitions")
@@ -368,6 +394,7 @@ class Evaluation:
             lambda identifier: evaluator.test(identifier))
         self.state_variable = lru_cache(maxsize=512)(lambda identifier: evaluator.string_variable(identifier))
         self.results = {}
+        self.item_counts = {}
 
     def string_variable(self, identifier, path=(), budget=None):
         if budget is None:
@@ -607,7 +634,7 @@ class Evaluation:
                     or not variables.issubset({value.get("variable_id") for value in bindings})):
                 return SKIP, "unsupported"
         expected = test.get("check_existence", "at_least_one_exists")
-        if expected not in ("at_least_one_exists", "none_exist", "all_exist"):
+        if expected not in ("at_least_one_exists", "none_exist", "all_exist", "any_exist", "only_one_exists"):
             return SKIP, "unsupported"
         if flag == "not applicable":
             return "not applicable", "collection"
@@ -620,14 +647,16 @@ class Evaluation:
             if any(row is None or row.tag not in item_namespaces or row.get("status") != "does not exist"
                    for row in rows):
                 return "unknown", "collection"
-            return (TRUE if expected == "none_exist" else FALSE), "collection"
-        if flag != "complete":
+            return (TRUE if expected in ("none_exist", "any_exist") else FALSE), "collection"
+        incomplete = flag == "incomplete"
+        if flag != "complete" and not incomplete or incomplete and not rows:
             return "unknown", "collection"
-        if not rows or any(row is None or row.tag not in item_namespaces for row in rows):
+        if (not rows or len(set(identifiers)) != len(identifiers)
+                or any(row is None or row.tag not in item_namespaces for row in rows)):
             return "unknown", "item_missing"
         existence = [row.get("status", "exists") for row in rows]
-        if any(status not in ("exists", "does not exist") for status in existence):
-            return ("error" if "error" in existence else "unknown"), "collection"
+        if any(status not in ("exists", "does not exist", "error", "not collected") for status in existence):
+            return "unknown", "collection"
         present = [row for row, status in zip(rows, existence) if status == "exists"]
         if kind == "variable":
             references = obj.findall(f"{IND_DEF}var_ref")
@@ -637,13 +666,21 @@ class Evaluation:
                 != [variable] for row in present
             ):
                 return "unknown", "variable_binding"
-        if expected == "none_exist":
-            return (FALSE if present else TRUE), "collection"
-        if not present or (expected == "all_exist" and len(present) != len(rows)):
-            return FALSE, "collection"
+        absent, errors, uncollected = (existence.count(s) for s in ("does not exist", "error", "not collected"))
+        if present and absent and not (errors or uncollected):
+            self.item_counts[identifier] = {"existing": len(present), "absent": absent,
+                                            "check": check, "check_existence": expected}
+        existence_status = existence_result(expected, len(present), absent, errors, uncollected)
+        if incomplete:
+            if (expected == "none_exist" and present) or (expected == "only_one_exists" and len(present) > 1):
+                return FALSE, "collection"
+            if not present:
+                return "unknown", "collection"
+        elif existence_status != TRUE or expected == "none_exist":
+            return existence_status, "collection"
         state_refs = [node.get("state_ref") for node in test.findall(f"{definition_ns}state")]
         if not state_refs:
-            return TRUE, "collection"
+            return ("unknown" if incomplete else TRUE), "collection"
         states = [self.states.get(reference) for reference in state_refs]
         if any(state is None or state.tag != f"{definition_ns}{kind}_state" for state in states):
             return "unknown", "state_missing"
@@ -651,7 +688,16 @@ class Evaluation:
             [compare_state(kind, state, row, definition_ns, item_namespaces[row.tag], fields, self.state_variable)
              for state in states],
                                  test.get("state_operator", "AND")) for row in present]
+        if errors:
+            matches.append("error")
+        if uncollected or incomplete:
+            # An uncollected candidate may still change the decision.
+            matches.append("unknown")
         result = aggregate(matches, check)
+        if incomplete and result != FALSE and not (
+            check == "at least one" and result == TRUE and expected in ("at_least_one_exists", "any_exist")
+        ):
+            return "unknown", "collection"
         return result, "unsupported" if result == SKIP else "comparison"
 
     def definition(self, identifier, path=(), depth=0):
@@ -679,18 +725,21 @@ class Evaluation:
             test_ref = attributes.get("test_ref", "")
             result, reason = self.test_cache(test_ref)
             evidence = [{"id": test_ref, "result": result, "reason": reason}]
+            if test_ref in self.item_counts:
+                evidence[0]["items"] = self.item_counts[test_ref].copy()
         elif node.tag == f"{DEF}extend_definition":
             result, evidence = self.definition(attributes.get("definition_ref", ""), path, depth + 1)
         elif node.tag == f"{DEF}criteria":
-            children = []
+            children, groups = [], []
             for child in node:
                 if child.tag in (f"{DEF}criteria", f"{DEF}criterion", f"{DEF}extend_definition"):
                     part, details = self.criteria(child, path, depth + 1)
                     children.append(part)
-                    evidence = (evidence + details)[:8]
+                    groups.append((part, details))
                 else:
                     children.append(SKIP)
             result = join_outcomes(children, attributes.get("operator", "AND"))
+            evidence = bounded_evidence(groups, result)
         else:
             result = SKIP
         return negate(result, attributes.get("negate", "false")), evidence

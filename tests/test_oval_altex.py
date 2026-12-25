@@ -1,4 +1,6 @@
 import gc
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 from weakref import ref
@@ -262,6 +264,56 @@ class AltexTests(unittest.TestCase):
         SubElement(recorded, f"{SC}reference", item_ref="2")
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"unknown": 1})
 
+    def test_item_status_matrix_without_a_state(self):
+        cases = json.loads(Path(__file__).with_name("oval-existence-cases.json").read_text(encoding="utf-8"))
+        for check, statuses, expected in cases:
+            with self.subTest(check=check, statuses=statuses):
+                facts, definitions = fixture()
+                test = definitions.find(f"{DEF}tests")[0]
+                test.set("check_existence", check)
+                test.remove(test.find(f"{ALT_DEF}state"))
+                collected = facts.find(f"{SC}collected_objects")[0]
+                data = facts.find(f"{SC}system_data")
+                data.clear()
+                collected.remove(collected.find(f"{SC}reference"))
+                for i, status in enumerate(statuses.split(","), 1):
+                    SubElement(data, f"{ALT_FACTS[0]}nginxfile_item", id=str(i), status=status)
+                    SubElement(collected, f"{SC}reference", item_ref=str(i))
+                self.assertEqual(evaluate(facts, definitions)["counts"], {expected: 1})
+
+    def test_incomplete_collection_keeps_only_conclusive_results(self):
+        for check, actual, expected in [
+            ("all", "off", "unknown"), ("all", "on", "false"),
+            ("at least one", "off", "true"), ("at least one", "on", "unknown"),
+            ("only one", "off", "unknown"), ("none satisfy", "off", "false"),
+        ]:
+            with self.subTest(check=check, actual=actual):
+                facts, definitions = fixture(observed=actual)
+                definitions.find(f"{DEF}tests")[0].set("check", check)
+                facts.find(f"{SC}collected_objects")[0].set("flag", "incomplete")
+                self.assertEqual(evaluate(facts, definitions)["counts"], {expected: 1})
+
+    def test_evidence_limit_keeps_the_late_decision(self):
+        for operator, negate, expected in [("AND", "false", "false"), ("OR", "true", "true")]:
+            facts, definitions = fixture()
+            criteria = definitions.find(f"{DEF}definitions")[0].find(f"{DEF}criteria")
+            criteria.set("operator", operator)
+            criteria[0].set("negate", negate)
+            for _ in range(40):
+                SubElement(criteria, f"{DEF}criterion", test_ref="oval:fixture:tst:1", negate=negate)
+            # A negation on the last successful test changes the parent decision.
+            from copy import deepcopy
+            tests = definitions.find(f"{DEF}tests")
+            last = deepcopy(tests[0])
+            last.set("id", "oval:fixture:tst:2")
+            tests.append(last)
+            SubElement(criteria, f"{DEF}criterion", test_ref="oval:fixture:tst:2",
+                       negate="true" if operator == "AND" else "false")
+            row = evaluate(facts, definitions)["results"][0]
+            self.assertEqual(row["result"], expected)
+            self.assertLessEqual(len(row["tests"]), 32)
+            self.assertEqual(row["tests"][0]["id"], "oval:fixture:tst:2")
+
     def test_windows_file_state_applies_only_to_existing_items(self):
         facts, rules = fixture("file", "version", "8.0.50727.7000", "8.0.50727.7051",
                                operation="greater than or equal", datatype="version",
@@ -273,7 +325,11 @@ class AltexTests(unittest.TestCase):
         SubElement(system_data, f"{WIN_FACTS}file_item", id="2", status="does not exist")
         SubElement(recorded, f"{SC}reference", item_ref="2")
 
-        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+        result = evaluate(facts, rules, platform="windows")
+        self.assertEqual(result["counts"], {"true": 1})
+        self.assertEqual(result["results"][0]["tests"][0]["items"], {
+            "existing": 1, "absent": 1, "check": "all", "check_existence": "at_least_one_exists",
+        })
         test.set("check_existence", "all_exist")
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
 

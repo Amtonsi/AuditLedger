@@ -96,6 +96,25 @@ pub(crate) fn aggregate(values: &[Outcome], check: &str) -> Outcome {
     }
 }
 
+// OVAL ExistenceEnumeration. Some counts already settle the question
+// even when other candidates returned an error or were not collected.
+fn existence_result(
+    check: &str, existing: usize, absent: usize, errors: usize, uncollected: usize,
+) -> Outcome {
+    match check {
+        "all_exist" if absent > 0 => Outcome::False,
+        "none_exist" if existing > 0 => Outcome::False,
+        "only_one_exists" if existing > 1 => Outcome::False,
+        "at_least_one_exists" | "any_exist" if existing > 0 => Outcome::True,
+        "any_exist" if errors == 0 => Outcome::True,
+        _ if errors > 0 => Outcome::Error,
+        _ if uncollected > 0 => Outcome::Unknown,
+        "none_exist" => Outcome::True,
+        _ if existing > 0 => Outcome::True,
+        _ => Outcome::False,
+    }
+}
+
 fn negate(result: Outcome, flag: &str) -> Outcome {
     match flag {
         "true" | "1" => match result {
@@ -611,6 +630,7 @@ pub(crate) struct Evaluation<'a> {
     pub(crate) other_instances: BTreeSet<String>,
     items: BTreeMap<String, &'a XmlNode>,
     test_cache: RefCell<BTreeMap<String, (Outcome, &'static str)>>,
+    item_counts: RefCell<BTreeMap<String, Value>>,
     definition_cache: RefCell<BTreeMap<String, (Outcome, Vec<Value>)>>,
 }
 
@@ -633,6 +653,7 @@ impl<'a> Evaluation<'a> {
             other_instances,
             items: indexed(facts, "system_data")?,
             test_cache: RefCell::new(BTreeMap::new()),
+            item_counts: RefCell::new(BTreeMap::new()),
             definition_cache: RefCell::new(BTreeMap::new()),
         })
     }
@@ -763,7 +784,9 @@ impl<'a> Evaluation<'a> {
         } else {
             expected
         };
-        if !matches!(expected, "at_least_one_exists" | "none_exist" | "all_exist") {
+        if !matches!(expected,
+            "at_least_one_exists" | "none_exist" | "all_exist" | "only_one_exists" | "any_exist"
+        ) {
             return (Outcome::NotEvaluated, "unsupported");
         }
         match flag {
@@ -796,7 +819,7 @@ impl<'a> Evaluation<'a> {
                 return (Outcome::Unknown, "collection");
             }
             return (
-                if expected == "none_exist" {
+                if matches!(expected, "none_exist" | "any_exist") {
                     Outcome::True
                 } else {
                     Outcome::False
@@ -804,10 +827,12 @@ impl<'a> Evaluation<'a> {
                 "collection",
             );
         }
-        if flag != "complete" {
+        let incomplete = flag == "incomplete";
+        if (flag != "complete" && !incomplete) || (incomplete && rows.is_empty()) {
             return (Outcome::Unknown, "collection");
         }
         if rows.is_empty()
+            || (references.len() > 1 && references.iter().collect::<BTreeSet<_>>().len() != references.len())
             || rows
                 .iter()
                 .any(|row| row.is_none_or(|row| !valid_kind(row)))
@@ -815,24 +840,17 @@ impl<'a> Evaluation<'a> {
             return (Outcome::Unknown, "item_missing");
         }
         let rows = rows.into_iter().flatten().collect::<Vec<_>>();
-        if rows
-            .iter()
-            .any(|row| !matches!(row.attribute("status"), "" | "exists" | "does not exist"))
-        {
-            return (
-                if rows.iter().any(|row| row.attribute("status") == "error") {
-                    Outcome::Error
-                } else {
-                    Outcome::Unknown
-                },
-                "collection",
-            );
+        let mut present = Vec::new();
+        let (mut absent, mut errors, mut uncollected) = (0, 0, 0);
+        for row in &rows {
+            match row.attribute("status") {
+                "" | "exists" => present.push(*row),
+                "does not exist" => absent += 1,
+                "error" => errors += 1,
+                "not collected" => uncollected += 1,
+                _ => return (Outcome::Unknown, "collection"),
+            }
         }
-        let present = rows
-            .iter()
-            .copied()
-            .filter(|row| matches!(row.attribute("status"), "" | "exists"))
-            .collect::<Vec<_>>();
         if kind == "variable" {
             let references = object.children(IND_DEF, "var_ref").collect::<Vec<_>>();
             let variable = if references.len() == 1 {
@@ -854,25 +872,30 @@ impl<'a> Evaluation<'a> {
                 return (Outcome::Unknown, "variable_binding");
             }
         }
-        if expected == "none_exist" {
-            return (
-                if present.is_empty() {
-                    Outcome::True
-                } else {
-                    Outcome::False
-                },
-                "collection",
-            );
+        if !present.is_empty() && absent > 0 && errors + uncollected == 0 {
+            self.item_counts.borrow_mut().insert(identifier.to_owned(), json!({
+                "existing": present.len(), "absent": absent, "check": check, "check_existence": expected,
+            }));
         }
-        if present.is_empty() || expected == "all_exist" && present.len() != rows.len() {
-            return (Outcome::False, "collection");
+        let existence = existence_result(expected, present.len(), absent, errors, uncollected);
+        if incomplete {
+            if (expected == "none_exist" && !present.is_empty())
+                || (expected == "only_one_exists" && present.len() > 1)
+            {
+                return (Outcome::False, "collection");
+            }
+            if present.is_empty() {
+                return (Outcome::Unknown, "collection");
+            }
+        } else if existence != Outcome::True || expected == "none_exist" {
+            return (existence, "collection");
         }
         let state_refs = test
             .children(definition_ns, "state")
             .map(|node| node.attribute("state_ref"))
             .collect::<Vec<_>>();
         if state_refs.is_empty() {
-            return (Outcome::True, "collection");
+            return (if incomplete { Outcome::Unknown } else { Outcome::True }, "collection");
         }
         let states = state_refs
             .iter()
@@ -884,7 +907,7 @@ impl<'a> Evaluation<'a> {
             return (Outcome::Unknown, "state_missing");
         }
         let states = states.into_iter().flatten().collect::<Vec<_>>();
-        let matches = present
+        let mut matches = present
             .iter()
             .map(|row| {
                 join_outcomes(
@@ -899,7 +922,19 @@ impl<'a> Evaluation<'a> {
                 )
             })
             .collect::<Vec<_>>();
+        if errors > 0 {
+            matches.push(Outcome::Error);
+        }
+        if uncollected > 0 || incomplete {
+            matches.push(Outcome::Unknown);
+        }
         let result = aggregate(&matches, check);
+        if incomplete && result != Outcome::False
+            && !(check == "at least one" && result == Outcome::True
+                && matches!(expected, "at_least_one_exists" | "any_exist"))
+        {
+            return (Outcome::Unknown, "collection");
+        }
         (
             result,
             if result == Outcome::NotEvaluated {
@@ -1820,7 +1855,11 @@ impl<'a> Evaluation<'a> {
         } else if node.is(DEF, "criterion") {
             let test_ref = node.attribute("test_ref");
             let (result, reason) = self.test(test_ref);
-            evidence.push(json!({"id": test_ref, "result": result.as_str(), "reason": reason}));
+            let mut detail = json!({"id": test_ref, "result": result.as_str(), "reason": reason});
+            if let Some(items) = self.item_counts.borrow().get(test_ref) {
+                detail["items"] = items.clone();
+            }
+            evidence.push(detail);
             result
         } else if node.is(DEF, "extend_definition") {
             let (result, details) =
@@ -1829,6 +1868,7 @@ impl<'a> Evaluation<'a> {
             result
         } else if node.is(DEF, "criteria") {
             let mut children = Vec::new();
+            let mut groups = Vec::new();
             for child in &node.children {
                 if child.namespace == DEF
                     && matches!(
@@ -1838,17 +1878,22 @@ impl<'a> Evaluation<'a> {
                 {
                     let (part, details) = self.criteria(child, path, depth + 1);
                     children.push(part);
-                    evidence.extend(details);
+                    groups.push((part, details));
                 } else {
                     children.push(Outcome::NotEvaluated);
                 }
             }
-            evidence.sort_by_key(|row| usize::from(row["result"].as_str() != Some("unknown")));
-            evidence.truncate(32);
-            join_outcomes(&children, {
+            let decision = join_outcomes(&children, {
                 let operator = node.attribute("operator");
                 if operator.is_empty() { "AND" } else { operator }
-            })
+            });
+            // Apply the budget after negation and child aggregation. A late
+            // decisive branch must not be hidden behind unrelated outcomes.
+            if groups.iter().map(|(_, rows)| rows.len()).sum::<usize>() > 32 {
+                groups.sort_by_key(|(part, _)| *part != decision);
+            }
+            evidence = groups.into_iter().flat_map(|(_, detail)| detail).take(32).collect();
+            decision
         } else {
             Outcome::NotEvaluated
         };
@@ -2178,6 +2223,140 @@ mod tests {
                 );
             assert_eq!(evaluate(&facts, &rules), expected);
         }
+    }
+
+    // The offline acceptance runner uses this same test binary on the supplied
+    // XML pair. It exports only identities and outcomes, never raw host facts.
+    #[test]
+    fn native_recorded_replay() {
+        use sha2::{Digest, Sha256};
+
+        fn replay(facts: &[u8], rules: &[u8]) -> serde_json::Value {
+            let definitions = crate::oval::document(
+                rules, crate::oval::MAX_DEFINITIONS_FILE, "definitions"
+            ).unwrap();
+            let characteristics = crate::oval::document(
+                facts, crate::oval::MAX_RESULTS_FILE, "facts"
+            ).unwrap();
+            assert!(definitions.is(DEF, "oval_definitions"));
+            assert!(characteristics.is(SC, "oval_system_characteristics"));
+            let engine = Evaluation::new(&definitions, &characteristics).unwrap();
+            let mut outcomes = Vec::new();
+            for (id, rule) in &engine.definitions {
+                assert!(crate::oval::valid_id(id, "def"));
+                let result = engine.definition(id).0;
+                outcomes.push(serde_json::json!([id, rule.attribute("version"), "1", result.as_str()]));
+            }
+            let mut tests = Vec::new();
+            for (id, test) in &engine.tests {
+                assert!(crate::oval::valid_id(id, "tst"));
+                let (result, reason) = engine.test(id);
+                tests.push(serde_json::json!([id, test.attribute("version"), "1", result.as_str(), reason]));
+            }
+            serde_json::json!({
+                "facts_sha256":format!("{:x}", Sha256::digest(facts)),
+                "rules_sha256":format!("{:x}", Sha256::digest(rules)),
+                "definitions":outcomes, "tests":tests,
+            })
+        }
+
+        let (facts, rules) = fixture("nginxfile", "value_of", Some("value"), Some("value"), Options::default());
+        let sample = replay(facts.as_bytes(), rules.as_bytes());
+        assert_eq!(sample["definitions"][0][3], "true");
+        assert_eq!(sample["tests"][0][3], "true");
+        assert!(!sample.to_string().contains("example.test"));
+        if let Some(folder) = std::env::var_os("AUDITLEDGER_QA_REPLAY_DIR") {
+            use std::{fs, io::Write, path::PathBuf};
+            let root = PathBuf::from(folder);
+            assert!(root.is_absolute());
+            let load = |name: &str, limit: usize| {
+                use std::io::Read;
+                let mut bytes = Vec::new();
+                fs::File::open(root.join(name)).unwrap().take(limit as u64 + 1)
+                    .read_to_end(&mut bytes).unwrap();
+                assert!(bytes.len() <= limit);
+                bytes
+            };
+            let report = replay(
+                &load("facts.xml", crate::oval::MAX_RESULTS_FILE),
+                &load("definitions.xml", crate::oval::MAX_DEFINITIONS_FILE),
+            );
+            let mut output = std::io::BufWriter::new(fs::File::create_new(root.join("native.json")).unwrap());
+            serde_json::to_writer(&mut output, &report).unwrap();
+            output.flush().unwrap();
+        }
+    }
+
+    #[test]
+    fn complete_item_status_matrix_without_state() {
+        let cases: Vec<(String, String, String)> = serde_json::from_str(include_str!(
+            "../../tests/oval-existence-cases.json"
+        )).unwrap();
+        let (facts, rules) = fixture("file", "version", Some("1.0"), Some("1.0"), Options {
+            definition_ns: WIN_DEF, facts_ns: WIN_FACTS, ..Options::default()
+        });
+        let rules = rules.replace(r#"<state state_ref="oval:fixture:ste:1"/>"#, "");
+        for (check, statuses, expected) in cases {
+            let mut references = String::new();
+            let mut items = String::new();
+            for (id, status) in (1..).zip(statuses.split(',')) {
+                references.push_str(&format!(r#"<reference item_ref="{id}"/>"#));
+                items.push_str(&format!(r#"<file_item xmlns="{WIN_FACTS}" id="{id}" status="{status}"/>"#));
+            }
+            let mut sample = facts.clone();
+            let start = sample.find("<system_data>").unwrap() + "<system_data>".len();
+            sample.replace_range(start..sample.find("</system_data>").unwrap(), &items);
+            let sample = sample.replace(r#"<reference item_ref="1"/>"#, &references);
+            let rules = rules.replace("at_least_one_exists", &check);
+            assert_eq!(evaluate(&sample, &rules).as_str(), expected, "{check} {statuses}");
+        }
+    }
+
+    #[test]
+    fn file_check_ignores_an_explicitly_absent_candidate_and_records_why() {
+        let (facts, rules) = fixture("file", "version", Some("8.0.50727.7000"), Some("8.0.50727.7051"), Options {
+            operation: "greater than or equal", datatype: Some("version"),
+            definition_ns: WIN_DEF, facts_ns: WIN_FACTS, ..Options::default()
+        });
+        let sample = facts.replace("</object></collected_objects>",
+            r#"<reference item_ref="2"/></object></collected_objects>"#)
+            .replace("</system_data>", &format!(
+                r#"<file_item xmlns="{WIN_FACTS}" id="2" status="does not exist"/></system_data>"#));
+        let (result, rows) = evaluate_details(&sample, &rules);
+        assert_eq!(result, Outcome::True, "{rows:?}");
+        assert_eq!(rows[0]["items"], serde_json::json!({
+            "existing":1, "absent":1, "check":"all", "check_existence":"at_least_one_exists"
+        }));
+        assert_eq!(evaluate(&sample, &rules.replace("at_least_one_exists", "all_exist")), Outcome::False);
+    }
+
+    #[test]
+    fn incomplete_object_requires_decisive_evidence() {
+        for (check, observed, expected) in [
+            ("all", "off", Outcome::Unknown), ("all", "on", Outcome::False),
+            ("at least one", "off", Outcome::True), ("at least one", "on", Outcome::Unknown),
+            ("only one", "off", Outcome::Unknown), ("none satisfy", "off", Outcome::False),
+        ] {
+            let (facts, rules) = fixture("nginxfile", "value_of", Some("off"), Some(observed), Options::default());
+            let sample = facts.replace(r#"flag="complete""#, r#"flag="incomplete""#);
+            let rules = rules.replace(r#"check="all""#, &format!(r#"check="{check}""#));
+            assert_eq!(evaluate(&sample, &rules), expected, "{check} {observed}");
+        }
+    }
+
+    #[test]
+    fn bounded_evidence_keeps_the_decisive_negated_branch() {
+        let (facts, rules) = fixture("nginxfile", "value_of", Some("off"), Some("off"), Options::default());
+        let extra = r#"<criterion test_ref="oval:fixture:tst:1"/>"#.repeat(40);
+        let rules = rules.replace("</criteria>", &format!(
+            r#"{extra}<criterion test_ref="oval:fixture:tst:2" negate="true"/></criteria>"#));
+        let start = rules.find("<nginxfile_test ").unwrap();
+        let extra_test = rules[start..rules.find("</tests>").unwrap()]
+            .replace("oval:fixture:tst:1", "oval:fixture:tst:2");
+        let (result, rows) = evaluate_details(&facts, &rules.replace("</tests>", &format!("{extra_test}</tests>")));
+        assert_eq!(result, Outcome::False);
+        assert_eq!(rows.len(), 32);
+        assert_eq!(rows[0]["id"], "oval:fixture:tst:2");
     }
 
     #[test]

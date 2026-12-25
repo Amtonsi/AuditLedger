@@ -201,7 +201,12 @@
         {% for ref in row.references %}<code>{{ ref }}</code>{% if not loop.last %}, {% endif %}{% endfor %}
         {% if row.tests %}
         <details><summary>Критерии из отчёта</summary>
-          <ul class="clean">{% for test in row.tests %}<li><code>{{ test.id }}</code> · {{ test.result }}{% if test.reason %} · {{ evaluation_reasons[test.reason] }}{% endif %}</li>{% endfor %}</ul>
+          <ul class="clean">{% for test in row.tests %}<li><code>{{ test.id }}</code> · {{ test.result }}{% if test.reason %} · {{ evaluation_reasons.get(test.reason, test.reason) }}{% endif %}
+          {% set counts = test.get('items') %}
+          {% if counts %}<br>Найдено {{ counts.existing }}, отсутствует {{ counts.absent }}.
+            <code>{{ counts.check_existence }}</code> · <code>{{ counts.check }}</code>.
+            {% if test.reason == 'comparison' %}Состояние проверено только для найденных элементов.{% endif %}
+          {% endif %}</li>{% endfor %}</ul>
         </details>
         {% elif not row.references %}<span>Дополнительных сведений в отчёте нет.</span>{% endif %}
       </td>
