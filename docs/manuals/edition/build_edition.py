@@ -15,6 +15,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 EDITION = Path(__file__).resolve().parent
 ROOT = EDITION.parents[2]
+QA_DIR_EXPLICIT = "AUDITLEDGER_QA_DIR" in os.environ
+QA_EVIDENCE = Path(os.environ.get("AUDITLEDGER_QA_DIR", ROOT.parent / "qa")) / "evidence"
 sys.path.insert(0, str(EDITION.parent))
 from build import ROOT_FILES, TEXT_SUFFIXES, file_description, list_symbols, source_selected
 
@@ -359,12 +361,12 @@ def final_qa_evidence(code, row):
 
     external = evidence.startswith("qa/evidence/")
     if external:
-        evidence_root = (ROOT.parent / "qa" / "evidence").resolve()
-        report = (ROOT.parent / evidence).resolve()
+        evidence_root = QA_EVIDENCE.resolve()
+        report = evidence_root / evidence.removeprefix("qa/evidence/")
     else:
         evidence_root = (EDITION / "test-evidence").resolve()
-        report = (evidence_root / evidence).resolve()
-    if not report.is_relative_to(evidence_root) or not report.is_file() or report.is_symlink():
+        report = evidence_root / evidence
+    if report.is_symlink() or not report.resolve().is_relative_to(evidence_root) or not report.is_file():
         raise ValueError(f"{code}: sanitized QA evidence отсутствует или небезопасно")
     data = report.read_bytes()
     if sha(data) != expected:
@@ -372,15 +374,68 @@ def final_qa_evidence(code, row):
     return report, data, external
 
 
+def public_qa_reports(registry, directory):
+    """Verify the published summaries against both the checksums and the private report registry."""
+    sums = {}
+    for line in (directory / "SHA256SUMS").read_text(encoding="ascii").splitlines():
+        digest, name = line.split("  ", 1)
+        if name in sums or not re.fullmatch(r"[a-z0-9-]+\.json", name):
+            raise ValueError("Invalid public QA checksum list")
+        sums[name] = digest
+
+    def checked(name):
+        path = directory / name
+        if path.is_symlink() or path.resolve().parent != directory.resolve() or not path.is_file():
+            raise ValueError("Invalid public QA report path")
+        raw = path.read_bytes()
+        if sha(raw) != sums.get(name):
+            raise ValueError(f"SHA-256 mismatch for public QA report {name}")
+        return raw
+
+    manifest = json.loads(checked("manifest.json"))
+    if (manifest["schema"] != "auditledger.public-evidence-manifest/1"
+            or manifest["release"] != registry["release"]):
+        raise ValueError("Unexpected public QA edition")
+    rows = {row["id"]: row for row in registry["checks"] if row["status"] != "PENDING"}
+    reports = {}
+    used = {"manifest.json"}
+    for entry in manifest["entries"]:
+        code, name = entry["id"], entry["file"]
+        if code in reports or code not in rows or name in used or name not in sums:
+            raise ValueError("Unexpected or duplicate public QA report")
+        raw = checked(name)
+        report = json.loads(raw)
+        row = rows[code]
+        if (report["schema"] != "auditledger.public-qa-evidence/1"
+                or report["release"] != registry["release"] or row.get("sanitized") is not True
+                or entry["sha256"] != sums[name] or entry["status"] != row["status"]
+                or any(report.get(k) != row.get(k) for k in ("id", "title", "status", "result", "note"))
+                or any(item["source_evidence_sha256"] != row["evidence_sha256"] for item in (entry, report))):
+            raise ValueError(f"{code}: public QA summary differs from the release registry")
+        safe_source(name, raw)
+        reports[code] = (name, raw)
+        used.add(name)
+    if set(sums) != used or reports.keys() != rows.keys():
+        raise ValueError("Incomplete public QA evidence")
+    return reports
+
+
 def final_qa_sections(rows=None):
-    """Выводит финальные проверки только как PENDING либо с sanitized evidence."""
+    """Use summaries only for the bundled registry in a checkout without an external archive."""
+    public = None
     if rows is None:
-        rows = json.loads((EDITION / "final-qa.json").read_text(encoding="utf-8"))["checks"]
+        registry = json.loads((EDITION / "final-qa.json").read_text(encoding="utf-8"))
+        rows = registry["checks"]
+        if not QA_DIR_EXPLICIT and not QA_EVIDENCE.exists():
+            public = public_qa_reports(registry, ROOT / "docs" / "qa-evidence")
     content = [
-        "<h3>Места для финальных sanitized QA evidence</h3>",
-        "<p>Эти проверки не завершены в текущем реестре. Исторические результаты других сборок "
-        "и автоматические тесты не заменяют финальную приёмку.</p>",
+        "<h3>Реестр приёмки выпуска 1.0.0</h3>",
+        "<p>Статусы относятся к сборке на дату выпуска. Повторные испытания следующих сборок "
+        "описываются в отдельных протоколах.</p>",
     ]
+    if public is not None:
+        content.append("<p>Проверены опубликованные сводки и их соответствие реестру. "
+                       "Исходные журналы в эту проверку не входили.</p>")
     for row in rows:
         code = row["id"]
         status = row["status"].upper()
@@ -390,20 +445,26 @@ def final_qa_sections(rows=None):
         if status != "PENDING":
             if status not in {"PASS", "FAIL", "BLOCKED"}:
                 raise ValueError(f"Неподдерживаемый статус финальной QA {code}: {status}")
-            report, data, external = final_qa_evidence(code, row)
-            evidence = row["evidence"]
-            if external:
-                # Внешний JSON проверен по хешу, но его машинные пути не встраиваются в HTML.
-                evidence_html = (
-                    f"<dd><code>{html.escape(evidence)}</code><br>SHA-256: "
-                    f"<code class=\"hash\">{row['evidence_sha256']}</code><br>"
-                    "Ссылка на sanitized QA evidence; содержимое не встраивается.</dd>"
-                )
-            else:
-                safe_source(report.name, data)
+            if public is not None:
+                evidence, data = public[code]
                 url = data_url(data, "application/json")
-                evidence_html = (f'<dd><a href="{url}" download="{html.escape(evidence, quote=True)}">'
-                                 "Скачать sanitized QA evidence</a></dd>")
+                evidence_html = (f'<dd><a href="{url}" download="{evidence}">Скачать сводку проверки</a>'
+                                 f'<br>SHA-256 <code class="hash">{sha(data)}</code></dd>')
+            else:
+                report, data, external = final_qa_evidence(code, row)
+                evidence = row["evidence"]
+                if external:
+                    # Внешний JSON проверен по хешу, но его машинные пути не встраиваются в HTML.
+                    evidence_html = (
+                        f"<dd><code>{html.escape(evidence)}</code><br>SHA-256: "
+                        f"<code class=\"hash\">{row['evidence_sha256']}</code><br>"
+                        "Ссылка на sanitized QA evidence; содержимое не встраивается.</dd>"
+                    )
+                else:
+                    safe_source(report.name, data)
+                    url = data_url(data, "application/json")
+                    evidence_html = (f'<dd><a href="{url}" download="{html.escape(evidence, quote=True)}">'
+                                     "Скачать sanitized QA evidence</a></dd>")
         content.append(
             f'<section class="test final-qa" id="final-{html.escape(code, quote=True)}">'
             f"<h3>{html.escape(code)}. {title}</h3><dl><dt>Статус</dt>"

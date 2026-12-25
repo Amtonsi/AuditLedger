@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -125,6 +126,18 @@ class ManualSourceSelectionTests(unittest.TestCase):
                     EDITION.safe_source("qa/sanitized-input.json", sample)
 
 
+def archive_path(relative):
+    return EDITION.QA_EVIDENCE / Path(relative).relative_to("qa/evidence")
+
+
+# The original reports are kept outside the repository. An explicitly configured
+# archive must be complete even when the configured directory does not exist.
+requires_archive = unittest.skipUnless(
+    "AUDITLEDGER_QA_DIR" in os.environ or EDITION.QA_EVIDENCE.is_dir(),
+    "Set AUDITLEDGER_QA_DIR to verify the private 1.0.0 acceptance archive",
+)
+
+
 class FinalQaPlaceholderTests(unittest.TestCase):
     EVIDENCE = {
         "A1": (
@@ -189,6 +202,64 @@ class FinalQaPlaceholderTests(unittest.TestCase):
         ],
     }
 
+    def test_public_qa_evidence_matches_the_release_registry(self):
+        directory = ROOT / "docs" / "qa-evidence"
+        checksums = dict(
+            (name, digest) for digest, name in (
+                line.split("  ", 1) for line in (directory / "SHA256SUMS").read_text().splitlines()
+            )
+        )
+        manifest = json.loads((directory / "manifest.json").read_bytes())
+        rows = json.loads((MANUALS / "edition" / "final-qa.json").read_bytes())["checks"]
+        registry = {row["id"]: row for row in rows}
+        self.assertEqual(set(registry), set(self.STATUSES))
+        self.assertCountEqual([entry["id"] for entry in manifest["entries"]], list(registry))
+        self.assertEqual(set(checksums), {"manifest.json", *(e["file"] for e in manifest["entries"])})
+        for name, expected in checksums.items():
+            self.assertEqual(Path(name).name, name)
+            self.assertEqual(hashlib.sha256((directory / name).read_bytes()).hexdigest(), expected)
+        for entry in manifest["entries"]:
+            code = entry["id"]
+            with self.subTest(check=code):
+                row = registry[code]
+                self.assertEqual((row["evidence"], row["evidence_sha256"]), self.EVIDENCE[code])
+                self.assertTrue(row["sanitized"])
+                self.assertEqual(entry["sha256"], checksums[entry["file"]])
+                report = json.loads((directory / entry["file"]).read_bytes())
+                self.assertEqual(report["id"], code)
+                self.assertEqual(row["status"], self.STATUSES[code])
+                for item in (entry, report):
+                    self.assertEqual(item["status"], row["status"])
+                    self.assertEqual(item["source_evidence_sha256"], row["evidence_sha256"])
+
+    def test_guide_builds_from_verified_public_reports_when_archive_is_absent(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(EDITION, "QA_DIR_EXPLICIT", False), \
+                patch.object(EDITION, "QA_EVIDENCE", Path(folder) / "absent"):
+            rendered = EDITION.final_qa_sections()
+            self.assertIn("Проверены опубликованные сводки", rendered)
+            self.assertEqual(rendered.count("Скачать сводку проверки"), len(self.EVIDENCE))
+            self.assertNotIn("qa/evidence/", rendered)
+            EDITION.QA_DIR_EXPLICIT = True
+            with self.assertRaises(ValueError):
+                EDITION.final_qa_sections()
+
+    def test_public_guide_rejects_inconsistent_registry_or_damaged_evidence(self):
+        import shutil
+
+        source = ROOT / "docs" / "qa-evidence"
+        registry = json.loads((MANUALS / "edition" / "final-qa.json").read_bytes())
+        with tempfile.TemporaryDirectory() as folder:
+            directory = shutil.copytree(source, Path(folder) / "public")
+            (directory / "a1.json").write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                EDITION.public_qa_reports(registry, directory)
+        registry["checks"][0]["status"] = "FAIL"
+        with self.assertRaisesRegex(ValueError, "registry"):
+            EDITION.public_qa_reports(registry, source)
+
+    @requires_archive
     def test_final_qa_statuses_paths_and_hashes_match_evidence(self):
         """Завершённые результаты ссылаются на точные evidence, остальные остаются PENDING."""
         source = MANUALS / "edition" / "final-qa.json"
@@ -211,7 +282,7 @@ class FinalQaPlaceholderTests(unittest.TestCase):
                     self.assertEqual(row["evidence"], path)
                     self.assertEqual(row["evidence_sha256"], digest)
                     self.assertTrue(row["sanitized"])
-                    evidence = ROOT.parent / path
+                    evidence = archive_path(path)
                     self.assertTrue(evidence.is_file())
                     self.assertEqual(hashlib.sha256(evidence.read_bytes()).hexdigest(), digest)
                     related = [
@@ -220,7 +291,7 @@ class FinalQaPlaceholderTests(unittest.TestCase):
                     ]
                     self.assertEqual(related, self.RELATED_EVIDENCE.get(code, []))
                     for related_path, related_digest in related:
-                        related_file = ROOT.parent / related_path
+                        related_file = archive_path(related_path)
                         self.assertTrue(related_file.is_file())
                         self.assertEqual(
                             hashlib.sha256(related_file.read_bytes()).hexdigest(),
@@ -235,10 +306,11 @@ class FinalQaPlaceholderTests(unittest.TestCase):
         self.assertIn(">BLOCKED<", rendered)
         self.assertNotIn("GREEN", rendered)
 
+    @requires_archive
     def test_completed_statuses_are_supported_by_evidence_content(self):
         """Фактические JSON подтверждают каждый PASS и отдельный Linux BLOCKED."""
         documents = {
-            code: json.loads((ROOT.parent / path).read_text(encoding="utf-8"))
+            code: json.loads(archive_path(path).read_text(encoding="utf-8"))
             for code, (path, _) in self.EVIDENCE.items()
         }
         a1 = documents["A1"]
@@ -253,7 +325,7 @@ class FinalQaPlaceholderTests(unittest.TestCase):
 
         same10 = documents["WIN-SAME-STATE"]
         same7 = json.loads(
-            (ROOT.parent / self.RELATED_EVIDENCE["WIN-SAME-STATE"][0][0]).read_text(encoding="utf-8")
+            archive_path(self.RELATED_EVIDENCE["WIN-SAME-STATE"][0][0]).read_text(encoding="utf-8")
         )
         for document, disagreements, unknown, other in (
             (same10, 27950, 26823, 1475),
@@ -331,13 +403,17 @@ class FinalQaPlaceholderTests(unittest.TestCase):
             "id": "WINRM",
             "title": "WinRM",
             "status": "PASS",
-            "evidence": self.EVIDENCE["WINRM"][0],
+            "evidence": "qa/evidence/sample.json",
             "evidence_sha256": "0" * 64,
             "sanitized": True,
             "note": "Проверка хеша.",
         }
-        with self.assertRaisesRegex(ValueError, "SHA-256"):
-            EDITION.final_qa_sections([row])
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(EDITION, "QA_EVIDENCE", Path(folder)):
+            (Path(folder) / "sample.json").write_text("{}", encoding="ascii")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                EDITION.final_qa_sections([row])
 
     def test_final_qa_pass_requires_sanitized_evidence(self):
         """Пустая ссылка на evidence не позволяет заявить финальный PASS."""
