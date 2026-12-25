@@ -3912,29 +3912,37 @@ class IntegrationTests(unittest.TestCase):
 
         project = add_project("Одновременный импорт инвентаря", "owner")
         headers = b"IPAddress,hostname\n192.0.2.41,fixture.example\n"
-        ready = Event()
-        pids = []
-        with connect() as db:
-            actor = db.execute("SELECT id FROM users WHERE username = 'owner'").fetchone()["id"]
+        # A fresh observer connection on Windows can outlast the real 5s
+        # lock timeout. Open all backends before taking the project lock.
+        with (
+            connect(autocommit=True) as observer,
+            connect() as writer,
+            connect() as contender,
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            actor = observer.execute("SELECT id FROM users WHERE username = 'owner'").fetchone()["id"]
+            blocker, waiting = writer.info.backend_pid, contender.info.backend_pid
+            self.assertNotEqual(blocker, waiting)
 
-        def duplicate():
-            with connect() as db:
-                pids.append(db.info.backend_pid)
-                ready.set()
-                return coverage.save_inventory(db, project, actor, "cmdb", "Стенд", headers)
+            def waiting_on_lock():
+                return observer.execute("""
+                    SELECT wait_event_type = 'Lock' AND %s = ANY(pg_blocking_pids(pid)) AS waiting
+                    FROM pg_stat_activity WHERE pid = %s
+                """, (blocker, waiting)).fetchone()["waiting"]
 
-        def waiting_on_lock():
-            with connect() as db:
-                return db.execute("SELECT wait_event_type = 'Lock' AS waiting FROM pg_stat_activity WHERE pid = %s",
-                                  (pids[0],)).fetchone()["waiting"]
+            def duplicate():
+                with contender.transaction():
+                    return coverage.save_inventory(contender, project, actor, "cmdb", "Стенд", headers)
 
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            with connect() as db:
-                first = coverage.save_inventory(db, project, actor, "cmdb", "Стенд", headers)
+            with writer.transaction():
+                first = coverage.save_inventory(writer, project, actor, "cmdb", "Стенд", headers)
                 pending = pool.submit(duplicate)
-                self.assertTrue(ready.wait(5))
                 self.assertTrue(until(waiting_on_lock, timeout=5))
             self.assertEqual(pending.result(timeout=5), first)
+            feed = observer.execute("""
+                SELECT id FROM network_inventory_feeds WHERE project_id = %s
+            """, (project,)).fetchall()
+            self.assertEqual([row["id"] for row in feed], [first])
         with connect() as db:
             count = db.execute("""
                 SELECT count(*) AS n FROM audit_events
