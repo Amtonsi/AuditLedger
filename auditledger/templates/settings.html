@@ -181,7 +181,8 @@
             <input type="hidden" name="csrf" value="{{ user.csrf }}">
             <input type="hidden" name="via" value="mirror">
             {% if item.profile %}<input type="hidden" name="profile" value="{{ item.profile }}">{% endif %}
-            <button class="secondary" aria-label="Импортировать {{ source_names[item.kind] }}{% if item.profile %} {{ item.profile }}{% endif %}">{{ "Подготовить выпуск" if item.kind == "software" else "Импортировать" }}</button>
+            {% set package_action = "Подготовить выпуск" if item.kind == "software" else "Импортировать" %}
+            <button class="secondary" aria-label="{{ package_action }} {{ source_names[item.kind] }}{% if item.profile %} {{ item.profile }}{% endif %}">{{ package_action }}</button>
           </form>
         {% else %}—{% endif %}</td>
       </tr>

@@ -51,6 +51,23 @@ class DesignUiContractTests(unittest.TestCase):
             self.assertGreater(control["line"], 0)
             self.assertTrue(control["template"].endswith(".html"))
 
+    def test_mirror_button_accessible_names_match_the_visible_actions(self):
+        from jinja2 import ChainableUndefined, DictLoader, Environment
+
+        template = (ROOT / "auditledger/templates/settings.html").read_text(encoding="utf-8")
+        env = Environment(loader=DictLoader({"workspace.html": "{% block workspace %}{% endblock %}"}),
+                          autoescape=True, undefined=ChainableUndefined)
+        rendered = env.from_string(template).render(
+            state={"files": {}, "mirror": {"status": "packages", "directory": "example", "packages": [
+                {"kind": "bdu"}, {"kind": "oval", "profile": "fixture"}, {"kind": "software"},
+            ]}},
+        )
+        for action, title in (("Импортировать", "БДУ"), ("Импортировать", "OVAL fixture"),
+                              ("Подготовить выпуск", "AuditLedger")):
+            with self.subTest(title=title):
+                expected = f'aria-label="{action} {title}">{action}</button>'
+                self.assertTrue(expected in rendered, expected)
+
     def test_motion_toggle_is_global_and_accessible(self):
         self.assertIn('data-motion-toggle', self.base)
         self.assertIn('aria-pressed="false"', self.base)
