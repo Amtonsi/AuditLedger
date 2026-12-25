@@ -63,7 +63,7 @@ pub(crate) fn process_pending() -> Result<bool, AuthError> {
 
 fn spawn_project_workers<F, S>(process_next: F, stop: S) -> Vec<JoinHandle<()>>
 where
-    F: Fn() -> Result<bool, AuthError> + Send + Sync + 'static,
+    F: Fn(&mut server_jobs::ProjectWorker) -> Result<bool, AuthError> + Send + Sync + 'static,
     S: Fn() -> bool + Send + Sync + 'static,
 {
     let process_next = Arc::new(process_next);
@@ -73,8 +73,9 @@ where
             let process_next = Arc::clone(&process_next);
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
+                let mut worker = server_jobs::ProjectWorker::default();
                 while !stop() {
-                    let processed = catch_unwind(AssertUnwindSafe(|| process_next()));
+                    let processed = catch_unwind(AssertUnwindSafe(|| process_next(&mut worker)));
                     if stop() {
                         break;
                     }
@@ -92,7 +93,7 @@ where
 }
 
 pub fn schedule() -> Result<(), String> {
-    let _project_workers = spawn_project_workers(server_jobs::process_next, || false);
+    let _project_workers = spawn_project_workers(server_jobs::ProjectWorker::run_next, || false);
     loop {
         let ticked = tick();
         match ticked {
@@ -132,7 +133,7 @@ mod tests {
                 let calls = Arc::clone(&calls);
                 let finished = Arc::clone(&finished);
                 let successful_workers = Arc::clone(&successful_workers);
-                move || {
+                move |_| {
                     if calls.fetch_add(1, Ordering::SeqCst) == 0 {
                         panic!("controlled process_next panic");
                     }
@@ -193,7 +194,7 @@ mod tests {
                 let calls = Arc::clone(&calls);
                 let finished = Arc::clone(&finished);
                 let rendezvous = Arc::clone(&rendezvous);
-                move || {
+                move |_| {
                     let current = active.fetch_add(1, Ordering::SeqCst) + 1;
                     maximum_active.fetch_max(current, Ordering::SeqCst);
                     calls.fetch_add(1, Ordering::SeqCst);

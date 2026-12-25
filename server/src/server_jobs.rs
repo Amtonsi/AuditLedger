@@ -203,17 +203,27 @@ pub(crate) fn claim_project(database: &mut Client) -> Result<Option<Operation>, 
     let Some(slot) = acquired else {
         return Ok(None);
     };
-    let mut transaction = database.transaction()?;
-    // Конкурирующий захват — штатный пропуск цикла, а не ошибка планировщика по lock_timeout.
-    if !transaction
-        .query_one(
-            "SELECT pg_try_advisory_xact_lock($1)",
-            &[&PROJECT_CLAIM_LOCK],
-        )?
-        .get::<_, bool>(0)
-    {
-        return Ok(None);
-    }
+    // A concurrent claim is brief. Avoid sending a worker through the full idle
+    // sleep when the other slot is accepting a job. Never sleep inside a transaction.
+    let mut retries = 0;
+    let mut transaction = loop {
+        let mut tx = database.transaction()?;
+        if tx
+            .query_one(
+                "SELECT pg_try_advisory_xact_lock($1)",
+                &[&PROJECT_CLAIM_LOCK],
+            )?
+            .get::<_, bool>(0)
+        {
+            break tx;
+        }
+        tx.rollback()?;
+        if retries >= 3 {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10 << retries));
+        retries += 1;
+    };
     transaction.execute(
         "UPDATE server_operations SET status = CASE WHEN kind = 'task' AND payload->>'mode' = 'managed_inventory'
                 AND worker_slot IS NOT NULL THEN 'queued' ELSE 'failed' END,
@@ -561,18 +571,42 @@ fn running_delegated(database: &mut Client) -> Result<Option<Operation>, AuthErr
     Ok(selected.map(operation))
 }
 
+/// One private session per worker. A failed or panicking job drops its
+/// connection, so no session-scoped worker slot can survive a failed reset.
+#[derive(Default)]
+pub(crate) struct ProjectWorker {
+    connection: Option<Client>,
+}
+
+impl ProjectWorker {
+    pub(crate) fn run_next(&mut self) -> Result<bool, AuthError> {
+        let mut database = match self.connection.take() {
+            Some(client) if !client.is_closed() => client,
+            _ => connect_from_environment()?,
+        };
+        let processed = process_next_with(&mut database)?;
+        // Release advisory locks and clear session state before the next job.
+        database.batch_execute("DISCARD ALL")?;
+        self.connection = Some(database);
+        Ok(processed)
+    }
+}
+
 pub(crate) fn process_next() -> Result<bool, AuthError> {
-    let mut database = connect_from_environment()?;
-    let operation = match claim_project(&mut database)? {
+    process_next_with(&mut connect_from_environment()?)
+}
+
+fn process_next_with(database: &mut Client) -> Result<bool, AuthError> {
+    let operation = match claim_project(database)? {
         Some(operation) => operation,
         None => {
-            let Some(operation) = running_delegated(&mut database)? else {
+            let Some(operation) = running_delegated(database)? else {
                 return Ok(false);
             };
             operation
         }
     };
-    let processed = execute(&mut database, &operation);
+    let processed = execute(database, &operation);
     let (status, mut result, error) = match processed {
         Ok(Some(result)) => ("completed", Some(result), None),
         Ok(None) => return Ok(true),
@@ -599,7 +633,7 @@ pub(crate) fn process_next() -> Result<bool, AuthError> {
                 .and_then(Value::as_str)
                 .unwrap_or("pdf");
             result["report_export"] = match task_reports::save(
-                &mut database,
+                database,
                 &operation,
                 result,
                 directory,
@@ -622,6 +656,44 @@ pub(crate) fn process_next() -> Result<bool, AuthError> {
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
+
+    #[test]
+    #[ignore = "requires the isolated PostgreSQL test database"]
+    fn project_worker_reuses_its_session_and_releases_advisory_locks() {
+        let mut worker = super::ProjectWorker::default();
+        let session_pid = |worker: &mut super::ProjectWorker| -> i32 {
+            worker
+                .connection
+                .as_mut()
+                .unwrap()
+                .query_one("SELECT pg_backend_pid()", &[])
+                .unwrap()
+                .get(0)
+        };
+        worker.run_next().unwrap();
+        let pid = session_pid(&mut worker);
+        let mut observer = crate::db::connect_from_environment().unwrap();
+        let locks = |observer: &mut postgres::Client| -> i64 {
+            observer
+                .query_one(
+                    "SELECT count(*) FROM pg_locks WHERE pid=$1 AND locktype='advisory'",
+                    &[&pid],
+                )
+                .unwrap()
+                .get(0)
+        };
+        assert_eq!(locks(&mut observer), 0);
+        worker.run_next().unwrap();
+        assert_eq!(session_pid(&mut worker), pid);
+        assert_eq!(locks(&mut observer), 0);
+        // Simulate a broken session without terminating any other backend.
+        let broken = worker.connection.as_mut().unwrap();
+        assert!(broken.batch_execute("BEGIN; SELECT 1 / 0").is_err());
+        assert!(worker.run_next().is_err());
+        assert!(worker.connection.is_none());
+        worker.run_next().unwrap();
+        assert_ne!(session_pid(&mut worker), pid);
+    }
 
     #[test]
     #[ignore = "requires the isolated PostgreSQL test database"]
