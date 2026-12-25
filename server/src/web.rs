@@ -459,10 +459,7 @@ mod tests {
         std::fs::write(&mfa, [43u8; 32]).unwrap();
         let recipients = root.join("recipients.txt");
         std::fs::write(&recipients, format!("age1{}\n", "q".repeat(58))).unwrap();
-        let age = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/age/bin/age/age.exe")
-            .canonicalize()
-            .unwrap();
+        let age = crate::backup::qa_age_tool("age.exe");
         let mut restore = Restore(Vec::new());
         restore.set("AUDIT_INVENTORY_ENCRYPTION_KEY_FILE", snapshots.as_os_str());
         restore.set("AUDIT_INVENTORY_ENCRYPTION_REQUIRED", "1");

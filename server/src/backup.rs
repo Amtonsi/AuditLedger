@@ -614,6 +614,18 @@ pub(crate) fn restore(
 }
 
 #[cfg(test)]
+pub(crate) fn qa_age_tool(name: &str) -> std::path::PathBuf {
+    std::env::var_os("AUDITLEDGER_QA_AGE_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/age/bin/age")
+        })
+        .join(name)
+        .canonicalize()
+        .expect("set AUDITLEDGER_QA_AGE_DIR to the directory with age.exe and age-keygen.exe")
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn rejects_invalid_backup_destination_before_launching_tools() {
@@ -635,12 +647,7 @@ mod tests {
             .join("target")
             .join(format!("age-recipient-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let age_dir = std::env::var_os("AUDITLEDGER_QA_AGE_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/age/bin/age")
-            });
-        let keygen = age_dir.join("age-keygen.exe").canonicalize().unwrap();
+        let keygen = super::qa_age_tool("age-keygen.exe");
         let identity = root.join("identity.agekey");
         let status = std::process::Command::new(&keygen)
             .arg("-o")
