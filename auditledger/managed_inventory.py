@@ -784,7 +784,7 @@ def rpc_file_evidence(sections):
 def _registry_value(kind, value):
     if not isinstance(value, str):
         return False
-    if kind == "reg_sz":
+    if kind in ("reg_sz", "reg_expand_sz"):
         return ("\0" not in value and not re.search(r"[\ud800-\udfff]", value)
                 and len(value.encode("utf-8")) <= 32768)
     if kind != "reg_dword" or not re.fullmatch(r"\+?[0-9]+", value):
@@ -1548,7 +1548,9 @@ def reassessment_result(operation, actor, snapshot_id):
             raise CatalogError("Для пересчёта требуется активная редакция БДУ или CVE.")
         topology = audit.get("topology", {})
         report["audit"] = {key: audit[key] for key in ("sections", "findings", "ports") if key in audit}
-        report["facts_captured_at"] = report.get("facts_captured_at") or row["captured_at"].astimezone(timezone.utc).isoformat()
+        if not report.get("facts_captured_at"):
+            report["facts_time_source"] = "received"
+            report["facts_captured_at"] = row["captured_at"].astimezone(timezone.utc).isoformat()
         report["reassessment"] = {"origin_snapshot_id": str(row["id"]), "sha256": row["sha256"]}
         report["warnings"] = [warning for warning in report.get("warnings", [])
                               if warning not in ("windows_cve_unavailable", "windows_bdu_unavailable")]

@@ -374,12 +374,14 @@ pub(crate) fn reassessment_result(
         .filter_map(|key| audit.get(key).cloned().map(|value| (key.to_owned(), value)))
         .collect();
     report["audit"] = Value::Object(retained);
-    let facts_captured_at = report
-        .get("facts_captured_at")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| captured.to_rfc3339_opts(SecondsFormat::AutoSi, false));
+    let facts_captured_at = match crate::oval_windows_facts::collection_timestamp(&report) {
+        Some(timestamp) => timestamp.to_owned(),
+        None => {
+            // Retain the legacy ordering key without presenting receipt as collection.
+            report["facts_time_source"] = json!("received");
+            captured.to_rfc3339_opts(SecondsFormat::AutoSi, false)
+        }
+    };
     report["facts_captured_at"] = json!(facts_captured_at);
     report["reassessment"] = json!({"origin_snapshot_id":snapshot, "sha256":original_digest});
     report["fact_reuse"]["operation_scope"] = json!(operation);

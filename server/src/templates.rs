@@ -521,6 +521,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn renders_snapshot_oval_coverage_and_missing_facts_warning_without_raw_registry_data() {
+        let selected = serde_json::json!({
+            "id": "s1", "platform": "windows", "transport":"agent", "address":"192.0.2.33",
+            "hostname":"example", "captured_at":"2026-01-01T00:00:00Z", "report": {
+                "platform":"windows", "os":"Windows", "facts_captured_at":"2025-12-01T00:00:00Z",
+                "registry_facts_inherited":true, "registry_facts_at":"2025-11-30T00:00:00Z",
+                "registry_facts":{"EXAMPLE":["DO_NOT_RENDER_RAW_REGISTRY_VALUES"]},
+                "warnings":["windows_oval_incomplete", "windows_oval_unavailable"],
+                "windows_oval":{"counts":{"true":3, "unknown":5, "not evaluated":1}, "total":12,
+                    "evaluation":{"mode":"windows-recorded","evaluated_at":"2026-01-01T00:00:00Z",
+                        "registry_views":[{"windows_view":"64_bit","present":12,"absent":31,"unavailable":6},
+                                          {"windows_view":"32_bit","present":7,"absent":36,"unavailable":0}],
+                        "parts":[{"profile":"fixture-profile","rules_sha256":"e".repeat(64),"reassigned_instances":22,
+                                  "coverage":{"available":47,"incomplete":4,"missing":2}}]}}
+            }});
+        let page = render("managed_inventory.html", context!(
+            request => serde_json::json!({"url":{"path":"/projects/p/network/managed-inventory"}}),
+            project => serde_json::json!({"id":"p"}), user => false, rows => Vec::<Value>::new(),
+            selected => selected, can_reassess => false, can_manage_agents => false,
+            managed_native_exports => false, reassessments => Vec::<Value>::new(),
+            snapshot_filter_error => Value::from(()), snapshot_query => "", snapshot_subnet => "",
+            snapshot_sort => "recent", snapshot_filters => "", snapshot_history => false,
+            snapshot_view_filters => "history=1", next_page => Value::from(()),
+            audit_coverage_rows => Vec::<Value>::new()
+        )).unwrap();
+        for label in ["fixture-profile", "Доступно 47", "неполных 4", "нет в снимке 2",
+                      "расчёт Windows OVAL", "недостаточно данных", "2025-11-30T00:00:00Z",
+                      "64 бита", "32 бита", "найдено 12", "подтверждено отсутствие 36",
+                      "недоступно или противоречиво 6", "с новым номером · 22", &"e".repeat(64)] {
+            assert!(page.contains(label), "missing {label}");
+        }
+        assert!(!page.contains("DO_NOT_RENDER_RAW_REGISTRY_VALUES"));
+    }
+
+    #[test]
     fn renders_node_report_and_comparison_templates() {
         let selected = serde_json::json!({"id":"r1", "asset":"192.0.2.10", "platform":"windows", "source_name":"QA",
             "source_key":"upload", "input_sha256":"a", "created_at":"2026-12-13T00:00:00+00:00", "collector_evidence":null,
@@ -528,11 +563,19 @@ mod tests {
         let rendered = render("node_reports.html", context!(request => serde_json::json!({"url":{"path":"/projects/p/network/node-reports"}}),
             project => Value::from(()), project_id => "p", user => false, asset => "", scope => "", can_write => false,
             sources => Vec::<Value>::new(), source_warnings => Vec::<String>::new(), reports => Vec::<Value>::new(),
-            managed_reports => Vec::<Value>::new(), rows => Vec::<Value>::new(), pages => 0, page_number => 1,
+            managed_reports => Vec::<Value>::new(), rows => serde_json::json!([
+                {"id":"oval:fixture:def:1","version":"1","result":"true","instance":"1","references":[],"tests":[
+                    {"id":"oval:fixture:tst:1","result":"true","reason":"comparison",
+                     "items":{"existing":1,"absent":1,"check":"all","check_existence":"at_least_one_exists"}},
+                    {"id":"oval:fixture:tst:2","result":"false","reason":"collection"}
+                ]}
+            ]), pages => 0, page_number => 1,
             selected => selected, baselines => Vec::<Value>::new(), message => "", batch => Vec::<Value>::new(),
             coverage_preview => Value::from(()), targeted_groups => Vec::<Value>::new(),
-            result_labels => serde_json::json!({}), evaluation_reasons => serde_json::json!({}))).unwrap();
+            result_labels => serde_json::json!({"true":["warning","Да"]}), evaluation_reasons => serde_json::json!({}))).unwrap();
         assert!(rendered.contains("OVAL Results для 192.0.2.10"));
+        assert_eq!(rendered.matches("Найдено 1, отсутствует 1").count(), 1);
+        assert!(rendered.contains("Состояние проверено только для найденных элементов."));
     }
 
     #[test]

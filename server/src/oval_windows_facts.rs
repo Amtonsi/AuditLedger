@@ -233,9 +233,6 @@ fn safe_system_path(path: &str) -> bool {
 fn registry_name(key: &str, name: &str) -> bool {
     let key = key.to_lowercase();
     let name = name.to_lowercase();
-    if key == r"software\microsoft\windows defender" && name.is_empty() {
-        return true;
-    }
     if matches!(
         (key.as_str(), name.as_str()),
         (r"software\microsoft\windows defender\signature updates", "engineversion")
@@ -299,6 +296,62 @@ fn registry_name(key: &str, name: &str) -> bool {
         && matches!(name.to_lowercase().as_str(), "release" | "version")
 }
 
+// windows_view selects an alternate view only on 64-bit Windows.
+fn effective_windows_view(behavior: Option<&XmlNode>, native: &str) -> Option<&'static str> {
+    let view = behavior.map_or("", |b| b.attribute("windows_view"));
+    match (native, view) {
+        ("32_bit", "" | "32_bit" | "64_bit") | ("64_bit", "32_bit") => Some("32_bit"),
+        ("64_bit", "" | "64_bit") => Some("64_bit"),
+        _ => None,
+    }
+}
+
+// Keep the snapshot-only empty-name cases out of the targeted live query plan.
+// A nil name selects the key. An empty, non-nil name selects its default value.
+fn snapshot_registry_request(object: &XmlNode, native_view: &str) -> Option<Value> {
+    let mut names = object.children(WIN_DEF, "name");
+    let name = names.next()?;
+    if names.next().is_some() {
+        return None;
+    }
+    if !name.text.is_empty() {
+        return request_for(object, "registry", native_view);
+    }
+    if !name.children.is_empty()
+        || name.attributes.keys().any(|k| !matches!(k.as_str(), "xsi:nil" | "operation" | "datatype"))
+        || !matches!(name.attribute("operation"), "" | "equals" | "case insensitive equals")
+        || !matches!(name.attribute("datatype"), "" | "string")
+        || literal(object, "hive")? != "HKEY_LOCAL_MACHINE"
+        || object.children.iter().any(|row| {
+            !row.is(DEF, "notes")
+                && !(row.namespace == WIN_DEF
+                    && matches!(row.name.as_str(), "behaviors" | "hive" | "key" | "name"))
+        })
+    {
+        return None;
+    }
+    let key_only = match name.attributes.get("xsi:nil").map(String::as_str) {
+        Some("1" | "true") => true,
+        None | Some("0" | "false") => false,
+        _ => return None,
+    };
+    let key = literal(object, "key")?.replace("\\\\", "\\");
+    if !printable(&key) || key.starts_with('\\') || key.ends_with('\\') || key.contains('!') {
+        return None;
+    }
+    let mut behaviors = object.children(WIN_DEF, "behaviors");
+    let behavior = behaviors.next();
+    if behaviors.next().is_some()
+        || behavior.is_some_and(|b| {
+            !b.children.is_empty() || b.attributes.keys().any(|k| k != "windows_view")
+        })
+    {
+        return None;
+    }
+    let view = effective_windows_view(behavior, native_view)?;
+    Some(json!({"kind":"registry", "key":key, "name":"", "key_only":key_only, "view":view}))
+}
+
 fn request_for(object: &XmlNode, kind: &str, native_view: &str) -> Option<Value> {
     let behaviors = object.children(WIN_DEF, "behaviors").collect::<Vec<_>>();
     if behaviors.len() > 1
@@ -309,14 +362,7 @@ fn request_for(object: &XmlNode, kind: &str, native_view: &str) -> Option<Value>
     {
         return None;
     }
-    let view = behaviors
-        .first()
-        .map(|behavior| behavior.attribute("windows_view"))
-        .filter(|view| !view.is_empty())
-        .unwrap_or(native_view);
-    if !matches!(view, "32_bit" | "64_bit") || native_view == "32_bit" && view == "64_bit" {
-        return None;
-    }
+    let view = effective_windows_view(behaviors.first().copied(), native_view)?;
     let fields = object
         .children
         .iter()
@@ -661,7 +707,7 @@ pub(crate) fn merge_facts(
         let kind = request["kind"].as_str().unwrap_or("");
         let independent = matches!(kind, "family" | "variable");
         let mut values: Vec<(String, String)> =
-            if matches!(kind, "appxapplication" | "family" | "variable" | "service") {
+            if matches!(kind, "appxapplication" | "family" | "variable" | "service" | "registry") {
                 Vec::new()
             } else {
                 vec![(
@@ -760,17 +806,25 @@ pub(crate) fn merge_facts(
                 let registry_type = observation
                     .and_then(|row| row["type"].as_str())
                     .unwrap_or("");
-                let key_only = kind == "registry"
-                    && request["name"].as_str().unwrap_or("").is_empty()
-                    && registry_type.is_empty()
-                    && value.is_empty();
-                if key_only {
+                let key_only = kind == "registry" && request["key_only"] == true;
+                let empty_string = matches!(registry_type, "reg_sz" | "reg_expand_sz")
+                    && observation.and_then(|row| row["value"].as_str()) == Some("");
+                if observation.and_then(|row| row["windows_view"].as_str())
+                    .is_some_and(|view| request["view"] != view)
+                {
+                    outcome = "unavailable";
+                } else if key_only {
+                    if request["name"] != "" || observation.is_none_or(|row| {
+                        row.get("type").is_some() || row.get("value").is_some()
+                    }) {
+                        outcome = "unavailable";
+                    }
                     values.extend([
                         ("hive".into(), "HKEY_LOCAL_MACHINE".into()),
                         ("key".into(), request["key"].as_str().unwrap_or("").into()),
                     ]);
-                } else if !printable(value)
-                    || !matches!(registry_type, "reg_sz" | "reg_dword")
+                } else if (!empty_string && !printable(value))
+                    || !matches!(registry_type, "reg_sz" | "reg_expand_sz" | "reg_dword")
                     || registry_type == "reg_dword"
                         && !((1..=10).contains(&value.len())
                             && value.bytes().all(|byte| byte.is_ascii_digit()))
@@ -1202,14 +1256,7 @@ fn variable_file_request(object: &XmlNode, native_view: &str) -> Option<Variable
     {
         return None;
     }
-    let view = behaviors
-        .first()
-        .map(|behavior| behavior.attribute("windows_view"))
-        .filter(|view| !view.is_empty())
-        .unwrap_or(native_view);
-    if !matches!(view, "32_bit" | "64_bit") || native_view == "32_bit" && view == "64_bit" {
-        return None;
-    }
+    let view = effective_windows_view(behaviors.first().copied(), native_view)?;
     let recurse_depth = match behaviors.first() {
         None => 0,
         Some(behavior)
@@ -1785,28 +1832,77 @@ fn normalized_product_identity(report: &Value) -> Option<Value> {
     }))
 }
 
+// Index only the recorded observations, never a live machine. Case aliases
+// of the same Windows key/value must agree within each registry view. Keep
+// original spelling and the exact typed data in the signed inventory.
+struct RecordedRegistry<'a> {
+    report: &'a Value,
+    entries: BTreeMap<String, BTreeMap<&'a str, Option<&'a Value>>>,
+}
+
+impl<'a> RecordedRegistry<'a> {
+    fn new(report: &'a Value) -> Self {
+        let mut index = Self { report, entries: BTreeMap::new() };
+        for (name, views) in report["registry_facts"].as_object().into_iter().flatten() {
+            let entry = index.entries.entry(name.to_ascii_lowercase()).or_default();
+            for row in views.as_array().into_iter().flatten() {
+                let Some(view @ ("32_bit" | "64_bit")) = row["windows_view"].as_str() else {
+                    continue;
+                };
+                let value = entry.entry(view).or_insert(Some(row));
+                if *value != Some(row) {
+                    *value = None;
+                }
+            }
+        }
+        index
+    }
+
+    fn summary(&self) -> Value {
+        // Report counts only. A conflict counts as unavailable, never as absence.
+        let mut totals = Vec::new();
+        for view in ["64_bit", "32_bit"] {
+            let (mut present, mut absent, mut unavailable) = (0usize, 0usize, 0usize);
+            for entry in self.entries.values().filter_map(|views| views.get(view)) {
+                match entry.and_then(|row| row["status"].as_str()) {
+                    Some("complete") => present += 1,
+                    Some("absent") => absent += 1,
+                    _ => unavailable += 1,
+                }
+            }
+            if present + absent + unavailable > 0 {
+                totals.push(json!({
+                    "windows_view":view, "present":present,
+                    "absent":absent, "unavailable":unavailable
+                }));
+            }
+        }
+        json!(totals)
+    }
+}
+
 fn recorded_registry_observation(
-    report: &Value,
+    registry: &RecordedRegistry<'_>,
     id: usize,
     key: &str,
-    name: &str,
+    name: Option<&str>,
     view: &str,
 ) -> Option<Value> {
-    let reference = if name.is_empty() {
-        format!(r"HKEY_LOCAL_MACHINE\{key}")
-    } else {
-        format!(r"HKEY_LOCAL_MACHINE\{key}!{name}")
+    if key.contains('!') || name.is_some_and(|n| n.contains('!')) {
+        return None;
+    }
+    let reference = match name {
+        None => format!(r"HKEY_LOCAL_MACHINE\{key}"),
+        Some(name) => format!(r"HKEY_LOCAL_MACHINE\{key}!{name}"),
     };
-    let fact = report["registry_facts"]
-        .as_object()?
-        .get(&reference)?
-        .as_array()?
-        .iter()
-        .find(|fact| fact["windows_view"].as_str() == Some(view))?;
-    match fact["status"].as_str()? {
+    let entry = registry.entries.get(&reference.to_ascii_lowercase())?.get(view)?;
+    let Some(fact) = entry else {
+        return Some(json!({"id":id, "status":"unavailable"}));
+    };
+    match fact["status"].as_str().unwrap_or("") {
         "complete" => {
             let mut observation = json!({"id":id, "status":"complete", "windows_view":view});
-            if !name.is_empty() {
+            if name.is_some() {
                 observation["type"] = fact["type"].clone();
                 observation["value"] = fact["value"].clone();
             }
@@ -1818,7 +1914,7 @@ fn recorded_registry_observation(
 }
 
 fn snapshot_registry_observation(
-    report: &Value,
+    registry: &RecordedRegistry<'_>,
     id: usize,
     key: &str,
     name: &str,
@@ -1828,7 +1924,8 @@ fn snapshot_registry_observation(
     view: &str,
     complete_inventory: bool,
 ) -> Value {
-    if let Some(observation) = recorded_registry_observation(report, id, key, name, view) {
+    let report = registry.report;
+    if let Some(observation) = recorded_registry_observation(registry, id, key, Some(name), view) {
         return observation;
     }
     let current = key.eq_ignore_ascii_case(CURRENT_VERSION);
@@ -2516,14 +2613,7 @@ fn variable_registry_request(object: &XmlNode, native_view: &str) -> Option<Vari
     {
         return None;
     }
-    let view = behaviors
-        .first()
-        .map(|behavior| behavior.attribute("windows_view"))
-        .filter(|view| !view.is_empty())
-        .unwrap_or(native_view);
-    if !matches!(view, "32_bit" | "64_bit") || native_view == "32_bit" && view == "64_bit" {
-        return None;
-    }
+    let view = effective_windows_view(behaviors.first().copied(), native_view)?;
     let fields = object
         .children
         .iter()
@@ -2562,7 +2652,7 @@ fn variable_registry_request(object: &XmlNode, native_view: &str) -> Option<Vari
 fn merge_snapshot_variable_registry(
     facts: &mut XmlNode,
     definitions: &XmlNode,
-    report: &Value,
+    registry: &RecordedRegistry<'_>,
     revision: u64,
     processor_architecture: &str,
     native_view: &str,
@@ -2602,7 +2692,7 @@ fn merge_snapshot_variable_registry(
             .iter()
             .map(|root| {
                 snapshot_registry_observation(
-                    report,
+                    registry,
                     0,
                     root,
                     &request.name,
@@ -5283,6 +5373,7 @@ fn snapshot_facts(
         == Some("complete");
     let mut plan = Vec::new();
     let mut observations = Vec::new();
+    let registry = RecordedRegistry::new(report);
     let mut variable_objects = Vec::new();
     let mut textfilecontent_objects = Vec::new();
     if let Some(objects) = definitions.child(DEF, "objects") {
@@ -5291,7 +5382,7 @@ fn snapshot_facts(
                 thunderbird_file_request(object, report, native_view)
                     .or_else(|| request_for(object, "file", native_view))
             } else if object.is(WIN_DEF, "registry_object") {
-                request_for(object, "registry", native_view)
+                snapshot_registry_request(object, native_view)
             } else if object.is(WIN_DEF, "appxapplication_object") {
                 request_for(object, "appxapplication", native_view)
             } else if object.is(WIN_DEF, "service_object") {
@@ -5318,9 +5409,18 @@ fn snapshot_facts(
                     request["path"].as_str().unwrap_or(""),
                     complete_inventory,
                 )
+            } else if request["kind"] == "registry" && request["name"] == "" {
+                let name = (request["key_only"] != true).then_some("");
+                recorded_registry_observation(
+                    &registry,
+                    id,
+                    request["key"].as_str().unwrap_or(""),
+                    name,
+                    request["view"].as_str().unwrap_or(native_view),
+                ).unwrap_or_else(|| json!({"id":id,"status":"unavailable"}))
             } else if request["kind"] == "registry" {
                 snapshot_registry_observation(
-                    report,
+                    &registry,
                     id,
                     request["key"].as_str().unwrap_or(""),
                     request["name"].as_str().unwrap_or(""),
@@ -5385,7 +5485,7 @@ fn snapshot_facts(
     merge_snapshot_variable_registry(
         &mut facts,
         definitions,
-        report,
+        &registry,
         revision,
         &processor_architecture,
         native_view,
@@ -5446,6 +5546,43 @@ fn snapshot_facts(
     Ok(facts)
 }
 
+// A receipt date is useful for sorting old snapshots but does not prove when
+// the facts were collected. In particular, a cache hit must not copy this field.
+pub(crate) fn collection_timestamp(report: &Value) -> Option<&str> {
+    if report["facts_time_source"] == "received" {
+        return None;
+    }
+    report["facts_captured_at"].as_str()
+        .filter(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).is_ok())
+}
+
+// The combined report needs unique display instances. The profile and
+// original OVAL variable_instance remain the identity for external comparisons.
+fn record_result_origin(
+    row: &mut Value,
+    profile: &str,
+    identifiers: &mut BTreeSet<(String, String, String)>,
+) -> Result<String, AuthError> {
+    let identifier = row["id"].as_str().unwrap_or("").to_owned();
+    let mut instance = row["instance"].as_str().unwrap_or("1").to_owned();
+    row["source_profile"] = json!(profile);
+    row["source_instance"] = json!(instance);
+    let mut suffix = 2u64;
+    while !identifiers.insert((
+        identifier.to_owned(),
+        row["version"].as_str().unwrap_or("").to_owned(),
+        instance.clone(),
+    )) {
+        instance = suffix.to_string();
+        suffix += 1;
+        if suffix > 16 {
+            return Err(invalid("Слишком много экземпляров определения OVAL."));
+        }
+    }
+    row["instance"] = json!(instance);
+    Ok(identifier)
+}
+
 pub(crate) fn assess_active(
     report: &Value,
     root: &std::path::Path,
@@ -5457,7 +5594,8 @@ pub(crate) fn assess_active(
     if parts.is_empty() {
         return Err(invalid("Активная редакция ФСТЭК не содержит частей OVAL."));
     }
-    let timestamp = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let evaluated_at = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+    let collected_at = collection_timestamp(report);
     let mut complete = true;
     let mut results = Vec::new();
     let mut policies = Vec::new();
@@ -5480,7 +5618,7 @@ pub(crate) fn assess_active(
             oval::MAX_DEFINITIONS_FILE,
             "Ожидается OVAL Definitions до 160 МиБ без внешних включений.",
         )?;
-        let facts = snapshot_facts(report, &definitions, &timestamp)?;
+        let facts = snapshot_facts(report, &definitions, collected_at.unwrap_or(&evaluated_at))?;
         let (xml, provenance) = weblogic_materializer::recorded_results(
             &facts,
             &definitions,
@@ -5492,23 +5630,13 @@ pub(crate) fn assess_active(
         for (key, value) in oval::system_metadata(facts.child(SC, "system_info")) {
             metadata.insert(key, value);
         }
+        let mut reassigned = 0usize;
         for key in ["results", "policy_results"] {
             for row in current[key].as_array_mut().into_iter().flatten() {
-                let identifier = row["id"].as_str().unwrap_or("").to_owned();
-                let mut instance = row["instance"].as_str().unwrap_or("1").to_owned();
-                let mut suffix = 2u64;
-                while !identifiers.insert((
-                    identifier.to_owned(),
-                    row["version"].as_str().unwrap_or("").to_owned(),
-                    instance.clone(),
-                )) {
-                    instance = suffix.to_string();
-                    suffix += 1;
-                    if suffix > 16 {
-                        return Err(invalid("Слишком много экземпляров определения OVAL."));
-                    }
+                let identifier = record_result_origin(row, profile, &mut identifiers)?;
+                if row["instance"] != row["source_instance"] {
+                    reassigned += 1;
                 }
-                row["instance"] = json!(instance);
                 if let Some(tests) = provenance.get(&identifier) {
                     row["tests"] = json!(tests);
                 }
@@ -5539,6 +5667,7 @@ pub(crate) fn assess_active(
         hashes.insert(profile.into(), json!(hash));
         evaluations.push(json!({
             "profile":profile, "signature":signature, "results_sha256":hash,
+            "rules_sha256":digest, "reassigned_instances":reassigned,
             "coverage":coverage, "variables":variable_provenance(&definitions, &facts),
             "registry":registry_provenance(&definitions, &facts),
             "files":file_provenance(&definitions, &facts),
@@ -5547,7 +5676,8 @@ pub(crate) fn assess_active(
         }));
     }
     let mut evaluation = json!({
-        "mode":"windows-recorded", "facts_at":timestamp, "parts":evaluations
+        "mode":"windows-recorded", "facts_at":collected_at, "evaluated_at":evaluated_at,
+        "registry_views":RecordedRegistry::new(report).summary(), "parts":evaluations
     });
     if let Some(identity) = normalized_product_identity(report) {
         evaluation["product_identity"] = identity;
@@ -6620,10 +6750,13 @@ mod tests {
         assert_eq!(items.len(), 3);
         assert_eq!(collected.attribute("flag"), "incomplete");
         assert_eq!(collected.children(super::SC, "reference").count(), 3);
+        // For "at least one", a matching record is decisive even when a
+        // different row is unusable. A non-match still cannot prove absence.
         let engine = super::Evaluation::new(&definitions, &facts).unwrap();
+        assert_eq!(engine.test("oval:ru.altx-soft.win:tst:522342").0, super::Outcome::Unknown);
         assert_eq!(
             engine.test("oval:ru.altx-soft.win:tst:522340").0,
-            super::Outcome::Unknown
+            super::Outcome::True
         );
     }
 
@@ -6641,10 +6774,15 @@ mod tests {
             let engine = super::Evaluation::new(&definitions, &facts).unwrap();
             assert_eq!(
                 engine.test("oval:ru.altx-soft.win:tst:522340").0,
-                super::Outcome::Unknown,
+                super::Outcome::True,
                 "{status}"
             );
 
+            assert_eq!(
+                engine.test("oval:ru.altx-soft.win:tst:522342").0,
+                super::Outcome::Unknown,
+                "{status}: a non-matching subset must not establish absence"
+            );
             report["software"] = json!([]);
             let facts =
                 super::snapshot_facts(&report, &definitions, "2026-01-01T00:00:00Z").unwrap();
@@ -6790,6 +6928,218 @@ mod tests {
             ),
             Some(vec![r"^C:\\Windows\\System32\\DriverStore\\FileRepository\\.*$".to_string()])
         );
+    }
+
+    #[test]
+    fn registry_snapshot_separates_key_default_and_named_values() {
+        let definitions = super::oval::document(
+            br#"<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"
+                    xmlns:w="http://oval.mitre.org/XMLSchema/oval-definitions-5#windows"
+                    xmlns:s="http://www.w3.org/2001/XMLSchema-instance"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+              <definitions/><tests/><objects>
+                <w:registry_object id="oval:fixture:obj:1" version="1"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name xsi:nil="true"/></w:registry_object>
+                <w:registry_object id="oval:fixture:obj:2" version="1"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name/></w:registry_object>
+                <w:registry_object id="oval:fixture:obj:3" version="1"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name>Label</w:name></w:registry_object>
+                <w:registry_object id="oval:fixture:obj:4" version="1"><w:behaviors windows_view="32_bit"/><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name s:nil="1"/></w:registry_object>
+                <w:registry_object id="oval:fixture:obj:5" version="1"><w:behaviors windows_view="32_bit"/><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name s:nil="false"/></w:registry_object>
+                <w:registry_object id="oval:fixture:obj:6" version="1"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name xsi:nil="true">Label</w:name></w:registry_object>
+                <w:registry_object id="oval:fixture:obj:7" version="1"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name/><w:name/></w:registry_object>
+                <w:registry_object id="oval:fixture:obj:8" version="1"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name operation="pattern match"/></w:registry_object>
+              </objects><states/><variables/>
+            </oval_definitions>"#,
+            super::oval::MAX_DEFINITIONS_FILE,
+            "registry key and default value",
+        ).unwrap();
+        let mut report = super::fixture::snapshot();
+        report["platform"] = json!("windows");
+        report["registry_facts"] = json!({
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Example": [
+                {"status":"complete", "windows_view":"64_bit"},
+                {"status":"absent", "windows_view":"32_bit"}],
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Example!": [
+                {"status":"complete","type":"reg_sz","value":"", "windows_view":"64_bit"},
+                {"status":"absent", "windows_view":"32_bit"}],
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Example!Label": [
+                {"status":"complete","type":"reg_sz","value":"title","windows_view":"64_bit"}],
+        });
+        let mut report = crate::inventory::windows_report(&report).unwrap();
+        let snapshot = |report: &serde_json::Value| {
+            super::snapshot_facts(report, &definitions, "2026-01-01T00:00:00Z").unwrap()
+        };
+        let facts = snapshot(&report);
+        let records = facts.child(super::SC, "collected_objects").unwrap();
+        let get = |id: &str| records.children(super::SC, "object")
+            .find(|row| row.attribute("id") == id);
+        for (id, name, value) in [
+            ("oval:fixture:obj:1", None, None),
+            ("oval:fixture:obj:2", Some(""), Some("")),
+            ("oval:fixture:obj:3", Some("Label"), Some("title")),
+        ] {
+            let record = get(id).unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(record.attribute("flag"), "complete");
+            let item_id = record.child(super::SC, "reference").unwrap().attribute("item_ref");
+            let item = facts.child(super::SC, "system_data").unwrap()
+                .children(super::WIN_FACTS, "registry_item")
+                .find(|row| row.attribute("id") == item_id).unwrap();
+            assert_eq!(item.children(super::WIN_FACTS, "windows_view").count(), 1);
+            assert_eq!(item.child(super::WIN_FACTS, "name").map(|x| x.text.as_str()), name);
+            assert_eq!(item.child(super::WIN_FACTS, "value").map(|x| x.text.as_str()), value);
+        }
+        for id in ["oval:fixture:obj:4", "oval:fixture:obj:5"] {
+            assert_eq!(get(id).unwrap().attribute("flag"), "does not exist");
+        }
+        for id in ["oval:fixture:obj:6", "oval:fixture:obj:7", "oval:fixture:obj:8"] {
+            assert!(get(id).is_none());
+        }
+        // A key from a legacy snapshot is not evidence for its unnamed value.
+        report["registry_facts"].as_object_mut().unwrap()
+            .remove(r"HKEY_LOCAL_MACHINE\SOFTWARE\Example!");
+        let facts = snapshot(&report);
+        assert!(!facts.child(super::SC, "collected_objects").unwrap().children(super::SC, "object")
+            .any(|r| r.attribute("id") == "oval:fixture:obj:2"));
+    }
+
+    #[test]
+    fn registry_snapshot_uses_native_view_on_32_bit_windows() {
+        let definitions = super::oval::document(
+            br#"<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5"
+                    xmlns:w="http://oval.mitre.org/XMLSchema/oval-definitions-5#windows">
+              <objects>
+                <w:registry_object id="oval:fixture:obj:41" version="1"><w:behaviors windows_view="64_bit"/><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name>Label</w:name></w:registry_object>
+                <w:registry_object id="oval:fixture:obj:42" version="1"><w:behaviors windows_view="other"/><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Example</w:key><w:name>Label</w:name></w:registry_object>
+              </objects>
+            </oval_definitions>"#,
+            super::oval::MAX_DEFINITIONS_FILE,
+            "windows view on x86",
+        ).unwrap();
+        let mut report = super::fixture::snapshot();
+        report["architecture"] = json!("x86");
+        report["registry_facts"] = json!({
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Example!Label": [
+                {"status":"complete","type":"reg_sz","value":"native","windows_view":"32_bit"},
+                {"status":"complete","type":"reg_sz","value":"other","windows_view":"64_bit"}],
+        });
+        let facts = super::snapshot_facts(&report, &definitions, "2026-01-01T00:00:00Z").unwrap();
+        let items = facts.child(super::SC, "system_data").unwrap()
+            .children(super::WIN_FACTS, "registry_item")
+            .filter(|row| row.child(super::WIN_FACTS, "name").is_some_and(|n| n.text == "Label"))
+            .collect::<Vec<_>>();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].child(super::WIN_FACTS, "value").unwrap().text, "native");
+        assert_eq!(items[0].child(super::WIN_FACTS, "windows_view").unwrap().text, "32_bit");
+    }
+
+    // Exercise the production materialization path separately from replay of
+    // System Characteristics. This process never receives ScanOVAL outcomes.
+    #[test]
+    fn native_snapshot_replay() {
+        fn replay(report: &Value, rules: &[u8]) -> Value {
+            assert!(report.get("windows_oval").is_none(), "previous results in replay input");
+            let definitions = super::oval::document(
+                rules, super::oval::MAX_DEFINITIONS_FILE, "definitions"
+            ).unwrap();
+            let timestamp = super::collection_timestamp(report).unwrap_or("1970-01-01T00:00:00Z");
+            let facts = super::snapshot_facts(report, &definitions, timestamp).unwrap();
+            let (xml, _) = super::weblogic_materializer::recorded_results(
+                &facts, &definitions, "AuditLedger Windows OVAL", None,
+            ).unwrap();
+            let current = super::oval::parse(&xml, Some(rules)).unwrap();
+            let coverage = super::oval_evaluator::coverage(&definitions, &facts);
+            let mut rows = Vec::new();
+            for group in ["results", "policy_results"] {
+                for row in current[group].as_array().unwrap() {
+                    rows.push(json!([row["id"], row["version"], row["instance"], row["result"]]));
+                }
+            }
+            json!({
+                "rules_sha256":super::sha256(rules),
+                "definitions":rows,
+                "coverage":{"available":coverage["available"],"incomplete":coverage["incomplete"],
+                            "missing":coverage["missing"]},
+                "registry_views":super::RecordedRegistry::new(report).summary(),
+            })
+        }
+        let (_, rules) = fixture("registry", "");
+        let mut sample = super::fixture::snapshot();
+        let observed = replay(&sample, &rules);
+        assert_eq!(observed["definitions"][0], json!([DEFINITION, "1", "1", "true"]));
+        assert!(!observed.to_string().contains("example"));
+        sample["revision"] = json!(4000);
+        assert_eq!(replay(&sample, &rules)["definitions"][0][3], "false");
+
+        if let Some(folder) = std::env::var_os("AUDITLEDGER_QA_SNAPSHOT_REPLAY_DIR") {
+            use std::{fs, io::{Read, Write}, path::PathBuf};
+            let root = PathBuf::from(folder);
+            assert!(root.is_absolute());
+            let load = |name: &str, limit: usize| {
+                let mut bytes = Vec::new();
+                fs::File::open(root.join(name)).unwrap().take(limit as u64 + 1)
+                    .read_to_end(&mut bytes).unwrap();
+                assert!(bytes.len() <= limit);
+                bytes
+            };
+            let rules = load("definitions.xml", super::oval::MAX_DEFINITIONS_FILE);
+            let data = load("inventory.json", 128 * 1024 * 1024);
+            let inventory: Value = serde_json::from_slice(&data).unwrap();
+            assert_eq!(inventory["platform"], "windows");
+            let mut report = replay(&inventory, &rules);
+            report["inventory_sha256"] = json!(super::sha256(&data));
+            let mut output = std::io::BufWriter::new(fs::File::create_new(root.join("native.json")).unwrap());
+            serde_json::to_writer(&mut output, &report).unwrap();
+            output.flush().unwrap();
+        }
+    }
+
+    #[test]
+    fn multipart_results_keep_original_instances_and_profiles() {
+        let mut used = std::collections::BTreeSet::new();
+        for (part, input, display) in [
+            ("part-a", "1", "1"), ("part-b", "1", "2"), ("part-a", "7", "7"),
+            ("part-b", "7", "3"),
+        ] {
+            let mut row = json!({"id":"oval:demo:def:1", "version":"3", "instance":input});
+            let id = super::record_result_origin(&mut row, part, &mut used).unwrap();
+            assert_eq!(id, "oval:demo:def:1");
+            assert_eq!(row["source_profile"], part);
+            assert_eq!(row["source_instance"], input);
+            assert_eq!(row["instance"], display);
+        }
+        assert_eq!(used.len(), 4);
+    }
+
+    #[test]
+    fn registry_aliases_agree_per_view_or_remain_unavailable() {
+        let lookup = |report: &Value, view| {
+            super::recorded_registry_observation(&super::RecordedRegistry::new(report), 9, r"SOFTWARE\Sample", Some("Path"), view)
+                .expect("recorded alias")
+        };
+        let mut report = json!({"registry_facts":{
+            r"HKEY_LOCAL_MACHINE\software\sample!path":[
+                {"windows_view":"32_bit","status":"complete","type":"reg_sz","value":"Folder"},
+                {"windows_view":"64_bit","status":"absent"}
+            ]
+        }});
+        assert_eq!(lookup(&report, "32_bit")["value"], "Folder");
+        assert_eq!(lookup(&report, "64_bit")["status"], "absent");
+        let alias = r"HKEY_LOCAL_MACHINE\SOFTWARE\Sample!Path";
+        report["registry_facts"][alias] = json!([
+            {"windows_view":"32_bit","status":"complete","type":"reg_sz","value":"Folder"}
+        ]);
+        assert_eq!(lookup(&report, "32_bit")["value"], "Folder");
+        report["registry_facts"][alias][0]["value"] = json!("FOLDER");
+        assert_eq!(lookup(&report, "32_bit")["status"], "unavailable");
+        report["registry_facts"][alias][0] = json!({"windows_view":"32_bit","status":"absent"});
+        assert_eq!(lookup(&report, "32_bit")["status"], "unavailable");
+        assert_eq!(lookup(&report, "64_bit")["status"], "absent");
+        let summary = super::RecordedRegistry::new(&report).summary();
+        assert_eq!(summary, json!([
+            {"windows_view":"64_bit","present":0,"absent":1,"unavailable":0},
+            {"windows_view":"32_bit","present":0,"absent":0,"unavailable":1},
+        ]));
+        assert!(super::recorded_registry_observation(
+            &super::RecordedRegistry::new(&report), 0, r"SOFTWARE\Sample", None, "32_bit"
+        ).is_none());
     }
 
     #[test]
@@ -7190,11 +7540,11 @@ mod tests {
     #[test]
     fn recorded_registry_facts_cover_defender_ie_dotnet_and_key_existence() {
         let definitions = super::oval::document(
-            br#"<oval_definitions xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5" xmlns:w="http://oval.mitre.org/XMLSchema/oval-definitions-5#windows" xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
+            br#"<oval_definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="http://oval.mitre.org/XMLSchema/oval-definitions-5" xmlns:w="http://oval.mitre.org/XMLSchema/oval-definitions-5#windows" xmlns:ds="http://www.w3.org/2000/09/xmldsig#">
               <definitions/><tests/>
               <objects>
                 <w:registry_object id="oval:ru.altx-soft.win:obj:50127" version="2"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Microsoft\Windows Defender\Signature Updates</w:key><w:name>EngineVersion</w:name></w:registry_object>
-                <w:registry_object id="oval:ru.altx-soft.win:obj:49525" version="3"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Microsoft\Windows Defender</w:key><w:name/></w:registry_object>
+                <w:registry_object id="oval:ru.altx-soft.win:obj:49525" version="3"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Microsoft\Windows Defender</w:key><w:name xsi:nil="true"/></w:registry_object>
                 <w:registry_object id="oval:ru.altx-soft.win:obj:48671" version="5"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Microsoft\Internet Explorer</w:key><w:name>Version</w:name></w:registry_object>
                 <w:registry_object id="oval:ru.altx-soft.win:obj:48682" version="3"><w:hive>HKEY_LOCAL_MACHINE</w:hive><w:key>SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5</w:key><w:name>Install</w:name></w:registry_object>
               </objects><states/><variables/><ds:Signature/>
@@ -8306,7 +8656,7 @@ mod tests {
         );
         assert_eq!(
             super::snapshot_registry_observation(
-                &report,
+                &super::RecordedRegistry::new(&report),
                 0,
                 super::THUNDERBIRD_INSTALL,
                 super::THUNDERBIRD_INSTALL_NAME,
@@ -9710,13 +10060,13 @@ mod tests {
         ]});
         assert_eq!(
             super::snapshot_registry_observation(
-                &report, 0, direct, "DisplayVersion", 2006, "AMD64", "64_bit", "32_bit", true,
+                &super::RecordedRegistry::new(&report), 0, direct, "DisplayVersion", 2006, "AMD64", "64_bit", "32_bit", true,
             ),
             json!({"id":0, "status":"complete", "type":"reg_sz", "value":"159.0.4402.72"})
         );
         assert_eq!(
             super::snapshot_registry_observation(
-                &report, 1, direct, "DisplayVersion", 2006, "AMD64", "64_bit", "64_bit", true,
+                &super::RecordedRegistry::new(&report), 1, direct, "DisplayVersion", 2006, "AMD64", "64_bit", "64_bit", true,
             ),
             json!({"id":1, "status":"complete", "type":"reg_sz", "value":"92.0.902.67"})
         );
@@ -9726,7 +10076,7 @@ mod tests {
         );
         assert_eq!(
             super::snapshot_registry_observation(
-                &conflict, 2, direct, "DisplayVersion", 2006, "AMD64", "64_bit", "32_bit", true,
+                &super::RecordedRegistry::new(&conflict), 2, direct, "DisplayVersion", 2006, "AMD64", "64_bit", "32_bit", true,
             )["status"],
             "unavailable"
         );
@@ -9882,6 +10232,22 @@ mod tests {
         let snapshot: Value = serde_json::from_slice(&std::fs::read(snapshot).unwrap()).unwrap();
         let assessment = super::assess_active(&snapshot["report"], &state).unwrap().unwrap();
         let results = assessment.report["results"].as_array().unwrap();
+        let parts = assessment.report["evaluation"]["parts"].as_array().unwrap();
+        let mut origins = std::collections::BTreeSet::new();
+        let mut reassigned = 0u64;
+        for group in ["results", "policy_results"] {
+            for row in assessment.report[group].as_array().unwrap() {
+                let profile = row["source_profile"].as_str().unwrap();
+                assert!(parts.iter().any(|part| part["profile"] == profile
+                    && part["rules_sha256"].as_str().is_some_and(|s| s.len() == 64)));
+                assert!(origins.insert((
+                    profile, row["id"].as_str().unwrap(), row["version"].as_str().unwrap(),
+                    row["source_instance"].as_str().unwrap()
+                )));
+                reassigned += u64::from(row["instance"] != row["source_instance"]);
+            }
+        }
+        assert_eq!(reassigned, parts.iter().map(|p| p["reassigned_instances"].as_u64().unwrap()).sum::<u64>());
         assert_eq!(
             results.iter().find(|row| row["id"] == "oval:ru.altx-soft.win:def:78825").unwrap()["result"],
             "false"

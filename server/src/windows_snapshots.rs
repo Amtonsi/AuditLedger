@@ -394,6 +394,13 @@ fn modern(
             if let Some(prior) = inventory::registry_facts(previous.get("registry_facts")) {
                 report["registry_facts"] = prior;
                 report["registry_facts_inherited"] = json!(true);
+                let observed = if previous["registry_facts_inherited"] == true {
+                    previous["registry_facts_at"].as_str()
+                        .filter(|stamp| chrono::DateTime::parse_from_rfc3339(stamp).is_ok())
+                } else {
+                    crate::oval_windows_facts::collection_timestamp(previous)
+                };
+                report["registry_facts_at"] = json!(observed);
             }
         }
         report["updates"] = previous
@@ -1143,6 +1150,8 @@ mod tests {
             initial["inventory"]["registry_facts"]
         );
         assert_eq!(second["registry_facts_inherited"], true);
+        assert!(first["facts_captured_at"].is_string());
+        assert_eq!(second["registry_facts_at"], first["facts_captured_at"]);
         for latest in [
             json!({}),
             json!({(name):[{"windows_view":"32_bit","status":"unavailable"}]}),

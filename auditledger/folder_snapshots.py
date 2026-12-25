@@ -74,6 +74,17 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
                 if prior:
                     report["registry_facts"] = prior
                     report["registry_facts_inherited"] = True
+                    if file_walk_previous.get("registry_facts_inherited"):
+                        observed = file_walk_previous.get("registry_facts_at")
+                    elif file_walk_previous.get("facts_time_source") == "received":
+                        observed = None
+                    else:
+                        observed = file_walk_previous.get("facts_captured_at")
+                    try:
+                        known = datetime.fromisoformat(observed).tzinfo is not None
+                    except (TypeError, ValueError):
+                        known = False
+                    report["registry_facts_at"] = observed if known else None
             report["warnings"] = [warning for warning in file_walk_previous["warnings"]
                                   if warning not in ("windows_software_incomplete", "windows_audit_incomplete")]
             if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):

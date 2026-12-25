@@ -71,6 +71,8 @@ impl CacheKey {
             // не являются входными данными OVAL. Всё остальное, включая все файловые доказательства, остаётся в хеше.
             for field in [
                 "facts_captured_at",
+                "facts_time_source",
+                "registry_facts_at",
                 "agent_channel",
                 "agent_deadline",
                 "collection",
@@ -317,6 +319,8 @@ pub(crate) fn assess_active(
     let key = CacheKey::for_asset(scope, asset, &rules, report)?;
     if let Some(hit) = global().lock().ok().and_then(|mut cache| cache.get(&key)) {
         let mut assessment = hit.assessment.report;
+        assessment["evaluation"]["facts_at"] =
+            json!(crate::oval_windows_facts::collection_timestamp(report));
         if let Some(source) = hit.source {
             assessment["evaluation"]["reused_from_snapshot"] = json!({
                 "snapshot_id": source.snapshot_id,
@@ -494,6 +498,39 @@ mod tests {
         tiny.insert(first, assessment("too large"), None);
         assert_eq!(tiny.len(), 0);
         assert_eq!(tiny.bytes(), 0);
+    }
+
+    #[test]
+    fn cached_assessment_preserves_collection_time_independently_of_evaluation() {
+        let root = tempfile::tempdir().unwrap();
+        crate::oval_windows_facts::fixture::install(root.path());
+        let mut report = crate::oval_windows_facts::fixture::snapshot();
+        report["platform"] = json!("windows");
+        report["facts_captured_at"] = json!("2025-03-11T00:01:02+03:00");
+        let scope = format!("time-provenance-{}", std::process::id());
+        let assess = |input: &serde_json::Value| {
+            super::assess_active(input, root.path(), &scope, "192.0.2.18")
+                .unwrap().unwrap().report["evaluation"].clone()
+        };
+        let initial = assess(&report);
+        assert_eq!(initial["facts_at"], report["facts_captured_at"]);
+        assert!(initial["evaluated_at"].is_string());
+        assert_ne!(initial["evaluated_at"], initial["facts_at"]);
+        super::remember_source(&report, root.path(), &scope, "192.0.2.18", super::SnapshotReference {
+            snapshot_id: "previous-snapshot".into(), sha256: "c".repeat(64),
+        });
+        report["facts_captured_at"] = json!("2025-03-16T04:05:06Z");
+        let later = assess(&report);
+        assert_eq!(later["reused_from_snapshot"]["snapshot_id"], "previous-snapshot");
+        assert_eq!(later["evaluated_at"], initial["evaluated_at"]);
+        assert_eq!(later["facts_at"], report["facts_captured_at"]);
+        report.as_object_mut().unwrap().remove("facts_captured_at");
+        assert!(assess(&report)["facts_at"].is_null());
+        report["facts_captured_at"] = json!("not a timestamp");
+        assert!(assess(&report)["facts_at"].is_null());
+        report["facts_captured_at"] = json!("2025-03-16T04:05:06Z");
+        report["facts_time_source"] = json!("received");
+        assert!(assess(&report)["facts_at"].is_null());
     }
 
     #[test]

@@ -19,6 +19,13 @@ class WindowsRegistryReportTests(unittest.TestCase):
     def value(kind="reg_sz", value="1.0", view="32_bit"):
         return {"windows_view": view, "status": "complete", "type": kind, "value": value}
 
+    def test_unnamed_registry_value_preserves_empty_and_unexpanded_strings(self):
+        facts = {
+            self.root: [{"windows_view": "32_bit", "status": "complete"}],
+            self.root + "!": [self.value(value=""), self.value("reg_expand_sz", r"%EXAMPLE%\App", "64_bit")],
+        }
+        self.assertEqual(self.normalize(facts)["registry_facts"], facts)
+
     def test_round_trip_keeps_distinct_views_and_only_supported_fields(self):
         row = self.value()
         missing = {"windows_view": "64_bit", "status": "absent"}
@@ -61,7 +68,18 @@ class WindowsRegistryReportTests(unittest.TestCase):
         base = parse(first=True, extra={"registry_facts": original})
         with self.assertRaises(CatalogError):
             parse()
-        self.assertEqual(parse(previous=base)["registry_facts"], original)
+        transferred = parse(previous=base)
+        self.assertEqual(transferred["registry_facts"], original)
+        self.assertIsNone(transferred["registry_facts_at"])
+        for metadata, expected in [
+            ({"facts_captured_at": "2026-01-01T00:00:00Z"}, "2026-01-01T00:00:00Z"),
+            ({"facts_captured_at": "2026-01-01T00:00:00Z", "facts_time_source": "received"}, None),
+            ({"facts_captured_at": "2026-01-01T00:00:00Z", "registry_facts_inherited": True}, None),
+            ({"facts_captured_at": "2026-01-01T00:00:00Z", "registry_facts_inherited": True,
+              "registry_facts_at": "2025-12-01T01:02:03+03:00"}, "2025-12-01T01:02:03+03:00"),
+        ]:
+            with self.subTest(metadata=metadata):
+                self.assertEqual(parse(previous={**base, **metadata})["registry_facts_at"], expected)
         for data in (None, {}, {self.name: [{"windows_view": "32_bit", "status": "unavailable"}]},
                      {self.name: [self.value(value="2.0")]}):
             with self.subTest(latest=data):

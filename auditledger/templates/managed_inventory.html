@@ -61,7 +61,7 @@
     <dt>ОС</dt><dd>{{ inventory.distribution or inventory.os }}</dd>
     <dt>Версия ОС</dt><dd>{{ inventory.distribution_version or inventory.release or "—" }}{% if inventory.build %} · сборка {{ inventory.build }}{% endif %}{% if inventory.os_source == "registry" %} · по реестру{% endif %}</dd>
     <dt>Архитектура</dt><dd>{{ inventory.architecture or "—" }}</dd>
-    <dt>{{ 'Снимок принят' if selected.transport == 'offline' else 'Факты собраны' }}</dt>
+    <dt>{{ 'Факты собраны' if inventory.facts_captured_at and inventory.facts_time_source != 'received' else 'Снимок принят' }}</dt>
     <dd>{{ inventory.facts_captured_at or selected.captured_at.strftime('%d.%m.%Y %H:%M %Z') }} · {{ 'Из папки' if selected.transport == 'offline' else selected.transport | upper }} · {{ selected.identity }}</dd>
     {% if inventory.node_identity %}
     {% if inventory.node_identity.dns_name %}<dt>Имя DNS</dt><dd>{{ inventory.node_identity.dns_name }}</dd>{% endif %}
@@ -89,12 +89,14 @@
                         "windows_audit_incomplete": "Часть дополнительных проверок Windows недоступна.",
                         "windows_bdu_unavailable": "Связи с редакцией БДУ недоступны.",
                         "windows_cve_unavailable": "Часть проверки редакции CVE недоступна.",
+                        "windows_oval_incomplete": "Для части объектов или правил Windows OVAL недостаточно данных. Сверьте покрытие с исходным снимком.",
+                        "windows_oval_unavailable": "Не удалось выполнить расчёт Windows OVAL. Проверьте редакцию правил и доступность данных снимка.",
                         "linux_oval_no_profile": "Для этого выпуска Linux не настроен профиль OVAL.",
                         "linux_oval_unavailable": "Профиль OVAL или OpenSCAP недоступен либо оценка завершилась ошибкой.",
                         "linux_oval_incomplete": "Для части правил Linux недостаточно фактов.",
                         "software_truncated": "Записей больше лимита. В снимке сохранена доступная часть.",
                         "updates_truncated": "Обновлений больше лимита. В снимке сохранена доступная часть."} %}
-    {% for item in inventory.warnings %}<li>{{ messages[item] }}</li>{% endfor %}
+    {% for item in inventory.warnings %}<li>{{ messages.get(item, item) }}</li>{% endfor %}
   </ul>
   {% endif %}
   {% if inventory.updates %}
@@ -104,6 +106,49 @@
   {% endif %}
   {% if inventory.update_scope == 'wmi_qfe' %}
   <p class="exchange-note">Источник исправлений · Win32_QuickFixEngineering. Получено записей {{ inventory.updates | length }}. Полное состояние обновлений требует расширенного источника.</p>
+  {% endif %}
+  {% if selected.platform == "windows" and (inventory.registry_facts or inventory.windows_oval) %}
+  <section aria-labelledby="snapshot-oval-heading">
+    <h3 id="snapshot-oval-heading">Windows OVAL · данные снимка</h3>
+    {% if inventory.registry_facts %}
+    <p>Записей реестра с результатом сбора · {{ inventory.registry_facts | length }}.
+      {% if inventory.registry_facts_inherited %}Перенесены из предыдущего этапа обхода.
+      {% if inventory.registry_facts_at %}Собраны {{ inventory.registry_facts_at }}.{% else %}Время сбора неизвестно.{% endif %}{% endif %}
+    </p>
+    {% else %}
+    <p class="exchange-note">В снимке нет отдельных наблюдений реестра. По нему нельзя подтвердить отсутствие ключа или значения.</p>
+    {% endif %}
+    {% if inventory.windows_oval %}
+    {% set assessment = inventory.windows_oval %}
+    {% if assessment.evaluation and assessment.evaluation.evaluated_at %}
+      <p>Время расчёта · {{ assessment.evaluation.evaluated_at }}{% if assessment.evaluation.reused_from_snapshot %}. Использован расчёт предыдущего снимка с теми же фактами и правилами{% endif %}.</p>
+    {% endif %}
+    {% if assessment.evaluation and assessment.evaluation.registry_views %}
+    <ul class="clean">{% for view in assessment.evaluation.registry_views %}
+      <li>Реестр Windows, {% if view.windows_view == '64_bit' %}64{% else %}32{% endif %} бита ·
+        найдено {{ view.present }}, подтверждено отсутствие {{ view.absent }},
+        недоступно или противоречиво {{ view.unavailable }}.</li>
+    {% endfor %}</ul>
+    {% endif %}
+    {% if assessment.counts %}
+    <p>Правила класса «Уязвимость» · условие выполнено {{ assessment.counts.get('true', 0) }} ·
+       не выполнено {{ assessment.counts.get('false', 0) }} · неизвестно {{ assessment.counts.get('unknown', 0) }} ·
+       ошибок {{ assessment.counts.get('error', 0) }} · не вычислено {{ assessment.counts.get('not evaluated', 0) }} ·
+       неприменимо {{ assessment.counts.get('not applicable', 0) }}.</p>
+    {% endif %}
+    {% if assessment.evaluation and assessment.evaluation.parts %}
+    <ul class="clean">{% for part in assessment.evaluation.parts %}
+      {% if part.coverage %}<li><strong>{{ part.profile }}</strong> · Доступно {{ part.coverage.available }},
+        неполных {{ part.coverage.incomplete }}, нет в снимке {{ part.coverage.missing }}.
+        {% if part.reassigned_instances %}Повторяющихся определений с новым номером · {{ part.reassigned_instances }}.
+        Исходные номера и части каталога сохранены.{% endif %}
+        {% if part.rules_sha256 %}<br>SHA-256 правил · <code>{{ part.rules_sha256 }}</code>{% endif %}
+      </li>{% endif %}
+    {% endfor %}</ul>
+    <p class="exchange-note">Доступный объект может содержать подтверждённое отсутствие. Объект без данных не подтверждает отсутствие уязвимости.</p>
+    {% endif %}
+    {% endif %}
+  </section>
   {% endif %}
   {% if inventory.linux_oval %}
   {% set results = inventory.linux_oval %}
@@ -266,7 +311,7 @@
   {% endfor %}
   {% if not inventory.software %}<p class="workspace-empty">В снимке нет записей о ПО.</p>{% endif %}
   {% else %}
-  <h3>Установленное ПО · {{ inventory.software | length }}</h3>
+  <h3>Установленное ПО · {{ inventory.get('software', []) | length }}</h3>
   {% if inventory.software %}{{ software_table(inventory.software, "Установленное ПО") }}
   {% else %}<p class="workspace-empty">В снимке нет записей об установленном ПО.</p>{% endif %}
   {% endif %}

@@ -95,6 +95,23 @@ impl XmlNode {
     }
 }
 
+// Resolve nil by its namespace, since an XML producer can use any prefix.
+// A look-alike attribute must never turn a value query into a key-only query.
+fn attribute_name(reader: &NsReader<&[u8]>, key: quick_xml::name::QName<'_>) -> String {
+    if key.as_ref().ends_with(b":nil") {
+        let (ns, _) = reader.resolve_attribute(key);
+        if matches!(ns, ResolveResult::Bound(namespace)
+            if namespace.as_ref() == b"http://www.w3.org/2001/XMLSchema-instance")
+        {
+            return "xsi:nil".into();
+        }
+        if key.as_ref() == b"xsi:nil" {
+            return "{unresolved}nil".into();
+        }
+    }
+    String::from_utf8_lossy(key.as_ref()).into_owned()
+}
+
 pub(crate) fn document(
     data: &[u8],
     limit: usize,
@@ -131,7 +148,7 @@ pub(crate) fn document(
                 };
                 for attribute in start.attributes().with_checks(true) {
                     let attribute = attribute.map_err(|_| invalid(message))?;
-                    let key = String::from_utf8_lossy(attribute.key.as_ref()).into_owned();
+                    let key = attribute_name(&reader, attribute.key);
                     let value = attribute
                         .unescape_value()
                         .map_err(|_| invalid(message))?
@@ -158,7 +175,7 @@ pub(crate) fn document(
                 };
                 for attribute in start.attributes().with_checks(true) {
                     let attribute = attribute.map_err(|_| invalid(message))?;
-                    let key = String::from_utf8_lossy(attribute.key.as_ref()).into_owned();
+                    let key = attribute_name(&reader, attribute.key);
                     let value = attribute
                         .unescape_value()
                         .map_err(|_| invalid(message))?

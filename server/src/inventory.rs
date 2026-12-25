@@ -434,7 +434,7 @@ pub(crate) fn registry_facts(value: Option<&Value>) -> Option<Value> {
                 (Some("complete"), Some(kind), Some(Value::String(text)))
                     if path.contains('!')
                         && match kind.as_str() {
-                            Some("reg_sz") => text.len() <= 32768 && !text.contains('\0'),
+                            Some("reg_sz" | "reg_expand_sz") => text.len() <= 32768 && !text.contains('\0'),
                             Some("reg_dword") => text.parse::<u32>().is_ok(),
                             _ => false,
                         } =>
