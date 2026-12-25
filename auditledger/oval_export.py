@@ -106,24 +106,28 @@ def render_xml(report):
     counts = SubElement(root, "counts", total=str(report["total"]))
     for key, _, value in report["counts"]:
         SubElement(counts, "count", status=key).text = str(value)
-    results = SubElement(root, "results")
-    for row in (*report["results"], *report.get("supporting_results", ())):
-        result = SubElement(results, "result", id=row["id"], version=row["version"], instance=row["instance"],
-                            status=row["result"])
-        if not is_vulnerability(row):
-            result.set("class", INVALID_XML.sub("\ufffd", row["class"]))
-        if row["title"]:
-            SubElement(result, "title").text = INVALID_XML.sub("\ufffd", row["title"])
-        for identifier in row["references"]:
-            SubElement(result, "reference", id=identifier)
-        for field in ("description", "remediation", "severity", "cvss"):
-            if row.get(field):
-                SubElement(result, field).text = INVALID_XML.sub("\ufffd", row[field])
-        for product in row.get("products", []):
-            SubElement(result, "product").text = INVALID_XML.sub("\ufffd", product)
-        for test in row["tests"]:
-            attributes = {"reason": test["reason"]} if test.get("reason") else {}
-            SubElement(result, "criterion", id=test["id"], status=test["result"], **attributes)
+    for group in ("results", "supporting_results"):
+        rows = report.get(group, ())
+        if group == "supporting_results" and not rows:
+            continue
+        target = SubElement(root, group)
+        for row in rows:
+            result = SubElement(target, "result", id=row["id"], version=row["version"], instance=row["instance"],
+                                status=row["result"])
+            if not is_vulnerability(row):
+                result.set("class", INVALID_XML.sub("\ufffd", row["class"]))
+            if row["title"]:
+                SubElement(result, "title").text = INVALID_XML.sub("\ufffd", row["title"])
+            for identifier in row["references"]:
+                SubElement(result, "reference", id=identifier)
+            for field in ("description", "remediation", "severity", "cvss"):
+                if row.get(field):
+                    SubElement(result, field).text = INVALID_XML.sub("\ufffd", row[field])
+            for product in row.get("products", []):
+                SubElement(result, "product").text = INVALID_XML.sub("\ufffd", product)
+            for test in row["tests"]:
+                attributes = {"reason": test["reason"]} if test.get("reason") else {}
+                SubElement(result, "criterion", id=test["id"], status=test["result"], **attributes)
     if report["policy_results"]:
         policies = SubElement(root, "policy_results")
         for row in report["policy_results"]:

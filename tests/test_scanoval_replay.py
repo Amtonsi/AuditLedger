@@ -227,7 +227,9 @@ class ArchiveReplayTests(TestCase):
         context = oval_export.report_context(saved)
         self.assertEqual(context["results"], [])
         self.assertEqual(context["supporting_results"][0]["instance"], "560")
-        item = ElementTree.fromstring(oval_export.render_xml(context)).find("results/result")
+        xml = ElementTree.fromstring(oval_export.render_xml(context))
+        self.assertEqual(xml.findall("results/result"), [])
+        item = xml.find("supporting_results/result")
         self.assertEqual((item.get("class"), item.get("status"), item.get("instance")), ("inventory", "true", "560"))
 
     def test_counts_an_unmatched_instance_in_both_directions(self):

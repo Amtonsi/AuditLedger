@@ -333,28 +333,36 @@ class IntegrationTests(unittest.TestCase):
                 VALUES ('task',%s,%s,%s,'running') RETURNING id, project_id
             """, (project, task, owner)).fetchone()
 
+        # Open the two test-side connections before the three-second race.
+        # An autocommit observer gets a fresh pg_stat_activity snapshot on every
+        # read. Only a waiter blocked by this transaction proves the race.
         def pending():
-            with connect() as db:
-                return db.execute("SELECT id, expires_at FROM endpoint_collection_requests WHERE operation_id = %s",
-                                  (run["id"],)).fetchone()
+            return observer.execute("""
+                SELECT id, expires_at FROM endpoint_collection_requests WHERE operation_id = %s
+            """, (run["id"],)).fetchone()
 
         def deadline_and_blocked(deadline):
-            with connect() as db:
-                return db.execute("""
-                    SELECT clock_timestamp() > %s AND EXISTS (
-                        SELECT FROM pg_stat_activity WHERE datname = current_database()
-                        AND wait_event_type = 'Lock' AND query LIKE '%%endpoint_collection_requests%%'
-                    ) AS ready
-                """, (deadline,)).fetchone()["ready"]
+            return observer.execute("""
+                SELECT clock_timestamp() > %s AND EXISTS (
+                    SELECT FROM pg_stat_activity WHERE datname = current_database()
+                    AND wait_event_type = 'Lock' AND %s = ANY(pg_blocking_pids(pid))
+                    AND query LIKE '%%endpoint_collection_requests%%'
+                ) AS ready
+            """, (deadline, writer.info.backend_pid)).fetchone()["ready"]
 
         report = {"host": target["hostname"], "warnings": [], "agent_channel": "https", "os": "Linux"}
         digest = sha256(canonical(report)).hexdigest()
-        with patch.object(endpoint_agents, "WAIT_SECONDS", 3), ThreadPoolExecutor(max_workers=1) as pool:
+        with (
+            connect(autocommit=True) as observer,
+            connect() as writer,
+            patch.object(endpoint_agents, "WAIT_SECONDS", 3),
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
             result = pool.submit(endpoint_agents.collect, run, target, ("linux",))
             receipt = until(pending, timeout=5)
             self.assertIsNotNone(receipt)
-            with connect() as db:
-                db.execute("""
+            with writer.transaction():
+                writer.execute("""
                     UPDATE endpoint_collection_requests SET status = 'ready', snapshot = %s, snapshot_sha256 = %s
                     WHERE id = %s
                 """, (Jsonb(report), digest, receipt["id"]))
@@ -1370,8 +1378,12 @@ class IntegrationTests(unittest.TestCase):
     def reset_mfa_policy(self):
         with connect() as db:
             db.execute("UPDATE administrator_mfa_policy SET required = NULL WHERE singleton")
-        # Включение MFA также отзывает общую фикстурную сессию владельца проекта.
-        cls = type(self)
+        self.restore_owner_session()
+
+    @classmethod
+    def restore_owner_session(cls):
+        # Both global policy tests can revoke the shared test client.
+        # Reauthenticate only during cleanup, after checking the real rejection.
         token, _ = auth.login("owner", cls.password, "192.0.2.83")
         cls.client.cookies.set(auth.COOKIE, token, domain="127.0.0.1", path="/")
         cls.csrf = cls.client.get("/api/v1/session").json()["csrf"]
@@ -1906,6 +1918,7 @@ class IntegrationTests(unittest.TestCase):
         def reset_policy():
             with connect() as db:
                 auth.set_idle_minutes(db, admin_id, 5)
+            self.restore_owner_session()
 
         self.addCleanup(reset_policy)
         settings = {"base_url": "http://localhost", "follow_redirects": False, "client": ("127.0.0.19", 5555)}
@@ -1947,8 +1960,10 @@ class IntegrationTests(unittest.TestCase):
             self.assertEqual(reader.post("/login", data={"username": "reader", "password": self.password}).status_code, 303)
             reader_csrf = reader.get("/api/v1/session").json()["csrf"]
             set_last_seen(reader, 70)
+            set_last_seen(self.client, 70)
             self.assertEqual(admin.post(update, data={"minutes": 1, "csrf": csrf}).status_code, 303)
             self.assertEqual(reader.get(activity, headers={"X-CSRF-Token": reader_csrf}).status_code, 401)
+            self.assertEqual(self.client.get("/api/v1/session").status_code, 401)
 
     def test_browser_login_preserves_same_origin(self):
         with httpx.Client(base_url=self.base, trust_env=False) as browser:
@@ -4086,6 +4101,10 @@ class IntegrationTests(unittest.TestCase):
                 self.assertEqual(xml.findtext("./metadata/asset"), "192.0.2.15")
                 self.assertEqual(xml.find("./counts").get("total"), "8")
                 self.assertEqual(len(xml.findall("./results/result")), 6)
+                self.assertEqual(len(xml.findall("./policy_results/result")), 1)
+                auxiliary = xml.findall("./supporting_results/result")
+                self.assertEqual([(row.get("id"), row.get("class")) for row in auxiliary],
+                                 [("oval:example:def:8", "unclassified")])
                 self.assertIsNotNone(xml.find("./results/result/reference[@id='CVE-2099-0001']"))
         self.assertEqual(self.client.get(export, params={"format": "csv"}).status_code, 422)
         wrong_node = self.client.get(path + "?asset=192.0.2.16")

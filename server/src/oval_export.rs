@@ -370,61 +370,65 @@ pub(crate) fn render_xml(report: &Value) -> Result<Vec<u8>, AuthError> {
             row[2].as_u64().unwrap_or(0)
         );
     }
-    output.push_str("</counts><results>");
-    for row in ["results", "supporting_results"]
-        .into_iter()
-        .flat_map(|key| report[key].as_array().into_iter().flatten())
-    {
-        let class = if crate::oval::is_vulnerability(row) {
-            String::new()
-        } else {
-            format!(" class=\"{}\"", escaped(row["class"].as_str().unwrap_or("unclassified")))
-        };
-        let _ = write!(
-            output,
-            "<result id=\"{}\" version=\"{}\" instance=\"{}\" status=\"{}\"{}>",
-            escaped(row["id"].as_str().unwrap_or("")),
-            escaped(row["version"].as_str().unwrap_or("")),
-            escaped(row["instance"].as_str().unwrap_or("")),
-            escaped(row["result"].as_str().unwrap_or("")),
-            class
-        );
-        for field in ["title", "description", "remediation", "severity", "cvss"] {
-            if let Some(value) = row[field].as_str().filter(|value| !value.is_empty()) {
-                element(&mut output, field, value);
-            }
+    output.push_str("</counts>");
+    for group in ["results", "supporting_results"] {
+        let rows = report[group].as_array().map(Vec::as_slice).unwrap_or_default();
+        if group == "supporting_results" && rows.is_empty() {
+            continue;
         }
-        for reference in row["references"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            let _ = write!(output, "<reference id=\"{}\"/>", escaped(reference));
-        }
-        for product in row["products"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            element(&mut output, "product", product);
-        }
-        for test in row["tests"].as_array().into_iter().flatten() {
+        let _ = write!(output, "<{group}>");
+        for row in rows {
+            let class = if crate::oval::is_vulnerability(row) {
+                String::new()
+            } else {
+                format!(" class=\"{}\"", escaped(row["class"].as_str().unwrap_or("unclassified")))
+            };
             let _ = write!(
                 output,
-                "<criterion id=\"{}\" status=\"{}\"",
-                escaped(test["id"].as_str().unwrap_or("")),
-                escaped(test["result"].as_str().unwrap_or(""))
+                "<result id=\"{}\" version=\"{}\" instance=\"{}\" status=\"{}\"{}>",
+                escaped(row["id"].as_str().unwrap_or("")),
+                escaped(row["version"].as_str().unwrap_or("")),
+                escaped(row["instance"].as_str().unwrap_or("")),
+                escaped(row["result"].as_str().unwrap_or("")),
+                class
             );
-            if let Some(reason) = test["reason"].as_str().filter(|value| !value.is_empty()) {
-                let _ = write!(output, " reason=\"{}\"", escaped(reason));
+            for field in ["title", "description", "remediation", "severity", "cvss"] {
+                if let Some(value) = row[field].as_str().filter(|value| !value.is_empty()) {
+                    element(&mut output, field, value);
+                }
             }
-            output.push_str("/>");
+            for reference in row["references"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                let _ = write!(output, "<reference id=\"{}\"/>", escaped(reference));
+            }
+            for product in row["products"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                element(&mut output, "product", product);
+            }
+            for test in row["tests"].as_array().into_iter().flatten() {
+                let _ = write!(
+                    output,
+                    "<criterion id=\"{}\" status=\"{}\"",
+                    escaped(test["id"].as_str().unwrap_or("")),
+                    escaped(test["result"].as_str().unwrap_or(""))
+                );
+                if let Some(reason) = test["reason"].as_str().filter(|value| !value.is_empty()) {
+                    let _ = write!(output, " reason=\"{}\"", escaped(reason));
+                }
+                output.push_str("/>");
+            }
+            output.push_str("</result>");
         }
-        output.push_str("</result>");
+        let _ = write!(output, "</{group}>");
     }
-    output.push_str("</results>");
     let policies = report["policy_results"]
         .as_array()
         .cloned()
@@ -930,6 +934,7 @@ mod tests {
         assert_eq!(report["results"], json!([]));
         assert_eq!(report["supporting_results"][0]["class"], "inventory");
         let xml = String::from_utf8(render_xml(&report).unwrap()).unwrap();
+        assert!(xml.contains("<results></results><supporting_results><result "));
         assert!(xml.contains("instance=\"560\" status=\"true\" class=\"inventory\""));
         let html = String::from_utf8(render_html(&report).unwrap()).unwrap();
         assert!(html.contains("Вспомогательные определения OVAL"));
