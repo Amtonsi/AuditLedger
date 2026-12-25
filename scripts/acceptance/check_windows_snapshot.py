@@ -16,18 +16,11 @@ import tempfile
 
 from auditledger import managed_inventory, oval, windows_audit
 from .replay_scanoval import bounded_read, sha, unique_object
+from .registry_evidence import index_views, standalone
 
 
 def view_counts(fields):
-    # Match the server's ASCII case-insensitive index, retaining conflicting
-    # values as unavailable for the affected view only.
-    lower = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
-    unique = {}
-    for reference, rows in fields.items():
-        for row in rows:
-            key = reference.translate(lower), row["windows_view"]
-            if unique.setdefault(key, row) != row:
-                unique[key] = None
+    unique = index_views(fields)
     counts = {"64_bit": Counter(), "32_bit": Counter()}
     for (_, view), row in unique.items():
         counts[view][row["status"] if row is not None else "unavailable"] += 1
@@ -58,17 +51,7 @@ def system_file_counts(sections):
 
 def inventory(raw):
     snapshot = json.loads(raw, object_pairs_hook=unique_object)
-    if (not isinstance(snapshot, dict) or snapshot.get("format") != "auditledger-windows-offline/1"
-            or snapshot.get("platform") != "windows" or snapshot.get("file_walk_only")
-            or not isinstance(snapshot.get("inventory"), dict) or not snapshot.get("captured_at")):
-        raise ValueError("Expected a standalone Windows agent inventory with a collection timestamp")
-    source = snapshot["inventory"]
-    fields = source.get("registry_facts")
-    if not isinstance(fields, dict) or not fields:
-        raise ValueError("The snapshot contains no registry observations")
-    normalized = managed_inventory.windows_report(json.dumps(source, allow_nan=False, ensure_ascii=False).encode())
-    if normalized.get("registry_facts") != fields:
-        raise ValueError("Registry observations changed on import")
+    fields = standalone(snapshot, managed_inventory.windows_report)["registry_facts"]
     return len(fields), view_counts(fields), system_file_counts(snapshot.get("sections", {}))
 
 

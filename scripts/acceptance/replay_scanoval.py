@@ -353,7 +353,7 @@ def snapshot_outcomes(executable, snapshot, rules, expected):
             "equal_outcomes": not any(comparison[key] for key in ("different", "missing", "extra"))}
 
 
-def replay(definitions, facts, results, native_test, snapshot=None):
+def replay(definitions, facts, results, native_test, snapshot=None, inventory=None):
     rules_bytes = bounded_read(definitions, oval.MAX_DEFINITIONS_FILE)
     facts_bytes = bounded_read(facts, oval.MAX_RESULTS_FILE)
     if not 0 < results.stat().st_size <= MAX_ARCHIVE:
@@ -392,6 +392,17 @@ def replay(definitions, facts, results, native_test, snapshot=None):
             "test_differences": differences(archived, python, native, engine)}
     if snapshot is not None:
         report["independent_snapshot"] = snapshot_outcomes(native_test, snapshot, rules_bytes, archived["definitions"])
+    if inventory is not None:
+        from auditledger import managed_inventory
+        from .registry_evidence import compare_registry, standalone
+
+        # Compare original observations only after both engines have finished.
+        # Never fill holes in either historical input with a later snapshot.
+        raw = bounded_read(inventory, 128 * 1024 * 1024)
+        source = standalone(json.loads(raw, object_pairs_hook=unique_object), managed_inventory.windows_report)
+        report["registry_comparison"] = {
+            "snapshot_sha256": sha(raw), **compare_registry(rules, characteristics, source)
+        }
     return report
 
 
@@ -401,10 +412,12 @@ def main():
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--snapshot", type=Path,
                         help="Independently replay a Windows agent export. Identical host state is not assumed.")
+    parser.add_argument("--inventory", type=Path,
+                        help="Compare literal registry evidence from a separate standalone Windows inventory.")
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Choose a new output file")
-    report = replay(args.definitions, args.facts, args.results, args.native_test, args.snapshot)
+    report = replay(args.definitions, args.facts, args.results, args.native_test, args.snapshot, args.inventory)
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2, ensure_ascii=False)
         output.write("\n")
@@ -413,7 +426,12 @@ def main():
     independent = report.get("independent_snapshot")
     if independent:
         print(json.dumps({"snapshot_definitions": independent["definitions"]}))
-    return 0 if all(report["exact"].values()) and (not independent or independent["equal_outcomes"]) else 1
+    registry = report.get("registry_comparison")
+    if registry:
+        print(json.dumps({"registry": registry["counts"]}))
+    literal_match = registry is None or 0 < registry["literal_objects"] == registry["exact"]
+    return 0 if (all(report["exact"].values()) and literal_match
+                 and (not independent or independent["equal_outcomes"])) else 1
 
 
 if __name__ == "__main__":
