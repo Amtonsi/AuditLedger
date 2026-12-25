@@ -553,6 +553,14 @@ class AltexTests(unittest.TestCase):
                                definitions_namespace=IND_DEF, facts_namespace=IND_FACTS)
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"not evaluated": 1})
 
+    def test_omitted_filter_action_excludes_matching_items(self):
+        facts, rules, facts_ns, field = recorded_set_fixture(action="exclude")
+        selection = rules.find(f".//{DEF}filter")
+        selection.attrib.pop("action")
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+        facts.find(f"{SC}system_data")[0].find(f"{facts_ns}{field}").text = "Other"
+        self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+
     def test_set_object_references_apply_include_filters_without_losing_provenance(self):
         with patch.object(oval_evaluator, "openscap_results") as external:
             for kind in ("file", "registry", "textfilecontent54"):
@@ -581,6 +589,32 @@ class AltexTests(unittest.TestCase):
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
         facts.find(f"{SC}system_data")[0].find(f"{WIN_FACTS}company").text = "Unmatched"
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
+
+    def test_union_keeps_confirmed_items_when_a_branch_is_not_applicable(self):
+        for reverse in (False, True):
+            facts, rules, _, _ = recorded_set_fixture()
+            second = facts.find(f"{SC}collected_objects")[1]
+            second.remove(second.find(f"{SC}reference"))
+            second.set("flag", "not applicable")
+            if reverse:
+                node = rules.find(f"{DEF}objects")[0][0][0]
+                node[0], node[1] = node[1], node[0]
+            self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+            first = facts.find(f"{SC}collected_objects")[0]
+            first.remove(first.find(f"{SC}reference"))
+            for flag, expected in (("does not exist", "false"), ("not applicable", "not applicable"),
+                                   ("error", "error"), ("not collected", "unknown")):
+                first.set("flag", flag)
+                self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {expected: 1})
+
+    def test_union_of_instances_follows_the_collection_flag_table(self):
+        flags = ("error", "complete", "incomplete", "does not exist", "not collected", "not applicable")
+        table = ("000000", "012121", "022222", "012323", "022244", "012345")
+        for left, row in zip(flags, table):
+            for right, expected in zip(flags, row):
+                with self.subTest(left=left, right=right):
+                    self.assertEqual(oval_altex.union_flag(left, right), flags[int(expected)])
+        self.assertIsNone(oval_altex.union_flag("unknown status", "complete"))
 
     def test_set_object_resolution_preserves_unknown_and_merges_variable_instances(self):
         facts, rules, facts_ns, filter_field = recorded_set_fixture()

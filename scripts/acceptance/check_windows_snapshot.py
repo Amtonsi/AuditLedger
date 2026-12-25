@@ -14,7 +14,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from auditledger import managed_inventory, oval
+from auditledger import managed_inventory, oval, windows_audit
 from .replay_scanoval import bounded_read, sha, unique_object
 
 
@@ -37,6 +37,25 @@ def view_counts(fields):
     ]
 
 
+def system_file_counts(sections):
+    """Check the collector shape independently of the report reader."""
+    raw = sections.get("system_files")
+    if raw is None or raw.get("status") not in ("collected", "partial"):
+        return {}
+    data = raw.get("value")
+    if isinstance(data, dict) and data.keys() == {"status", "value"}:
+        data = data["value"]
+    if not isinstance(data, dict) or not all(
+            isinstance(data.get(key), list) and all(isinstance(row, dict) for row in data[key])
+            for key in ("files", "folders")):
+        raise ValueError("Invalid system file sample")
+    normalized = windows_audit.normalize_sections(sections)
+    if (normalized.get("system_files", {}).get("value") != data
+            or windows_audit.section_value(sections, "system_files") != data):
+        raise ValueError("System file sample changed on import")
+    return {key: len(data[key]) for key in ("files", "folders")}
+
+
 def inventory(raw):
     snapshot = json.loads(raw, object_pairs_hook=unique_object)
     if (not isinstance(snapshot, dict) or snapshot.get("format") != "auditledger-windows-offline/1"
@@ -50,7 +69,7 @@ def inventory(raw):
     normalized = managed_inventory.windows_report(json.dumps(source, allow_nan=False, ensure_ascii=False).encode())
     if normalized.get("registry_facts") != fields:
         raise ValueError("Registry observations changed on import")
-    return len(fields), view_counts(fields)
+    return len(fields), view_counts(fields), system_file_counts(snapshot.get("sections", {}))
 
 
 def checked_counts(values, allowed):
@@ -81,7 +100,7 @@ def check(snapshot, native_test, profiles=()):
     if len(profiles) > 8:
         raise ValueError("At most eight object profiles may be compared")
     raw = bounded_read(snapshot, 128 * 1024 * 1024)
-    records, views = inventory(raw)
+    records, views, system_files = inventory(raw)
     digests = []
     with tempfile.TemporaryDirectory(prefix="audit-inventory-") as directory:
         root = Path(directory).resolve()
@@ -102,6 +121,8 @@ def check(snapshot, native_test, profiles=()):
     if (native["snapshot_sha256"] != sha(raw) or native["registry_records"] != records
             or native["registry_views"] != views or type(native["audit_incomplete"]) is not bool):
         raise ValueError("The two imports do not agree")
+    if checked_counts(native.get("system_files", {}), {"files", "folders"}) != system_files:
+        raise ValueError("System file imports do not agree")
     sections = checked_counts(native["audit_sections"],
                               {"collected", "partial", "not_applicable", "unavailable", "other"})
     incomplete = bool(sections.get("partial") or sections.get("unavailable"))
@@ -119,6 +140,7 @@ def check(snapshot, native_test, profiles=()):
     return {"schema": "auditledger.windows-inventory-quality/1", "snapshot_sha256": sha(raw),
             "registry_records": records, "registry_views": views, "timestamp_preserved": True,
             "registry_preserved": True, "audit_incomplete": incomplete, "audit_sections": sections,
+            "system_files": system_files,
             "profiles": measured}
 
 

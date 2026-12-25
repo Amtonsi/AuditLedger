@@ -17,6 +17,7 @@ mod adaudit_materializer;
 mod adselfservice_materializer;
 mod composer_materializer;
 mod edge_materializer;
+mod snapshot_sets;
 mod thunderbird_esr_materializer;
 mod weblogic_materializer;
 
@@ -1462,289 +1463,6 @@ fn merge_snapshot_variable_files(
     }
 }
 
-fn merge_snapshot_file_sets(facts: &mut XmlNode, definitions: &XmlNode, native_view: &str) {
-    let Some(objects) = definitions.child(DEF, "objects") else {
-        return;
-    };
-    for object in &objects.children {
-        if !object.is(WIN_DEF, "file_object") || object.children.len() != 1 {
-            continue;
-        }
-        let Some(set) = object.children.first().filter(|node| node.is(DEF, "set")) else {
-            continue;
-        };
-        if set.children.is_empty()
-            || set.children.iter().any(|node| {
-                !node.is(DEF, "object_reference")
-                    || !node.children.is_empty()
-                    || !node.attributes.is_empty()
-                    || !oval::valid_id(&node.text, "obj")
-            })
-        {
-            continue;
-        }
-        let references = set
-            .children(DEF, "object_reference")
-            .map(|node| node.text.as_str())
-            .collect::<Vec<_>>();
-        if references.iter().any(|identifier| {
-            objects
-                .children
-                .iter()
-                .find(|child| child.attribute("id") == *identifier)
-                .is_none_or(|child| variable_file_request(child, native_view).is_none())
-        }) {
-            continue;
-        }
-        let mut children = Vec::new();
-        for identifier in references {
-            let Some(record) = facts
-                .child(SC, "collected_objects")
-                .into_iter()
-                .flat_map(|objects| objects.children(SC, "object"))
-                .find(|record| record.attribute("id") == identifier)
-            else {
-                children.clear();
-                break;
-            };
-            if !matches!(record.attribute("flag"), "complete" | "does not exist") {
-                children.clear();
-                break;
-            }
-            let item_references = record
-                .children(SC, "reference")
-                .map(|node| node.attribute("item_ref").to_owned())
-                .collect::<Vec<_>>();
-            let bindings = record
-                .children(SC, "variable_value")
-                .map(|node| (node.attribute("variable_id").to_owned(), node.text.clone()))
-                .collect::<Vec<_>>();
-            children.push((record.attribute("flag").to_owned(), item_references, bindings));
-        }
-        if children.is_empty()
-            || children.iter().any(|(flag, references, _)| flag == "complete" && references.is_empty())
-            || facts
-                .child(SC, "collected_objects")
-                .into_iter()
-                .flat_map(|objects| objects.children(SC, "object"))
-                .any(|record| record.attribute("id") == object.attribute("id"))
-        {
-            continue;
-        }
-        let complete = children.iter().any(|(flag, _, _)| flag == "complete");
-        let mut record = collected_record(object, if complete { "complete" } else { "does not exist" });
-        let mut bindings = BTreeSet::new();
-        let mut items = BTreeSet::new();
-        for (_, item_references, child_bindings) in children {
-            bindings.extend(child_bindings);
-            items.extend(item_references);
-        }
-        for (identifier, value) in bindings {
-            record_binding(&mut record, &identifier, &value);
-        }
-        for identifier in items {
-            let mut reference = XmlNode {
-                namespace: SC.into(),
-                name: "reference".into(),
-                ..Default::default()
-            };
-            reference.attributes.insert("item_ref".into(), identifier);
-            record.children.push(reference);
-        }
-        facts
-            .child_mut(SC, "collected_objects")
-            .expect("created collected objects")
-            .children
-            .push(record);
-    }
-}
-
-fn merge_snapshot_registry_sets(facts: &mut XmlNode, definitions: &XmlNode) {
-    let Some(objects) = definitions.child(DEF, "objects") else {
-        return;
-    };
-    for object in &objects.children {
-        if !object.is(WIN_DEF, "registry_object") || object.children.len() != 1 {
-            continue;
-        }
-        let Some(set) = object.children.first().filter(|node| node.is(DEF, "set")) else {
-            continue;
-        };
-        if set.children.is_empty()
-            || set.children.iter().any(|node| {
-                !node.is(DEF, "object_reference")
-                    || !node.children.is_empty()
-                    || !node.attributes.is_empty()
-                    || !oval::valid_id(&node.text, "obj")
-            })
-        {
-            continue;
-        }
-        let references = set
-            .children(DEF, "object_reference")
-            .map(|node| node.text.as_str())
-            .collect::<Vec<_>>();
-        let mut children = Vec::new();
-        for identifier in references {
-            let Some(record) = facts
-                .child(SC, "collected_objects")
-                .into_iter()
-                .flat_map(|objects| objects.children(SC, "object"))
-                .find(|record| record.attribute("id") == identifier)
-            else {
-                children.clear();
-                break;
-            };
-            if !matches!(record.attribute("flag"), "complete" | "does not exist") {
-                children.clear();
-                break;
-            }
-            let item_references = record
-                .children(SC, "reference")
-                .map(|node| node.attribute("item_ref").to_owned())
-                .collect::<Vec<_>>();
-            let bindings = record
-                .children(SC, "variable_value")
-                .map(|node| (node.attribute("variable_id").to_owned(), node.text.clone()))
-                .collect::<Vec<_>>();
-            children.push((record.attribute("flag").to_owned(), item_references, bindings));
-        }
-        if children.is_empty()
-            || children.iter().any(|(flag, references, _)| flag == "complete" && references.is_empty())
-            || facts
-                .child(SC, "collected_objects")
-                .into_iter()
-                .flat_map(|objects| objects.children(SC, "object"))
-                .any(|record| record.attribute("id") == object.attribute("id"))
-        {
-            continue;
-        }
-        let complete = children.iter().any(|(flag, _, _)| flag == "complete");
-        let mut record = collected_record(object, if complete { "complete" } else { "does not exist" });
-        let mut bindings = BTreeSet::new();
-        let mut items = BTreeSet::new();
-        for (_, item_references, child_bindings) in children {
-            bindings.extend(child_bindings);
-            items.extend(item_references);
-        }
-        for (identifier, value) in bindings {
-            record_binding(&mut record, &identifier, &value);
-        }
-        for identifier in items {
-            let mut reference = XmlNode {
-                namespace: SC.into(),
-                name: "reference".into(),
-                ..Default::default()
-            };
-            reference.attributes.insert("item_ref".into(), identifier);
-            record.children.push(reference);
-        }
-        facts
-            .child_mut(SC, "collected_objects")
-            .expect("created collected objects")
-            .children
-            .push(record);
-    }
-}
-
-fn save_snapshot_registry_set_observations(
-    facts: &XmlNode,
-    definitions: &XmlNode,
-    observations: &mut BTreeMap<String, (Value, Value)>,
-) {
-    let Some(system) = facts.child(SC, "system_data") else {
-        return;
-    };
-    'objects: for object in definitions
-        .child(DEF, "objects")
-        .into_iter()
-        .flat_map(|objects| &objects.children)
-        .filter(|object| {
-            object.is(WIN_DEF, "registry_object")
-                && object.children.len() == 1
-                && object.children[0].is(DEF, "set")
-        })
-    {
-        let records = facts
-            .child(SC, "collected_objects")
-            .into_iter()
-            .flat_map(|objects| objects.children(SC, "object"))
-            .collect::<Vec<_>>();
-        let (flag, references) = if let Some(record) = records
-            .iter()
-            .find(|record| record.attribute("id") == object.attribute("id"))
-        {
-            (
-                record.attribute("flag").to_owned(),
-                record
-                    .children(SC, "reference")
-                    .map(|node| node.attribute("item_ref").to_owned())
-                    .collect::<Vec<_>>(),
-            )
-        } else {
-            let set = &object.children[0];
-            let identifiers = set.children(DEF, "object_reference").collect::<Vec<_>>();
-            if identifiers.len() != set.children.len() {
-                continue;
-            }
-            let mut complete = false;
-            let mut references = Vec::new();
-            for identifier in identifiers {
-                let mut found = false;
-                for record in records
-                    .iter()
-                    .filter(|record| record.attribute("id") == identifier.text)
-                {
-                    found = true;
-                    complete |= record.attribute("flag") == "complete";
-                    references.extend(
-                        record
-                            .children(SC, "reference")
-                            .map(|node| node.attribute("item_ref").to_owned()),
-                    );
-                }
-                if !found {
-                    continue 'objects;
-                }
-            }
-            (
-                if complete { "complete" } else { "does not exist" }.to_owned(),
-                references,
-            )
-        };
-        let mut keys = Vec::new();
-        let mut values = Vec::new();
-        for reference in references {
-            let Some(item) = system
-                .children(WIN_FACTS, "registry_item")
-                .into_iter()
-                .find(|item| item.attribute("id") == reference)
-            else {
-                continue;
-            };
-            let key = field_text(item, "key");
-            if !key.is_empty() && !keys.iter().any(|saved| saved == key) {
-                keys.push(key.to_owned());
-            }
-            let value = field_text(item, "value");
-            if !value.is_empty() && !values.iter().any(|saved| saved == value) {
-                values.push(value.to_owned());
-            }
-        }
-        observations.insert(
-            object.attribute("id").into(),
-            (
-                json!({"kind":"registry_set"}),
-                json!({
-                    "status":flag,
-                    "keys":keys,
-                    "values":values,
-                }),
-            ),
-        );
-    }
-}
-
 fn reference_matches(reference: &str, key: &str) -> bool {
     let reference = reference.to_lowercase();
     let key = key.to_lowercase();
@@ -2351,14 +2069,18 @@ fn snapshot_concat_values(
                 "key" if request["kind"] == "registry_set" => "keys",
                 "value" if request["kind"] == "registry_set" => "values",
                 "subexpression" if request["kind"] == "textfilecontent54_set" => "subexpressions",
+                "key" if request["kind"] == "registry" => "key",
                 "value" if request["kind"] == "registry" => "value",
                 _ => {
                     path.pop();
                     return None;
                 }
             };
-            if field == "value" && request["kind"] == "registry" {
-                match observation["value"].as_str() {
+            if request["kind"] == "registry" {
+                let value = observation[field].as_str().or_else(|| {
+                    if field == "key" { request["key"].as_str() } else { None }
+                });
+                match value {
                     Some(value) => vec![value.to_owned()],
                     None => {
                         path.pop();
@@ -2472,6 +2194,9 @@ fn snapshot_variable_values(
                     .iter()
                     .map(|value| value.as_str().map(str::to_owned))
                     .collect::<Option<Vec<_>>>()?,
+                "key" if request["kind"] == "registry" => {
+                    vec![observation["key"].as_str().or_else(|| request["key"].as_str())?.to_owned()]
+                }
                 "value" if request["kind"] == "registry" => {
                     vec![observation["value"].as_str()?.to_owned()]
                 }
@@ -2625,8 +2350,10 @@ fn variable_registry_request(object: &XmlNode, native_view: &str) -> Option<Vari
     {
         return None;
     }
-    let key = object.child(WIN_DEF, "key")?;
-    if !key.children.is_empty()
+    let mut keys = object.children(WIN_DEF, "key");
+    let key = keys.next()?;
+    if keys.next().is_some()
+        || !key.children.is_empty()
         || !key.text.is_empty()
         || !key.attributes.keys().all(|attribute| {
             matches!(attribute.as_str(), "var_ref" | "var_check" | "operation" | "datatype")
@@ -2678,14 +2405,16 @@ fn merge_snapshot_variable_registry(
         ) else {
             continue;
         };
-        let mut roots = roots.into_iter().fold(Vec::new(), |mut roots, root| {
+        let roots = roots.into_iter().fold(Vec::new(), |mut roots, root| {
             if !roots.contains(&root) {
                 roots.push(root);
             }
             roots
         });
-        roots.retain(|root| printable(root) && !root.starts_with('\\') && !root.ends_with('\\'));
-        if roots.is_empty() {
+        // Dropping an invalid binding would present the rest as exhaustive.
+        if roots.is_empty() || roots.iter().any(|root| {
+            !printable(root) || root.starts_with('\\') || root.ends_with('\\')
+        }) {
             continue;
         }
         let resolved = roots
@@ -2769,9 +2498,15 @@ fn merge_snapshot_variable_registry(
         if roots.len() == 1 {
             observations.insert(
                 object.attribute("id").into(),
-                (json!({"kind":"registry"}), resolved[0].clone()),
+                (json!({"kind":"registry","key":roots[0]}), resolved[0].clone()),
             );
         } else {
+            // variable_value records include unsuccessful lookups. An
+            // object_component may only read fields of actual matching items.
+            let keys = roots.iter().zip(&resolved)
+                .filter(|(_, observation)| observation["status"] == "complete")
+                .map(|(root, observation)| observation["key"].as_str().unwrap_or(root))
+                .collect::<Vec<_>>();
             let values = resolved
                 .iter()
                 .filter(|observation| observation["status"] == "complete")
@@ -2783,7 +2518,7 @@ fn merge_snapshot_variable_registry(
                     json!({"kind":"registry_set"}),
                     json!({
                         "status":if values.is_empty() { "does not exist" } else { "complete" },
-                        "keys":roots,
+                        "keys":keys,
                         "values":values,
                     }),
                 ),
@@ -3991,15 +3726,12 @@ fn push_fact_item(
     fields: Vec<(String, String)>,
 ) {
     let system = facts.child(SC, "system_data").expect("created system data");
-    let mut counter = 1u64;
-    while system
-        .children
-        .iter()
-        .any(|item| item.attribute("id") == counter.to_string())
-    {
+    let mut counter = system.children.len() + 1;
+    let mut identifier = counter.to_string();
+    while system.children.iter().any(|item| item.attribute("id") == identifier) {
         counter += 1;
+        identifier = counter.to_string();
     }
-    let identifier = counter.to_string();
     let mut reference = XmlNode {
         namespace: SC.into(),
         name: "reference".into(),
@@ -4081,15 +3813,12 @@ fn appx_cmdlet_field(name: &str, text: &str, datatype: Option<&str>) -> XmlNode 
 
 fn push_appx_cmdlet_item(facts: &mut XmlNode, record: &mut XmlNode, name: &str, version: &str) {
     let system = facts.child(SC, "system_data").expect("created system data");
-    let mut counter = 1u64;
-    while system
-        .children
-        .iter()
-        .any(|item| item.attribute("id") == counter.to_string())
-    {
+    let mut counter = system.children.len() + 1;
+    let mut identifier = counter.to_string();
+    while system.children.iter().any(|item| item.attribute("id") == identifier) {
         counter += 1;
+        identifier = counter.to_string();
     }
-    let identifier = counter.to_string();
     let mut reference = XmlNode {
         namespace: SC.into(),
         name: "reference".into(),
@@ -5382,6 +5111,9 @@ fn snapshot_facts(
                 thunderbird_file_request(object, report, native_view)
                     .or_else(|| request_for(object, "file", native_view))
             } else if object.is(WIN_DEF, "registry_object") {
+                if weblogic_materializer::owns_registry(object, definitions) {
+                    continue;
+                }
                 snapshot_registry_request(object, native_view)
             } else if object.is(WIN_DEF, "appxapplication_object") {
                 request_for(object, "appxapplication", native_view)
@@ -5481,7 +5213,7 @@ fn snapshot_facts(
         })
         .collect::<BTreeMap<_, _>>();
     merge_facts(&mut facts, &plan, &json!(observations))?;
-    save_snapshot_registry_set_observations(&facts, definitions, &mut saved);
+    snapshot_sets::save_registry_sets(&facts, definitions, &mut saved, true)?;
     merge_snapshot_variable_registry(
         &mut facts,
         definitions,
@@ -5492,7 +5224,7 @@ fn snapshot_facts(
         complete_registry,
         &mut saved,
     );
-    save_snapshot_registry_set_observations(&facts, definitions, &mut saved);
+    snapshot_sets::save_registry_sets(&facts, definitions, &mut saved, true)?;
     merge_snapshot_variable_files(
         &mut facts,
         definitions,
@@ -5501,9 +5233,8 @@ fn snapshot_facts(
         native_view,
         &saved,
     );
-    merge_snapshot_file_sets(&mut facts, definitions, native_view);
     composer_materializer::merge(&mut facts, definitions, report, native_view);
-    weblogic_materializer::merge(&mut facts, definitions, report, native_view);
+    weblogic_materializer::merge(&mut facts, definitions, report, native_view, &registry);
     merge_snapshot_appx_cmdlet(&mut facts, definitions, report);
     merge_snapshot_defender_cmdlet(&mut facts, definitions, report);
     merge_snapshot_nodejs_installed(&mut facts, definitions, report);
@@ -5529,7 +5260,22 @@ fn snapshot_facts(
     );
     thunderbird_esr_materializer::merge_file(&mut facts, definitions, report, native_view);
     merge_snapshot_firefox_files(&mut facts, definitions, report, native_view);
-    merge_snapshot_registry_sets(&mut facts, definitions);
+    // Preserve explicit observations from specialized collectors. Resolve
+    // filtered selections before the variables that consume their item keys.
+    snapshot_sets::display_names(&mut facts, definitions, report, native_view);
+    if snapshot_sets::derive(&mut facts, definitions)? > 0 {
+        snapshot_sets::save_registry_sets(&facts, definitions, &mut saved, false)?;
+        merge_snapshot_variable_registry(
+            &mut facts, definitions, &registry, revision, &processor_architecture,
+            native_view, complete_registry, &mut saved,
+        );
+        snapshot_sets::derive(&mut facts, definitions)?;
+        snapshot_sets::save_registry_sets(&facts, definitions, &mut saved, false)?;
+        merge_snapshot_variable_files(
+            &mut facts, definitions, report, complete_inventory, native_view, &saved,
+        );
+        snapshot_sets::derive(&mut facts, definitions)?;
+    }
     let text_values = collected_text_values(definitions, &facts);
     merge_snapshot_variables(
         &mut facts,
@@ -7094,6 +6840,19 @@ mod tests {
         let original = chrono::DateTime::parse_from_rfc3339(source["captured_at"].as_str().unwrap()).unwrap();
         let recorded = chrono::DateTime::parse_from_rfc3339(super::collection_timestamp(&report).unwrap()).unwrap();
         assert!(original == recorded, "collector timestamp changed on import");
+        let file_source = &source["sections"]["system_files"];
+        let mut system_files = json!({});
+        if matches!(file_source["status"].as_str(), Some("collected" | "partial")) {
+            let mut direct = &file_source["value"];
+            if direct.get("files").is_none() && direct.get("folders").is_none() {
+                direct = &direct["value"];
+            }
+            let value = &report["audit"]["sections"]["system_files"]["value"];
+            assert!(direct == value, "system file sample changed on import");
+            for key in ["files", "folders"] {
+                system_files[key] = json!(value[key].as_array().unwrap().len());
+            }
+        }
         let mut sections = BTreeMap::<&str, usize>::new();
         for section in report["audit"]["sections"].as_object().unwrap().values() {
             let state = match section["status"].as_str() {
@@ -7114,6 +6873,7 @@ mod tests {
             "registry_records":input.as_object().unwrap().len(),
             "registry_views":super::RecordedRegistry::new(&report).summary(),
             "audit_sections":sections,
+            "system_files":system_files,
             "audit_incomplete":report["warnings"].as_array().unwrap().iter()
                 .any(|warning| warning == "windows_audit_incomplete"),
             "profiles":profiles,
@@ -8427,13 +8187,25 @@ mod tests {
             "conflicting duplicate fixture",
         )
         .unwrap();
-        let facts = super::snapshot_facts(
-            &super::fixture::snapshot(),
-            &definitions,
-            "2026-01-01T00:00:00Z",
-        )
-        .unwrap();
-        assert!(super::Evaluation::new(&definitions, &facts).is_err());
+        // Projection now indexes states to resolve filters. Both projection
+        // and evaluation of independently collected facts must reject the
+        // conflict, specifically in the states section.
+        let report = super::fixture::snapshot();
+        let stamp = "2026-01-01T00:00:00Z";
+        let input = super::oval::document(
+            first.as_bytes(), super::oval::MAX_DEFINITIONS_FILE, "unique state",
+        ).unwrap();
+        let facts = super::snapshot_facts(&report, &input, stamp).unwrap();
+        assert!(super::Evaluation::new(&input, &facts).is_ok());
+        for error in [
+            super::snapshot_facts(&report, &definitions, stamp).err(),
+            super::Evaluation::new(&definitions, &facts).err(),
+        ] {
+            assert!(matches!(
+                error, Some(super::AuthError::InvalidInput(message))
+                if message.contains("states") && message.contains("повторяется")
+            ));
+        }
     }
 
     #[test]
@@ -9838,6 +9610,40 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn scoped_and_typed_registry_evidence_must_share_one_consistent_object() {
+        let definitions = super::fixture::weblogic_definitions();
+        for (typed, scoped, expected) in [
+            ("complete", None, "complete"),
+            ("complete", Some("complete"), "complete"),
+            ("absent", Some("absent"), "does not exist"),
+            ("complete", Some("absent"), "incomplete"),
+            ("absent", Some("complete"), "incomplete"),
+            ("unavailable", Some("complete"), "incomplete"),
+        ] {
+            let mut report = super::fixture::snapshot();
+            let mut row = weblogic_registry(typed);
+            row["windows_view"] = json!("64_bit");
+            row.as_object_mut().unwrap().remove("lines");
+            report["registry_facts"] = json!({
+                r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Oracle WebLogic!DisplayIcon":
+                [row, {"windows_view":"32_bit","status":"unavailable"}]
+            });
+            if let Some(status) = scoped {
+                report["textfilecontent54"][super::weblogic_materializer::REGISTRY_REFERENCE] =
+                    weblogic_registry(status);
+            }
+            let facts = super::snapshot_facts(&report, &definitions, "2026-01-01T00:00:00Z").unwrap();
+            let records = facts.child(super::SC, "collected_objects").unwrap()
+                .children(super::SC, "object")
+                .filter(|row| row.attribute("id") == "oval:ru.altx-soft.win:obj:50215")
+                .collect::<Vec<_>>();
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].attribute("flag"), expected);
+            assert!(super::Evaluation::new(&definitions, &facts).is_ok());
+        }
     }
 
     #[test]

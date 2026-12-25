@@ -54,11 +54,15 @@ class WindowsSnapshotQualityTests(TestCase):
                 {"status": "complete", "type": "reg_sz", "windows_view": "64_bit", "value": "private-value"}]}
             snapshot = {"format": "auditledger-windows-offline/1", "platform": "windows",
                         "inventory": {"registry_facts": fields}, "captured_at": "2026-01-01T00:00:00Z"}
+            sample = {"files": [{"path": "private-value"}], "folders": [{"status": "unavailable"}]}
+            snapshot["sections"] = {"system_files": {"status": "collected",
+                                                     "value": {"status": "collected", "value": sample}}}
             path.write_bytes(json.dumps(snapshot).encode())
             exe = root / "test-bin"
             exe.touch()
             summary = {"snapshot_sha256": quality.sha(path.read_bytes()), "registry_records": 1,
                        "registry_views": quality.view_counts(fields), "audit_incomplete": True,
+                       "system_files": {"files": 1, "folders": 1},
                        "audit_sections": {"partial": 1}, "profiles": [], "extra": "private-value"}
 
             def native(command, *, cwd, **kwargs):
@@ -70,6 +74,11 @@ class WindowsSnapshotQualityTests(TestCase):
                 report = quality.check(path, exe)
                 self.assertTrue(report["audit_incomplete"])
                 self.assertNotIn("private-value", json.dumps(report))
+                self.assertEqual(report["system_files"], {"files": 1, "folders": 1})
+                summary["system_files"]["files"] = 0
+                with self.assertRaisesRegex(ValueError, "imports"):
+                    quality.check(path, exe)
+                summary["system_files"]["files"] = 1
                 summary["registry_records"] = 0
                 with self.assertRaisesRegex(ValueError, "imports"):
                     quality.check(path, exe)

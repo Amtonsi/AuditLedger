@@ -229,22 +229,38 @@ fn compare_versions(first: &str, second: &str) -> Option<Ordering> {
     Some(Ordering::Equal)
 }
 
-pub(crate) fn compare_scalar(
+// One compiled filter per evaluation. Never retain observed inventory values
+// or keep expressions alive between snapshots. A rejected pattern also
+// replaces the previous entry, so a parse failure cannot reuse another rule.
+#[derive(Default)]
+struct LastPattern(RefCell<Option<(String, Option<Regex>)>>);
+
+impl LastPattern {
+    fn compare(&self, expected: &str, observed: &str) -> Outcome {
+        if expected.len() > 2048 || observed.len() > 4096 {
+            return Outcome::NotEvaluated;
+        }
+        let mut last = self.0.borrow_mut();
+        if last.as_ref().map(|(source, _)| source.as_str()) != Some(expected) {
+            *last = Some((expected.to_owned(), Regex::new(expected).ok()));
+        }
+        match last.as_ref().and_then(|(_, regex)| regex.as_ref()?.is_match(observed).ok()) {
+            Some(true) => Outcome::True,
+            Some(false) => Outcome::False,
+            None => Outcome::NotEvaluated,
+        }
+    }
+}
+
+fn compare_scalar(
     expected: &str,
     observed: &str,
     datatype: &str,
     operation: &str,
-    allow_pattern: bool,
+    patterns: Option<&LastPattern>,
 ) -> Outcome {
-    if operation == "pattern match" && datatype == "string" && allow_pattern {
-        if expected.len() > 2048 || observed.len() > 4096 {
-            return Outcome::NotEvaluated;
-        }
-        return match Regex::new(expected).map(|pattern| pattern.is_match(observed)) {
-            Ok(Ok(true)) => Outcome::True,
-            Ok(Ok(false)) => Outcome::False,
-            _ => Outcome::NotEvaluated,
-        };
+    if operation == "pattern match" && datatype == "string" {
+        return patterns.map_or(Outcome::NotEvaluated, |cache| cache.compare(expected, observed));
     }
     let ordering = match datatype {
         "int" => compare_int(observed, expected),
@@ -619,12 +635,30 @@ fn defender_platform_version(wanted: &XmlNode, item: &XmlNode, record: &XmlNode)
     normalized
 }
 
+// OVAL SetOperatorEnumeration, UNION. Preserve an incomplete branch even
+// when the other branch is complete. A non-applicable branch is neutral.
+fn union_flag(left: &str, right: &str) -> Option<&'static str> {
+    const FLAGS: [&str; 6] = [
+        "error", "complete", "incomplete", "does not exist", "not collected", "not applicable",
+    ];
+    let left = FLAGS.into_iter().find(|&flag| flag == left)?;
+    let right = FLAGS.into_iter().find(|&flag| flag == right)?;
+    Some(match (left, right) {
+        ("error", _) | (_, "error") => "error",
+        (a, b) if a == b => a,
+        ("not applicable", other) | (other, "not applicable") => other,
+        ("incomplete" | "not collected", _) | (_, "incomplete" | "not collected") => "incomplete",
+        _ => "complete",
+    })
+}
+
 pub(crate) struct Evaluation<'a> {
     pub definitions: BTreeMap<String, &'a XmlNode>,
     pub(crate) tests: BTreeMap<String, &'a XmlNode>,
     pub(crate) objects: BTreeMap<String, &'a XmlNode>,
     pub(crate) states: BTreeMap<String, &'a XmlNode>,
     variables: BTreeMap<String, &'a XmlNode>,
+    patterns: LastPattern,
     variable_cache: RefCell<BTreeMap<String, Vec<String>>>,
     collected: BTreeMap<(String, String), &'a XmlNode>,
     pub(crate) other_instances: BTreeSet<String>,
@@ -636,6 +670,13 @@ pub(crate) struct Evaluation<'a> {
 
 impl<'a> Evaluation<'a> {
     pub fn new(definitions: &'a XmlNode, facts: &'a XmlNode) -> Result<Self, AuthError> {
+        let mut engine = Self::for_objects(definitions, facts)?;
+        engine.definitions = indexed(definitions, "definitions")?;
+        engine.tests = indexed(definitions, "tests")?;
+        Ok(engine)
+    }
+
+    pub(crate) fn for_objects(definitions: &'a XmlNode, facts: &'a XmlNode) -> Result<Self, AuthError> {
         let collected = collected(facts)?;
         let other_instances = collected
             .keys()
@@ -643,11 +684,12 @@ impl<'a> Evaluation<'a> {
             .map(|(id, _)| id.clone())
             .collect();
         Ok(Self {
-            definitions: indexed(definitions, "definitions")?,
-            tests: indexed(definitions, "tests")?,
+            definitions: BTreeMap::new(),
+            tests: BTreeMap::new(),
             objects: indexed(definitions, "objects")?,
             states: indexed(definitions, "states")?,
             variables: indexed(definitions, "variables")?,
+            patterns: LastPattern::default(),
             variable_cache: RefCell::new(BTreeMap::new()),
             collected,
             other_instances,
@@ -1122,6 +1164,25 @@ impl<'a> Evaluation<'a> {
         values
     }
 
+    /// Reuse the result evaluator's set rules without evaluating a test.
+    /// Never replace an explicit collection (including an error or partial result).
+    pub(crate) fn derived_windows_set(&self, object: &XmlNode, kind: &str) -> Option<XmlNode> {
+        let identifier = object.attribute("id");
+        if !object.is(WIN_DEF, &format!("{kind}_object"))
+            || object.child(DEF, "set").is_none()
+            || !oval::valid_id(identifier, "obj")
+            || object.attribute("version").is_empty()
+            || self.collected.contains_key(&(identifier.to_owned(), "1".into()))
+            || self.other_instances.contains(identifier)
+        {
+            return None;
+        }
+        let supported = fields(WIN_DEF, kind)?;
+        self.recorded_object(
+            identifier, object, kind, WIN_DEF, &[WIN_FACTS], supported, &mut Vec::new(), 0,
+        ).ok()
+    }
+
     fn recorded_object(
         &self,
         object_ref: &str,
@@ -1135,8 +1196,8 @@ impl<'a> Evaluation<'a> {
     ) -> Result<XmlNode, (Outcome, &'static str)> {
         let records = self
             .collected
-            .iter()
-            .filter(|((identifier, _), _)| identifier == object_ref)
+            .range((object_ref.to_owned(), String::new())..)
+            .take_while(|((identifier, _), _)| identifier == object_ref)
             .map(|(_, record)| *record)
             .collect::<Vec<_>>();
         let nodes = object
@@ -1191,18 +1252,17 @@ impl<'a> Evaluation<'a> {
     ) -> Result<XmlNode, (Outcome, &'static str)> {
         let mut references = Vec::<String>::new();
         let mut bindings = Vec::<(String, String)>::new();
-        let mut complete = false;
+        let mut combined = "not applicable";
         for record in records {
             if version.is_empty() || record.attribute("version") != version {
                 return Err((Outcome::Unknown, "object_missing"));
             }
             let flag = record.attribute("flag");
+            combined = union_flag(combined, flag).ok_or((Outcome::Unknown, "collection"))?;
             match flag {
-                "complete" => complete = true,
-                "does not exist" => {}
                 "error" => return Err((Outcome::Error, "collection")),
-                "not applicable" => return Err((Outcome::NotApplicable, "collection")),
-                _ => return Err((Outcome::Unknown, "collection")),
+                "not applicable" | "not collected" => continue,
+                _ => {}
             }
             let selected = record
                 .children(SC, "reference")
@@ -1238,7 +1298,7 @@ impl<'a> Evaluation<'a> {
         record.attributes.insert("version".into(), version.into());
         record.attributes.insert(
             "flag".into(),
-            if complete { "complete".into() } else { "does not exist".into() },
+            combined.into(),
         );
         for (identifier, value) in bindings {
             let mut binding = XmlNode {
@@ -1281,7 +1341,7 @@ impl<'a> Evaluation<'a> {
         let mut references = Vec::<String>::new();
         let mut bindings = Vec::<(String, String)>::new();
         let mut filters = Vec::<(String, String)>::new();
-        let mut complete = false;
+        let mut combined = "not applicable";
         let mut branches = 0usize;
         for child in &node.children {
             let selection = if child.is(DEF, "object_reference") {
@@ -1326,8 +1386,7 @@ impl<'a> Evaluation<'a> {
                     depth + 1,
                 )?
             } else if child.is(DEF, "filter") {
-                let action = child.attribute("action");
-                let action = if action.is_empty() { "include" } else { action };
+                let action = child.attributes.get("action").map_or("exclude", String::as_str);
                 let state_ref = child.text.trim();
                 if !child.children.is_empty()
                     || child.attributes.keys().any(|name| name != "action")
@@ -1341,12 +1400,12 @@ impl<'a> Evaluation<'a> {
             } else {
                 return Err((Outcome::NotEvaluated, "unsupported"));
             };
-            match selection.attribute("flag") {
-                "complete" => complete = true,
-                "does not exist" => {}
+            let flag = selection.attribute("flag");
+            combined = union_flag(combined, flag).ok_or((Outcome::Unknown, "collection"))?;
+            match flag {
                 "error" => return Err((Outcome::Error, "collection")),
-                "not applicable" => return Err((Outcome::NotApplicable, "collection")),
-                _ => return Err((Outcome::Unknown, "collection")),
+                "not applicable" | "not collected" => continue,
+                _ => {}
             }
             let selected_references = selection
                 .children(SC, "reference")
@@ -1437,12 +1496,12 @@ impl<'a> Evaluation<'a> {
                 }
             }
             references = kept;
-            if complete {
-                complete = references.iter().any(|reference| {
-                    self.items.get(reference).is_some_and(|row| {
-                        matches!(row.attribute("status"), "" | "exists")
-                    })
-                });
+            if combined == "complete" && !references.iter().any(|reference| {
+                self.items.get(reference).is_some_and(|row| {
+                    matches!(row.attribute("status"), "" | "exists")
+                })
+            }) {
+                combined = "does not exist";
             }
         }
         let mut record = XmlNode {
@@ -1454,7 +1513,7 @@ impl<'a> Evaluation<'a> {
         record.attributes.insert("version".into(), version.into());
         record.attributes.insert(
             "flag".into(),
-            if complete { "complete".into() } else { "does not exist".into() },
+            combined.into(),
         );
         for (identifier, value) in bindings {
             let mut binding = XmlNode {
@@ -1797,7 +1856,7 @@ impl<'a> Evaluation<'a> {
                     operation
                 }
             },
-            allow_pattern,
+            allow_pattern.then_some(&self.patterns),
         )
     }
 
@@ -2127,29 +2186,44 @@ mod tests {
     }
 
     #[test]
+    fn filters_cache_only_the_current_expression_and_never_the_result() {
+        let cache = super::LastPattern::default();
+        let check = |pattern: &str, item: &str| compare_scalar(pattern, item, "string", "pattern match", Some(&cache));
+        assert_eq!(check("^One$", "One"), Outcome::True);
+        assert_eq!(check("^One$", "Two"), Outcome::False);
+        assert_eq!(check("(", "One"), Outcome::NotEvaluated);
+        assert_eq!(check("(", "Two"), Outcome::NotEvaluated);
+        assert_eq!(check("^Two$", "Two"), Outcome::True);
+        assert_eq!(check("^Two$", &"x".repeat(4097)), Outcome::NotEvaluated);
+        assert_eq!(check(&"x".repeat(2049), "x"), Outcome::NotEvaluated);
+        assert_eq!(check("^One$", "Two"), Outcome::False);
+        assert_eq!(compare_scalar("^One$", "One", "string", "pattern match", None), Outcome::NotEvaluated);
+    }
+
+    #[test]
     fn compares_versions_numbers_booleans_and_relations() {
         assert_eq!(
-            compare_scalar("3.1.0", "3-1", "version", "equals", false),
+            compare_scalar("3.1.0", "3-1", "version", "equals", None),
             Outcome::True
         );
         assert_eq!(
-            compare_scalar("3.9", "3.10", "version", "less than", false),
+            compare_scalar("3.9", "3.10", "version", "less than", None),
             Outcome::False
         );
         assert_eq!(
-            compare_scalar("10", "20", "int", "greater than", false),
+            compare_scalar("10", "20", "int", "greater than", None),
             Outcome::True
         );
         assert_eq!(
-            compare_scalar("true", "1", "boolean", "equals", false),
+            compare_scalar("true", "1", "boolean", "equals", None),
             Outcome::True
         );
         assert_eq!(
-            compare_scalar("Mode", "mode", "string", "case insensitive equals", false),
+            compare_scalar("Mode", "mode", "string", "case insensitive equals", None),
             Outcome::True
         );
         assert_eq!(
-            compare_scalar("3.10", "invalid version", "version", "less than", false),
+            compare_scalar("3.10", "invalid version", "version", "less than", None),
             Outcome::Unknown
         );
     }
@@ -2750,6 +2824,49 @@ mod tests {
     }
 
     #[test]
+    fn union_keeps_confirmed_items_across_not_applicable_branches() {
+        let (facts, rules) = set_fixture("include", false);
+        let updated = facts.replace(
+            r#"flag="does not exist"><reference item_ref="2"/>"#,
+            r#"flag="not applicable">"#,
+        );
+        assert_ne!(facts, updated);
+        let reversed = rules.replace(
+            "obj:2</object_reference><object_reference>oval:fixture:obj:3",
+            "obj:3</object_reference><object_reference>oval:fixture:obj:2",
+        );
+        assert_ne!(rules, reversed);
+        for profile in [&rules, &reversed] {
+            assert_eq!(evaluate(&updated, profile), Outcome::True);
+            for (flag, expected) in [("does not exist", Outcome::False),
+                ("not applicable", Outcome::NotApplicable), ("error", Outcome::Error),
+                ("not collected", Outcome::Unknown)] {
+                let pair = updated.replace(
+                    r#"flag="complete"><reference item_ref="1"/>"#,
+                    &format!(r#"flag="{flag}">"#),
+                );
+                assert_eq!(evaluate(&pair, profile), expected, "{flag}");
+            }
+        }
+    }
+
+    #[test]
+    fn union_flags_follow_the_oval_collection_table() {
+        let flags = ["error", "complete", "incomplete", "does not exist", "not collected", "not applicable"];
+        let table = ["000000", "012121", "022222", "012323", "022244", "012345"];
+        for (left, row) in flags.into_iter().zip(table) {
+            for (right, expected) in flags.into_iter().zip(row.bytes()) {
+                assert_eq!(
+                    super::union_flag(left, right),
+                    Some(flags[usize::from(expected - b'0')]),
+                    "{left} + {right}",
+                );
+            }
+        }
+        assert_eq!(super::union_flag("unknown status", "complete"), None);
+    }
+
+    #[test]
     fn set_references_apply_filters_and_keep_provenance() {
         let (facts, rules) = set_fixture("include", false);
         let (outcome, evidence) = evaluate_details(&facts, &rules);
@@ -2761,9 +2878,13 @@ mod tests {
         assert_eq!(evidence[0]["reason"], "collection");
 
         let (facts, rules) = set_fixture("exclude", false);
+        let default_action = rules.replace(" action=\"exclude\"", "");
+        assert_ne!(default_action, rules);
         assert_eq!(evaluate(&facts, &rules), Outcome::False);
+        assert_eq!(evaluate(&facts, &default_action), Outcome::False);
         let facts = facts.replace("<company>Expected</company>", "<company>Other</company>");
         assert_eq!(evaluate(&facts, &rules), Outcome::True);
+        assert_eq!(evaluate(&facts, &default_action), Outcome::True);
 
         let (facts, rules) = set_fixture("include", true);
         assert_eq!(evaluate(&facts, &rules), Outcome::True);

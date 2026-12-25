@@ -15,9 +15,7 @@ const NAME_STATE: &str = "oval:ru.altx-soft.win:ste:19534";
 const KEY_VARIABLE: &str = "oval:ru.altx-soft.win:var:2898";
 const UNINSTALL_PATTERN: &str = r"^Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\.*$";
 const NAME_PATTERN: &str = r"^Microsoft Edge( Beta| Dev)?$";
-const LOGICAL_UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
-const WOW_UNINSTALL: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\";
-const DIRECT_UNINSTALL: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\";
+use super::snapshot_sets::logical_uninstall_key;
 
 fn object<'a>(definitions: &'a XmlNode, identifier: &str) -> Option<&'a XmlNode> {
     definitions
@@ -173,36 +171,6 @@ struct Install {
     name: String,
     version: Option<String>,
     view: String,
-}
-
-fn strip_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
-    value
-        .get(..prefix.len())
-        .filter(|start| start.eq_ignore_ascii_case(prefix))
-        .map(|_| &value[prefix.len()..])
-}
-
-fn logical_uninstall_key(reference: &str, native_view: &str) -> Option<(String, String)> {
-    let key = strip_ignore_ascii_case(reference, "HKEY_LOCAL_MACHINE\\")
-        .or_else(|| strip_ignore_ascii_case(reference, "HKLM\\"))
-        .unwrap_or(reference);
-    let (suffix, view) = if let Some(suffix) = strip_ignore_ascii_case(key, WOW_UNINSTALL) {
-        if native_view == "32_bit" {
-            return None;
-        }
-        (suffix, "32_bit")
-    } else {
-        (strip_ignore_ascii_case(key, DIRECT_UNINSTALL)?, native_view)
-    };
-    if suffix.is_empty()
-        || suffix.len() > 240
-        || suffix.contains(['\\', '/', '\0'])
-        || matches!(suffix, "." | "..")
-        || suffix.chars().any(char::is_control)
-    {
-        return None;
-    }
-    Some((format!("{LOGICAL_UNINSTALL}{suffix}"), view.into()))
 }
 
 fn installs(report: &Value, native_view: &str) -> Vec<Install> {

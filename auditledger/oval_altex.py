@@ -378,6 +378,24 @@ def bounded_evidence(groups, result):
     return evidence
 
 
+COLLECTION_FLAGS = frozenset(("error", "complete", "incomplete", "does not exist", "not collected", "not applicable"))
+
+
+def union_flag(left, right):
+    """OVAL SetOperatorEnumeration, UNION. Only not applicable is neutral."""
+    if left not in COLLECTION_FLAGS or right not in COLLECTION_FLAGS:
+        return None
+    if "error" in (left, right):
+        return "error"
+    if left == right or right == "not applicable":
+        return left
+    if left == "not applicable":
+        return right
+    if left in ("incomplete", "not collected") or right in ("incomplete", "not collected"):
+        return "incomplete"
+    return "complete"
+
+
 class Evaluation:
     def __init__(self, definitions, facts):
         self.definitions = indexed(definitions, f"{DEF}definitions", "definitions")
@@ -445,19 +463,21 @@ class Evaluation:
 
     def merge_recorded_instances(self, object_ref, version, records):
         references, bindings = [], []
-        complete = False
+        combined = "not applicable"
         for record in records:
             if not version or record.get("version") != version:
                 return None, ("unknown", "object_missing")
             flag = record.get("flag")
             if flag == "error":
                 return None, ("error", "collection")
-            if flag not in ("complete", "does not exist"):
-                return None, ("not applicable" if flag == "not applicable" else "unknown", "collection")
+            combined = union_flag(combined, flag)
+            if combined is None:
+                return None, ("unknown", "collection")
+            if flag in ("not applicable", "not collected"):
+                continue
             selected = [row.get("item_ref") for row in record.findall(f"{SC}reference")]
             if flag == "complete" and not selected:
                 return None, ("unknown", "item_missing")
-            complete = complete or flag == "complete"
             references.extend(selected)
             bindings.extend((row.get("variable_id"), row.text or "")
                             for row in record.findall(f"{SC}variable_value"))
@@ -470,7 +490,7 @@ class Evaluation:
         if len(references) > 4096 or len(bindings) > 4096:
             return None, (SKIP, "unsupported")
         record = Element(f"{SC}object", {"id": object_ref, "version": version,
-                                        "flag": "complete" if complete else "does not exist"})
+                                        "flag": combined})
         for identifier, value in bindings:
             binding = SubElement(record, f"{SC}variable_value", variable_id=identifier)
             binding.text = value
@@ -482,7 +502,7 @@ class Evaluation:
         if node.get("set_operator", "UNION") != "UNION" or depth >= 16:
             return None, (SKIP, "unsupported")
         references, bindings, filters = [], [], []
-        complete = False
+        combined = "not applicable"
         branches = 0
         for child in node:
             if child.tag == f"{DEF}object_reference":
@@ -506,7 +526,7 @@ class Evaluation:
                 if error:
                     return None, error
             elif child.tag == f"{DEF}filter":
-                action = child.get("action", "include")
+                action = child.get("action", "exclude")
                 state_ref = (child.text or "").strip()
                 if len(child) or set(child.attrib) - {"action"} or action not in ("include", "exclude") or not state_ref:
                     return None, (SKIP, "unsupported")
@@ -517,9 +537,11 @@ class Evaluation:
             flag = selection.get("flag")
             if flag == "error":
                 return None, ("error", "collection")
-            if flag not in ("complete", "does not exist"):
-                return None, ("not applicable" if flag == "not applicable" else "unknown", "collection")
-            complete = complete or flag == "complete"
+            combined = union_flag(combined, flag)
+            if combined is None:
+                return None, ("unknown", "collection")
+            if flag in ("not applicable", "not collected"):
+                continue
             selected_references = [row.get("item_ref") for row in selection.findall(f"{SC}reference")]
             if flag == "complete" and not selected_references:
                 return None, ("unknown", "item_missing")
@@ -574,11 +596,11 @@ class Evaluation:
                     return None, ("unknown", "collection")
                 kept.append(reference)
             references = kept
-            if complete:
-                complete = any(reference in kept and rows[reference].get("status", "exists") == "exists"
-                               for reference in references)
+            if combined == "complete" and not any(rows[ref].get("status", "exists") == "exists"
+                                                   for ref in references):
+                combined = "does not exist"
         record = Element(f"{SC}object", {"id": object_ref, "version": version,
-                                        "flag": "complete" if complete else "does not exist"})
+                                        "flag": combined})
         for identifier, value in bindings:
             binding = SubElement(record, f"{SC}variable_value", variable_id=identifier)
             binding.text = value

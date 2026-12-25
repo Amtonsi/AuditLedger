@@ -167,6 +167,7 @@ fn scoped_row<'a>(
     selected
 }
 
+#[derive(PartialEq)]
 enum RegistryEvidence {
     Missing,
     Absent,
@@ -251,11 +252,39 @@ fn push_collected(facts: &mut XmlNode, record: XmlNode) {
         .push(record);
 }
 
+// The generic inventory and old scoped capture may describe the same value.
+// Own the pair only when the complete registry/XML profile shape is validated.
+pub(super) fn owns_registry(object: &XmlNode, definitions: &XmlNode) -> bool {
+    object.attribute("id") == REGISTRY_OBJECT && valid_shape(definitions)
+}
+
+fn reconcile_registry(
+    scoped: RegistryEvidence,
+    recorded: Option<Value>,
+) -> RegistryEvidence {
+    let Some(row) = recorded else { return scoped };
+    let direct = match row["status"].as_str() {
+        Some("absent") => RegistryEvidence::Absent,
+        Some("complete") if row["type"] == "reg_sz" => row["value"]
+            .as_str()
+            .filter(|value| printable(value))
+            .map(|value| RegistryEvidence::Complete(value.to_owned()))
+            .unwrap_or(RegistryEvidence::Incomplete),
+        _ => RegistryEvidence::Incomplete,
+    };
+    if scoped == RegistryEvidence::Missing || direct == scoped {
+        direct
+    } else {
+        RegistryEvidence::Incomplete
+    }
+}
+
 pub(super) fn merge(
     facts: &mut XmlNode,
     definitions: &XmlNode,
     report: &Value,
     native_view: &str,
+    observed: &super::RecordedRegistry<'_>,
 ) {
     if !valid_shape(definitions) {
         return;
@@ -263,7 +292,10 @@ pub(super) fn merge(
     let registry_object = object(definitions, REGISTRY_OBJECT).expect("validated registry object");
     let xml_object = object(definitions, XML_OBJECT).expect("validated XML object");
     let rows = report["textfilecontent54"].as_object();
-    let registry = registry_evidence(rows);
+    let registry = reconcile_registry(
+        registry_evidence(rows),
+        super::recorded_registry_observation(observed, 0, REGISTRY_KEY, Some("DisplayIcon"), native_view),
+    );
     let registry_flag = match &registry {
         RegistryEvidence::Absent => "does not exist",
         RegistryEvidence::Complete(_) => "complete",
