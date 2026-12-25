@@ -6811,6 +6811,8 @@ mod tests {
             ]
         });
 
+        report["platform"] = json!("windows");
+        let report = crate::inventory::windows_report(&report).unwrap();
         let facts = super::snapshot_facts(&report, &definitions, "2026-01-01T00:00:00Z").unwrap();
         let record = facts
             .child(super::SC, "collected_objects")

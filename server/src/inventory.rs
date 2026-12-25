@@ -405,6 +405,59 @@ fn nodejs_package_facts(value: Option<&Value>) -> Option<Value> {
     .then(|| json!({"status":fact["status"]}))
 }
 
+// The agent records both registry views. Built-in and catalog-derived
+// requests can overlap. Conflicting observations must not establish absence.
+fn registry_facts(value: Option<&Value>) -> Option<Value> {
+    let source = value?.as_object().filter(|rows| rows.len() <= 4096)?;
+    let mut output = Map::new();
+    for (reference, rows) in source {
+        let Some(path) = reference.strip_prefix("HKEY_LOCAL_MACHINE\\") else {
+            continue;
+        };
+        if path.is_empty() || path.len() > 2048 || path.chars().any(char::is_control) {
+            continue;
+        }
+        let Some(rows) = rows.as_array().filter(|rows| rows.len() <= 8) else {
+            continue;
+        };
+        let mut views: Vec<Value> = Vec::new();
+        for row in rows {
+            let Some(view @ ("32_bit" | "64_bit")) = row["windows_view"].as_str() else {
+                continue;
+            };
+            let unavailable = || json!({"windows_view":view,"status":"unavailable"});
+            let fact = match (row["status"].as_str(), row.get("type"), row.get("value")) {
+                (Some("absent"), None, None) => json!({"windows_view":view,"status":"absent"}),
+                (Some("complete"), None, None) if !path.contains('!') => {
+                    json!({"windows_view":view,"status":"complete"})
+                }
+                (Some("complete"), Some(kind), Some(Value::String(text)))
+                    if path.contains('!')
+                        && match kind.as_str() {
+                            Some("reg_sz") => text.len() <= 32768 && !text.contains('\0'),
+                            Some("reg_dword") => text.parse::<u32>().is_ok(),
+                            _ => false,
+                        } =>
+                {
+                    json!({"windows_view":view,"status":"complete","type":kind,"value":text})
+                }
+                _ => unavailable(),
+            };
+            if let Some(old) = views.iter_mut().find(|old| old["windows_view"] == view) {
+                if *old != fact {
+                    *old = unavailable();
+                }
+            } else {
+                views.push(fact);
+            }
+        }
+        if !views.is_empty() {
+            output.insert(reference.clone(), Value::Array(views));
+        }
+    }
+    (!output.is_empty()).then_some(Value::Object(output))
+}
+
 fn firefox_home_facts(value: Option<&Value>) -> Option<Value> {
     let fact = value?.as_object()?;
     if fact.len() != 4 || fact["status"] != "complete" {
@@ -767,6 +820,9 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
                 .push(json!("windows_software_incomplete"));
         }
     }
+    if let Some(facts) = registry_facts(data.get("registry_facts")) {
+        report["registry_facts"] = facts;
+    }
     if let Some(files) = data.get("program_files").and_then(Value::as_object) {
         let mut normalized = Map::new();
         for field in ["directory", "directory_x86"] {
@@ -944,6 +1000,42 @@ mod tests {
         assert_eq!(receipt["system_files"]["requested"], 2);
         assert_eq!(receipt["system_files"]["outcomes"]["collected"], 1);
         assert_eq!(receipt["system_files"]["outcomes"]["absent"], 1);
+    }
+
+    #[test]
+    fn windows_report_preserves_only_unambiguous_registry_views() {
+        let php = r"HKEY_LOCAL_MACHINE\SOFTWARE\PHP!Version";
+        let defender = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows Defender";
+        let dword = r"HKEY_LOCAL_MACHINE\SOFTWARE\Example!Install";
+        let report = windows_report(&json!({
+            "platform":"windows", "os":"Windows 10",
+            "registry_facts":{
+                (php):[
+                    {"windows_view":"32_bit","status":"complete","type":"reg_sz","value":"8.4.27"},
+                    {"windows_view":"32_bit","status":"complete","type":"reg_sz","value":"8.4.27"},
+                    {"windows_view":"64_bit","status":"absent"}
+                ],
+                (defender):[
+                    {"windows_view":"64_bit","status":"complete"},
+                    {"windows_view":"32_bit","status":"absent"},
+                    {"windows_view":"32_bit","status":"complete"}
+                ],
+                (dword):[
+                    {"windows_view":"32_bit","status":"complete","type":"reg_dword","value":"1"},
+                    {"windows_view":"64_bit","status":"complete","type":"reg_dword","value":"-1"}
+                ],
+                "HKEY_CURRENT_USER\\X":[{"windows_view":"64_bit","status":"absent"}]
+            }
+        })).unwrap();
+        let facts = &report["registry_facts"];
+        assert_eq!(facts.as_object().unwrap().len(), 3);
+        assert_eq!(facts[php].as_array().unwrap().len(), 2);
+        assert_eq!(facts[php][0]["value"], "8.4.27");
+        assert_eq!(facts[php][1]["status"], "absent");
+        assert_eq!(facts[defender][0]["status"], "complete");
+        assert_eq!(facts[defender][1]["status"], "unavailable");
+        assert_eq!(facts[dword][0]["value"], "1");
+        assert_eq!(facts[dword][1]["status"], "unavailable");
     }
 
     #[test]
