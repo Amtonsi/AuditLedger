@@ -251,6 +251,7 @@ pub fn registry_facts() -> Value {
     let keys = LITERAL_REGISTRY_KEYS.iter().map(|&path| (path, "", RegistryFactKind::Key));
     let defaults = LITERAL_REGISTRY_DEFAULTS.iter().map(|&path| (path, "", RegistryFactKind::Value));
     let requests = REGISTRY_FACT_REQUESTS.iter().copied().chain(named).chain(keys).chain(defaults);
+    let mut seen = std::collections::BTreeSet::new();
     for (path, name, kind) in requests {
         // No suffix denotes key existence. A trailing '!' denotes the unnamed value.
         let reference = if matches!(kind, RegistryFactKind::Key) {
@@ -258,6 +259,11 @@ pub fn registry_facts() -> Value {
         } else {
             format!(r"HKEY_LOCAL_MACHINE\{path}!{name}")
         };
+        // Windows treats ASCII case variants as the same key and value.
+        // Read it once per view, even when catalog entries use different spelling.
+        if !seen.insert(reference.to_ascii_lowercase()) {
+            continue;
+        }
         facts.entry(reference).or_insert_with(|| {
             let mut views = Vec::with_capacity(2);
             if native_64 {
@@ -1034,7 +1040,9 @@ mod tests {
     #[test]
     fn registry_records_distinguish_keys_and_default_values() {
         let facts = super::registry_facts();
-        for views in facts.as_object().unwrap().values() {
+        let mut references = std::collections::BTreeSet::new();
+        for (reference, views) in facts.as_object().unwrap() {
+            assert!(references.insert(reference.to_ascii_lowercase()), "duplicate registry query");
             let rows = views.as_array().unwrap();
             assert_eq!(rows.len(), if super::processor_is_64_bit() { 2 } else { 1 });
             assert_eq!(rows.iter().filter(|v| v["windows_view"] == "32_bit").count(), 1);
