@@ -116,13 +116,35 @@ fn router(bind_ip: IpAddr) -> Router {
 type Probe = tokio::sync::oneshot::Sender<bool>;
 type TimedClient = (postgres::Client, std::time::Instant);
 
-#[derive(Default)]
+type ProbeLogin = Result<TimedClient, String>;
+type LoginQueue = std::sync::mpsc::SyncSender<std::sync::mpsc::Sender<ProbeLogin>>;
+
 struct ProbeSession {
     active: Option<TimedClient>,
-    renewal: Option<std::thread::JoinHandle<Result<TimedClient, String>>>,
+    connector: LoginQueue,
+    renewal: Option<std::sync::mpsc::Receiver<ProbeLogin>>,
+}
+
+// Windows can take seconds to create a thread while the machine is busy.
+// Keep one connector for the lifetime of the probe queue. One outstanding
+// renewal is enough, and each response belongs to exactly one request.
+fn login_queue(open: impl Fn() -> ProbeLogin + Send + 'static) -> std::io::Result<LoginQueue> {
+    let (sender, requests) = std::sync::mpsc::sync_channel::<std::sync::mpsc::Sender<ProbeLogin>>(1);
+    std::thread::Builder::new()
+        .name("readiness-pg".into())
+        .spawn(move || {
+            while let Ok(reply) = requests.recv() {
+                let _ = reply.send(open());
+            }
+        })?;
+    Ok(sender)
 }
 
 impl ProbeSession {
+    fn new() -> std::io::Result<Self> {
+        Ok(Self { active: None, connector: login_queue(Self::open)?, renewal: None })
+    }
+
     fn open() -> Result<TimedClient, String> {
         Ok((
             crate::db::connect_from_environment()?,
@@ -136,28 +158,27 @@ impl ProbeSession {
         // On Windows starting a PostgreSQL backend can take several seconds
         // under load. Renew early, keeping the current client only until its
         // original deadline. Never fall back after a known login failure.
-        if self
-            .renewal
-            .as_ref()
-            .is_some_and(|job| job.is_finished() || !client.as_ref().is_some_and(usable))
-        {
-            let job = self.renewal.take().unwrap();
-            client = Some(
-                job.join()
-                    .map_err(|_| crate::auth::AuthError::Unavailable)??,
-            );
+        if let Some(pending) = self.renewal.take() {
+            use std::sync::mpsc::TryRecvError;
+            match pending.try_recv() {
+                Ok(login) => client = Some(login?),
+                Err(TryRecvError::Empty) if client.as_ref().is_some_and(usable) => {
+                    self.renewal = Some(pending);
+                }
+                Err(TryRecvError::Empty) => {
+                    client = Some(pending.recv().map_err(|_| crate::auth::AuthError::Unavailable)??);
+                }
+                Err(TryRecvError::Disconnected) => return Err(crate::auth::AuthError::Unavailable),
+            }
         }
         let current = match client.filter(usable) {
             Some(client) => client,
             None => Self::open()?,
         };
         if current.1.elapsed().as_secs() >= 40 && self.renewal.is_none() {
-            self.renewal = Some(
-                std::thread::Builder::new()
-                    .name("readiness-pg".into())
-                    .spawn(Self::open)
-                    .map_err(|_| crate::auth::AuthError::Unavailable)?,
-            );
+            let (reply, pending) = std::sync::mpsc::channel();
+            self.connector.try_send(reply).map_err(|_| crate::auth::AuthError::Unavailable)?;
+            self.renewal = Some(pending);
         }
         Ok(current)
     }
@@ -182,7 +203,7 @@ fn production_readiness(session: &mut ProbeSession) -> Result<(), crate::auth::A
 fn readiness_queue() -> tokio::sync::mpsc::Sender<Probe> {
     let (sender, mut requests) = tokio::sync::mpsc::channel::<Probe>(64);
     std::thread::spawn(move || {
-        let mut session = ProbeSession::default();
+        let Ok(mut session) = ProbeSession::new() else { return };
         while let Some(reply) = requests.blocking_recv() {
             if !reply.is_closed() {
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -569,7 +590,7 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
 
         tokio::task::spawn_blocking(|| {
-            let mut session = ProbeSession::default();
+            let mut session = ProbeSession::new().unwrap();
             let pid = |session: &mut ProbeSession| -> i32 {
                 session
                     .active
@@ -595,13 +616,16 @@ mod tests {
             assert_ne!(first, pid(&mut session));
             assert!(session.renewal.is_none());
             let (tx, rx) = std::sync::mpsc::channel();
-            session.renewal = Some(std::thread::spawn(move || {
-                rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
-                Err("login failed".into())
-            }));
+            session.renewal = Some(rx);
             production_readiness(&mut session).unwrap();
-            tx.send(()).unwrap();
-            session.active.as_mut().unwrap().1 -= std::time::Duration::from_secs(61);
+            tx.send(Err("login failed".into())).unwrap();
+            // A known failure invalidates even a still-current connection.
+            assert!(production_readiness(&mut session).is_err());
+            assert!(session.active.is_none() && session.renewal.is_none());
+            production_readiness(&mut session).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            session.renewal = Some(rx);
+            drop(tx);
             assert!(production_readiness(&mut session).is_err());
             assert!(session.active.is_none() && session.renewal.is_none());
             production_readiness(&mut session).unwrap();
@@ -615,6 +639,27 @@ mod tests {
         .unwrap();
         drop(restore);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn readiness_renewals_share_a_bounded_connector_and_stop_with_the_session() {
+        use std::sync::mpsc::{RecvTimeoutError, channel};
+        let (ids, seen) = channel();
+        let worker = login_queue(move || {
+            ids.send(std::thread::current().id()).unwrap();
+            Err("fixture".into())
+        }).unwrap();
+        let login = || {
+            let (reply, result) = channel();
+            worker.try_send(reply).unwrap();
+            assert!(matches!(result.recv_timeout(std::time::Duration::from_secs(2)), Ok(Err(_))));
+            seen.recv().unwrap()
+        };
+        let first = login();
+        assert_ne!(first, std::thread::current().id());
+        assert_eq!(first, login());
+        drop(worker);
+        assert_eq!(seen.recv_timeout(std::time::Duration::from_secs(2)), Err(RecvTimeoutError::Disconnected));
     }
 
     #[tokio::test]
