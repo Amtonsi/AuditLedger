@@ -15,8 +15,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Registry::{
     RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE,
-    HKEY_USERS, KEY_READ, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ, REG_SAM_FLAGS, REG_SZ,
-    REG_VALUE_TYPE,
+    HKEY_USERS, KEY_READ, KEY_WOW64_32KEY, KEY_WOW64_64KEY, REG_DWORD, REG_EXPAND_SZ,
+    REG_SAM_FLAGS, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::SystemInformation::{
     GetNativeSystemInfo, PROCESSOR_ARCHITECTURE_AMD64, PROCESSOR_ARCHITECTURE_ARM64,
@@ -47,7 +47,10 @@ impl RegistryKey {
     fn open_at(root: HKEY, path: &str, native_64: bool) -> Result<Self, WIN32_ERROR> {
         let path = wide(path);
         let mut handle = HKEY::default();
-        let access = REG_SAM_FLAGS(KEY_READ.0 | if native_64 { KEY_WOW64_64KEY.0 } else { 0 });
+        // A zero view flag uses the process bitness. An x64 agent must request
+        // the 32-bit view explicitly, including when opening a child key.
+        let view = if native_64 { KEY_WOW64_64KEY } else { KEY_WOW64_32KEY };
+        let access = REG_SAM_FLAGS(KEY_READ.0 | view.0);
         let status = unsafe { RegOpenKeyExW(root, PCWSTR(path.as_ptr()), 0, access, &mut handle) };
         if status.0 == 0 {
             Ok(Self(handle))
@@ -57,6 +60,10 @@ impl RegistryKey {
     }
 
     fn string(&self, name: &str) -> Result<Option<String>, String> {
+        self.read_string(name, None)
+    }
+
+    fn read_string(&self, name: &str, expected: Option<REG_VALUE_TYPE>) -> Result<Option<String>, String> {
         let name = wide(name);
         let mut size = 0u32;
         let mut kind = REG_VALUE_TYPE::default();
@@ -79,6 +86,10 @@ impl RegistryKey {
         if kind != REG_SZ && kind != REG_EXPAND_SZ {
             return Ok(None);
         }
+        if expected.is_some_and(|expected| expected != kind) {
+            return Err("registry value type changed".to_string());
+        }
+        let original_type = kind;
         if size == 0 {
             return Ok(Some(String::new()));
         }
@@ -93,7 +104,7 @@ impl RegistryKey {
                 Some(&mut size),
             )
         };
-        if status.0 != 0 || size as usize > data.len() || size % 2 != 0 {
+        if status.0 != 0 || kind != original_type || size as usize > data.len() || size % 2 != 0 {
             return Err("invalid registry string".to_string());
         }
         let units = data[..size as usize]
@@ -150,11 +161,13 @@ impl RegistryKey {
             return Err("registry value is unavailable".to_string());
         }
         match kind {
-            REG_SZ => self
-                .string(name)?
-                .filter(|value| !value.is_empty())
-                .map(|value| Some(("reg_sz", value)))
-                .ok_or_else(|| "empty registry string".to_string()),
+            REG_SZ | REG_EXPAND_SZ => {
+                // Store the observed type and raw text, including a present empty string.
+                let ty = if kind == REG_SZ { "reg_sz" } else { "reg_expand_sz" };
+                self.read_string(name, Some(kind))?
+                    .map(|value| Some((ty, value)))
+                    .ok_or_else(|| "registry string disappeared".to_string())
+            }
             REG_DWORD => self
                 .dword(name)?
                 .map(|value| ("reg_dword", value.to_string()))
@@ -185,8 +198,6 @@ pub(crate) fn registry_dword(path: &str, name: &str) -> Result<Option<u32>, Stri
 
 #[derive(Clone, Copy)]
 enum RegistryFactKind {
-    String,
-    Dword,
     Value,
     Key,
 }
@@ -195,17 +206,17 @@ const REGISTRY_FACT_REQUESTS: &[(&str, &str, RegistryFactKind)] = &[
     (r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName", RegistryFactKind::Value),
     (r"SOFTWARE\PHP", "Version", RegistryFactKind::Value),
     (r"SOFTWARE\Microsoft\Windows Defender", "", RegistryFactKind::Key),
-    (r"SOFTWARE\Microsoft\Windows Defender\Signature Updates", "EngineVersion", RegistryFactKind::String),
-    (r"SOFTWARE\Microsoft\Microsoft Antimalware\Signature Updates", "EngineVersion", RegistryFactKind::String),
-    (r"SOFTWARE\Microsoft\Forefront Server Security\Sharepoint\Scan Engines\Microsoft", "Engine Version", RegistryFactKind::String),
-    (r"SOFTWARE\Microsoft\Internet Explorer", "Version", RegistryFactKind::String),
-    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.0", "SP", RegistryFactKind::Dword),
-    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.0", "Install", RegistryFactKind::Dword),
-    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5", "Install", RegistryFactKind::Dword),
-    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Client", "Install", RegistryFactKind::Dword),
-    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full", "Install", RegistryFactKind::Dword),
-    (r"SOFTWARE\Microsoft\Cryptography\Wintrust\Config", "EnableCertPaddingCheck", RegistryFactKind::Dword),
-    (r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList", "ProgramData", RegistryFactKind::String),
+    (r"SOFTWARE\Microsoft\Windows Defender\Signature Updates", "EngineVersion", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\Microsoft Antimalware\Signature Updates", "EngineVersion", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\Forefront Server Security\Sharepoint\Scan Engines\Microsoft", "Engine Version", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\Internet Explorer", "Version", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.0", "SP", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.0", "Install", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v3.5", "Install", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Client", "Install", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full", "Install", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\Cryptography\Wintrust\Config", "EnableCertPaddingCheck", RegistryFactKind::Value),
+    (r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList", "ProgramData", RegistryFactKind::Value),
 ];
 
 fn registry_fact(path: &str, name: &str, kind: RegistryFactKind, native_64: bool) -> Value {
@@ -219,23 +230,9 @@ fn registry_fact(path: &str, name: &str, kind: RegistryFactKind, native_64: bool
     };
     match kind {
         RegistryFactKind::Key => json!({"status":"complete", "windows_view":view}),
-        RegistryFactKind::String => match key.string(name) {
-            Ok(Some(value)) if !value.is_empty() => json!({
-                "status":"complete", "type":"reg_sz", "value":value, "windows_view":view,
-            }),
-            Ok(_) => json!({"status":"absent", "windows_view":view}),
-            Err(_) => json!({"status":"unavailable", "windows_view":view}),
-        },
         RegistryFactKind::Value => match key.value(name) {
             Ok(Some((registry_type, value))) => json!({
                 "status":"complete", "type":registry_type, "value":value, "windows_view":view,
-            }),
-            Ok(None) => json!({"status":"absent", "windows_view":view}),
-            Err(_) => json!({"status":"unavailable", "windows_view":view}),
-        },
-        RegistryFactKind::Dword => match key.dword(name) {
-            Ok(Some(value)) => json!({
-                "status":"complete", "type":"reg_dword", "value":value.to_string(), "windows_view":view,
             }),
             Ok(None) => json!({"status":"absent", "windows_view":view}),
             Err(_) => json!({"status":"unavailable", "windows_view":view}),
@@ -246,27 +243,29 @@ fn registry_fact(path: &str, name: &str, kind: RegistryFactKind, native_64: bool
 pub fn registry_facts() -> Value {
     let native_64 = processor_is_64_bit();
     let mut facts = Map::new();
-    for (path, name, kind) in REGISTRY_FACT_REQUESTS.iter().copied().chain(
-        literal_registry_requests::LITERAL_REGISTRY_FACT_REQUESTS
-            .iter()
-            .map(|(path, name)| (*path, *name, RegistryFactKind::Value)),
-    ) {
-        for (view, enabled) in [(true, native_64), (false, true)] {
-            if !enabled {
-                continue;
+    use literal_registry_requests::{
+        LITERAL_REGISTRY_DEFAULTS, LITERAL_REGISTRY_FACT_REQUESTS, LITERAL_REGISTRY_KEYS,
+    };
+    let named = LITERAL_REGISTRY_FACT_REQUESTS.iter()
+        .map(|&(path, name)| (path, name, RegistryFactKind::Value));
+    let keys = LITERAL_REGISTRY_KEYS.iter().map(|&path| (path, "", RegistryFactKind::Key));
+    let defaults = LITERAL_REGISTRY_DEFAULTS.iter().map(|&path| (path, "", RegistryFactKind::Value));
+    let requests = REGISTRY_FACT_REQUESTS.iter().copied().chain(named).chain(keys).chain(defaults);
+    for (path, name, kind) in requests {
+        // No suffix denotes key existence. A trailing '!' denotes the unnamed value.
+        let reference = if matches!(kind, RegistryFactKind::Key) {
+            format!(r"HKEY_LOCAL_MACHINE\{path}")
+        } else {
+            format!(r"HKEY_LOCAL_MACHINE\{path}!{name}")
+        };
+        facts.entry(reference).or_insert_with(|| {
+            let mut views = Vec::with_capacity(2);
+            if native_64 {
+                views.push(registry_fact(path, name, kind, true));
             }
-            let reference = if name.is_empty() {
-                format!(r"HKEY_LOCAL_MACHINE\{path}")
-            } else {
-                format!(r"HKEY_LOCAL_MACHINE\{path}!{name}")
-            };
-            facts
-                .entry(reference)
-                .or_insert_with(|| json!([]))
-                .as_array_mut()
-                .expect("registry fact views")
-                .push(registry_fact(path, name, kind, view));
-        }
+            views.push(registry_fact(path, name, kind, false));
+            Value::Array(views)
+        });
     }
     Value::Object(facts)
 }
@@ -519,10 +518,11 @@ pub fn firefox_home() -> serde_json::Value {
 }
 
 pub fn thunderbird_home() -> Option<String> {
+    let native_64 = processor_is_64_bit();
     let branch = RegistryKey::open_at(
         HKEY_LOCAL_MACHINE,
         r"Software\Mozilla\Mozilla Thunderbird",
-        false,
+        native_64,
     )
     .ok()?;
     for index in 0..32u32 {
@@ -550,7 +550,7 @@ pub fn thunderbird_home() -> Option<String> {
         let Ok(subkey) = String::from_utf16(&name) else {
             continue;
         };
-        let Ok(item) = RegistryKey::open_at(branch.0, &subkey, false) else {
+        let Ok(item) = RegistryKey::open_at(branch.0, &subkey, native_64) else {
             continue;
         };
         let Ok(Some(path)) = item.string("Install Directory") else {
@@ -1000,6 +1000,65 @@ pub fn collect_full(deep_local_inventory: bool) -> Result<BasicInventory, String
 #[cfg(test)]
 mod tests {
     #[test]
+    fn registry_snapshot_matches_explicit_windows_views() {
+        use windows::Win32::System::Registry::{KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+        let path = r"SOFTWARE\Microsoft\Windows\CurrentVersion";
+        let name = "ProgramFilesDir";
+        for (native_64, flag, label) in [
+            (false, KEY_WOW64_32KEY, "32_bit"),
+            (true, KEY_WOW64_64KEY, "64_bit"),
+        ] {
+            if native_64 && !super::processor_is_64_bit() {
+                continue;
+            }
+            let mut handle = super::HKEY::default();
+            let key = super::wide(path);
+            let status = unsafe {
+                super::RegOpenKeyExW(
+                    super::HKEY_LOCAL_MACHINE,
+                    super::PCWSTR(key.as_ptr()),
+                    0,
+                    super::REG_SAM_FLAGS(super::KEY_READ.0 | flag.0),
+                    &mut handle,
+                )
+            };
+            assert_eq!(status.0, 0);
+            let reference = super::RegistryKey(handle).string(name).unwrap().unwrap();
+            let recorded = super::registry_fact(path, name, super::RegistryFactKind::Value, native_64);
+            assert_eq!(recorded["status"], "complete");
+            assert_eq!(recorded["windows_view"], label);
+            assert!(recorded["value"] == reference, "wrong registry view for {label}");
+        }
+    }
+
+    #[test]
+    fn registry_records_distinguish_keys_and_default_values() {
+        let facts = super::registry_facts();
+        for views in facts.as_object().unwrap().values() {
+            let rows = views.as_array().unwrap();
+            assert_eq!(rows.len(), if super::processor_is_64_bit() { 2 } else { 1 });
+            assert_eq!(rows.iter().filter(|v| v["windows_view"] == "32_bit").count(), 1);
+        }
+        for (reference, key_only) in [
+            (r"HKEY_LOCAL_MACHINE\SOFTWARE\Oracle\VirtualBox", true),
+            (r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows Defender", true),
+            (r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows Defender!", false),
+            (r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\Photoshop.exe!", false),
+        ] {
+            let rows = facts[reference].as_array().unwrap_or_else(|| panic!("missing {reference}"));
+            assert_eq!(rows.len(), if super::processor_is_64_bit() { 2 } else { 1 });
+            for row in rows {
+                if row["status"] == "complete" {
+                    assert_eq!(row.get("type").is_none(), key_only);
+                    assert_eq!(row.get("value").is_none(), key_only);
+                } else {
+                    assert!(matches!(row["status"].as_str(), Some("absent" | "unavailable")));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn registry_facts_cover_literal_registry_shape_representatives() {
         let facts = super::registry_facts();
         for reference in [
@@ -1017,7 +1076,7 @@ mod tests {
                 assert!(matches!(fact["status"].as_str(), Some("complete" | "absent" | "unavailable")));
                 assert!(matches!(fact["windows_view"].as_str(), Some("32_bit" | "64_bit")));
                 if fact["status"] == "complete" {
-                    assert!(matches!(fact["type"].as_str(), Some("reg_sz" | "reg_dword")));
+                    assert!(matches!(fact["type"].as_str(), Some("reg_sz" | "reg_expand_sz" | "reg_dword")));
                     assert!(fact["value"].as_str().is_some());
                 }
             }
@@ -1046,8 +1105,8 @@ mod tests {
             assert!(matches!(fact["status"].as_str(), Some("complete" | "absent" | "unavailable")));
             assert!(matches!(fact["windows_view"].as_str(), Some("32_bit" | "64_bit")));
             if fact["status"] == "complete" {
-                assert!(matches!(fact["type"].as_str(), Some("reg_sz" | "reg_dword")));
-                assert!(fact["value"].as_str().is_some_and(|value| !value.is_empty()));
+                assert!(matches!(fact["type"].as_str(), Some("reg_sz" | "reg_expand_sz" | "reg_dword")));
+                assert!(fact["value"].is_string());
             }
         }
     }
