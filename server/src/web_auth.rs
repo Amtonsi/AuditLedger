@@ -4320,6 +4320,14 @@ mod tests {
             )
             .unwrap();
 
+        // All clients share a running scheduler as in the server. Starting
+        // six multi-thread runtimes after the barrier measured thread setup
+        // instead of backpressure on the four PostgreSQL slots.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .unwrap();
         for (method, path) in [
             ("GET", "/"),
             ("GET", "/account"),
@@ -4344,15 +4352,15 @@ mod tests {
                 let csrf = csrf.clone();
                 let method = method.to_owned();
                 let path = path.to_owned();
+                let scheduler = runtime.handle().clone();
                 requests.push(thread::spawn(move || {
-                    barrier.wait();
                     let body = if method == "POST" {
                         format!("csrf={csrf}")
                     } else {
                         String::new()
                     };
-                    let response = tokio::runtime::Runtime::new()
-                        .unwrap()
+                    barrier.wait();
+                    let response = scheduler
                         .block_on(
                             app.oneshot(
                                 Request::builder()
@@ -4410,20 +4418,21 @@ mod tests {
                             row.get::<_, String>(2)
                         );
                     }
-                    panic!("only {count} session queries reached PostgreSQL");
+                    break count;
                 }
                 thread::sleep(Duration::from_millis(10));
             };
-            assert_eq!(
-                waiting, 4,
-                "AUTH_WORK must keep the PostgreSQL concurrency bound"
-            );
+            let available = super::AUTH_WORK.available_permits();
+            // Always release the lock and join all six clients, even on a timeout.
             transaction.rollback().unwrap();
 
             let mut statuses = Vec::new();
             for request in requests {
                 statuses.push(request.join().unwrap());
             }
+            assert_eq!(waiting, 4, "PostgreSQL concurrency for {method} {path}");
+            assert_eq!(available, 0, "all four auth slots should be occupied");
+            assert_eq!(super::AUTH_WORK.available_permits(), 4, "auth slot leak");
             assert_eq!(
                 statuses,
                 vec![StatusCode::OK; 6],
