@@ -71,11 +71,35 @@ class SnapshotHistoryTests(unittest.TestCase):
         self.assertEqual(summary["changes"][0],
                          {"reference": "false", "before": "unknown", "current": "false", "count": 1})
 
-    def test_modern_origin_is_checked_even_if_display_instances_look_correct(self):
+    def make_modern(self):
         for n, p in enumerate(self.parts, 1):
-            p["rules_sha256"] = replay.sha(part(n))
+            p.update(rules_sha256=replay.sha(part(n)), reassigned_instances=n - 1)
         for row, idx in zip(self.results, (0, 1, 1), strict=True):
             row.update(source_profile=self.parts[idx]["profile"], source_instance="1")
+
+    def test_incomplete_modern_metadata_cannot_fall_back_to_legacy(self):
+        self.make_modern()
+        for field in ("source_instance", "source_profile"):
+            for row in self.results:
+                del row[field]
+        with self.assertRaises(ValueError):
+            self.compare({KEY: "false"}, {KEY: "false"})
+        for missing in (("rules_sha256",), ("reassigned_instances",), ("rules_sha256", "reassigned_instances")):
+            self.make_modern()
+            for field in missing:
+                del self.parts[1][field]
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                self.compare({KEY: "false"}, {KEY: "false"})
+
+    def test_declared_reassignments_must_match_the_archive_layout(self):
+        self.make_modern()
+        for total in (True, 0, 2):
+            self.parts[1]["reassigned_instances"] = total
+            with self.subTest(total=total), self.assertRaises(ValueError):
+                self.compare({KEY: "false"}, {KEY: "false"})
+
+    def test_modern_origin_is_checked_even_if_display_instances_look_correct(self):
+        self.make_modern()
         self.export["policy_results"].append(self.results.pop(1))
         self.assertEqual(self.compare({KEY: "false"}, {KEY: "true"})["regressed"], 1)
         self.results[0]["source_profile"] = self.parts[1]["profile"]

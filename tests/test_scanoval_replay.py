@@ -35,7 +35,7 @@ ARCHIVE_XML = f"""<oval_results xmlns="{RESULTS}">{RULES_XML}<results><system>
 
 
 class ArchiveReplayTests(TestCase):
-    def run_replay(self, archived=ARCHIVE_XML, facts=FACTS_XML, rules=RULES_XML):
+    def run_replay(self, archived=ARCHIVE_XML, facts=FACTS_XML, rules=RULES_XML, *, round_trip=True):
         with TemporaryDirectory() as folder:
             paths = [Path(folder) / name for name in ("rules.xml", "facts.xml", "archive.xml")]
             for path, text in zip(paths, (rules, facts, archived), strict=True):
@@ -46,6 +46,8 @@ class ArchiveReplayTests(TestCase):
                                   "diagnostics": {"error": 0, "not_collected": 0, "confirmed_absent": 0,
                                                   "not_applicable": 0, "partial": 0, "gaps": {},
                                                   "mentions_absence": 0, "mentions_error": 0}}
+            if round_trip is not None:
+                native["definitions_round_trip"] = round_trip
             with mock.patch.object(replay, "native_outcomes", return_value=native):
                 return replay.replay(*paths, Path("unit-test"))
 
@@ -57,6 +59,32 @@ class ArchiveReplayTests(TestCase):
         self.assertEqual(result["test_differences"]["examples"][0]["evidence"]["absent_reported_false"], 1)
         self.assertNotIn("do-not-export", json.dumps(result))
         self.assertNotIn("file.dll", json.dumps(result))
+
+    def test_windows_report_requires_explicit_native_confirmation(self):
+        for marker in (None, False, 1, "true"):
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "Rust.*round.trip"):
+                self.run_replay(round_trip=marker)
+        result = self.run_replay()
+        self.assertEqual(result["report_round_trip"], {"python": True, "rust": True})
+        self.assertEqual(result["collection_errors"], {"objects": 0, "linked": 0, "mentions_both": 0, "other": 0})
+
+    def test_native_confirmation_is_read_from_the_test_response(self):
+        with TemporaryDirectory() as folder:
+            exe = Path(folder) / "fixture.exe"
+            exe.touch()
+
+            def native(command, *, cwd, **kwargs):
+                response = {"definitions": [], "tests": [], "coverage": {"diagnostics": {}},
+                            "rules_sha256": replay.sha(b"rules"), "facts_sha256": replay.sha(b"facts")}
+                if marker is not None:
+                    response["definitions_round_trip"] = marker
+                (cwd / "native.json").write_text(json.dumps(response), encoding="utf8")
+
+            with mock.patch.object(replay.subprocess, "run", side_effect=native):
+                for marker in (None, False, 1, "true", True):
+                    with self.subTest(marker=marker):
+                        result = replay.native_outcomes(exe, b"facts", b"rules")
+                        self.assertIs(result["definitions_round_trip"], marker is True)
 
     def test_rejects_a_report_that_loses_a_definition_during_serialization(self):
         with mock.patch.object(replay, "report_outcomes", return_value={}):
@@ -228,6 +256,41 @@ class ArchiveReplayTests(TestCase):
             "confirmed_absent": 1, "not_applicable": 1, "error": 1, "not_collected": 1, "partial": 1,
             "gaps": {"registry": 1, "file": 2, "service": 1}, "mentions_absence": 1, "mentions_error": 0,
         })
+
+    def test_collection_error_groups_are_deduplicated_across_messages_and_instances(self):
+        from xml.etree.ElementTree import Element, SubElement
+
+        rules = Element(replay.D + "oval_definitions")
+        objects = SubElement(rules, replay.D + "objects")
+        facts = Element(replay.S + "oval_system_characteristics")
+        collected = SubElement(facts, replay.S + "collected_objects")
+        for i in range(1, 6):
+            SubElement(objects, replay.oval_altex.WIN_DEF + "file_object", id=f"oval:demo:obj:{i}", version="1")
+
+        def add(i, flag, refs=(), *, instance="1", version="1"):
+            row = SubElement(collected, replay.S + "object", id=f"oval:demo:obj:{i}", version=version,
+                             variable_instance=instance, flag=flag)
+            for target, status in refs:
+                SubElement(row, replay.S + "message").text = (
+                    f'Variable Processor: Object with object_ref="oval:demo:obj:{target}" '
+                    f'has invalid status: "{status}".'
+                )
+
+        absent, failed = (1, "does not exist"), (2, "error")
+        add(1, "does not exist")
+        add(2, "error", [failed])  # A self-reference cannot explain this object.
+        add(3, "error", [absent, absent])
+        add(3, "error", [failed, failed], instance="2")
+        add(4, "error", [absent])
+        add(5, "error", [failed])
+        add(5, "error", [absent], version="2")  # Only version 1 was requested.
+        add(6, "error", [failed])  # A collected object outside this catalogue.
+        diagnostics = replay.oval_evaluator.coverage(rules, facts)["diagnostics"]
+        self.assertEqual((diagnostics["mentions_absence"], diagnostics["mentions_error"]), (2, 2))
+        self.assertEqual(replay.collection_errors(rules, facts, diagnostics),
+                         {"objects": 4, "linked": 3, "mentions_both": 1, "other": 1})
+        with self.assertRaisesRegex(ValueError, "collection error"):
+            replay.collection_errors(rules, facts, {**diagnostics, "error": 5})
 
     def test_collection_summary_export_omits_original_messages(self):
         from datetime import datetime, timezone

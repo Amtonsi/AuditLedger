@@ -5,6 +5,7 @@ replay_scanoval. The independent snapshot is never passed to its two engines.
 Only counts may leave this module. Reconciliation never changes raw evidence.
 """
 from collections import Counter, defaultdict
+from datetime import datetime
 import json
 import re
 
@@ -16,10 +17,23 @@ NIL = "{http://www.w3.org/2001/XMLSchema-instance}nil"
 ROOT_KEY = r"hkey_local_machine\software\microsoft\windows nt\currentversion!systemroot"
 
 
+def collection_time(value):
+    """Validate the agent wire format without changing its precision or rejecting old captures."""
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?"
+        r"(?:Z|[+-][0-9]{2}:[0-5][0-9])", value
+    ):
+        return False
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).tzinfo is not None
+    except ValueError:
+        return False
+
+
 def standalone(snapshot, normalize):
     if (not isinstance(snapshot, dict) or snapshot.get("format") != "auditledger-windows-offline/1"
             or snapshot.get("platform") != "windows" or snapshot.get("file_walk_only")
-            or not isinstance(snapshot.get("inventory"), dict) or not snapshot.get("captured_at")):
+            or not isinstance(snapshot.get("inventory"), dict) or not collection_time(snapshot.get("captured_at"))):
         raise ValueError("Expected a standalone Windows agent inventory with a collection timestamp")
     source = snapshot["inventory"]
     fields = source.get("registry_facts")
@@ -100,15 +114,19 @@ def expanded_match(raw, displayed, root):
     path = root.get("value")
     if not isinstance(path, str) or not re.fullmatch(r"[a-zA-Z]:\\[^%\r\n]+", path):
         return False
-    normalized = re.sub(r"(?i)%systemroot%", lambda _: path, raw)
-    normalized = re.sub(r"(?i)%systemdrive%", lambda _: path[:2], normalized)
+    normalized = re.sub(r"(?ai)%systemroot%", lambda _: path, raw)
+    normalized = re.sub(r"(?ai)%systemdrive%", lambda _: path[:2], normalized)
     return "%" not in normalized and raw != normalized and displayed == normalized
 
 
-def one_field(item, name):
-    nodes = item.findall(WIN_FACTS + name)
-    if (len(nodes) == 1 and not len(nodes[0]) and nodes[0].get("status", "exists") == "exists"
-            and nodes[0].get(NIL, "false") in ("false", "0")):
+def unmasked(node):
+    return node.get("mask", "false") in ("false", "0")
+
+
+def one_field(item, name, namespace=WIN_FACTS):
+    nodes = item.findall(namespace + name)
+    if (len(nodes) == 1 and not len(nodes[0]) and unmasked(item) and unmasked(nodes[0])
+            and nodes[0].get("status", "exists") == "exists" and nodes[0].get(NIL, "false") in ("false", "0")):
         return nodes[0].text or ""
     return None
 
@@ -139,9 +157,12 @@ def classify(address, rows, items, typed):
     if not observed or observed["status"] not in ("complete", "absent"):
         return "unavailable_observation"
     flag = record.get("flag")
-    refs = [items.get(child.get("item_ref")) for child in record.findall(SC + "reference")]
-    if len(refs) > 1 or any(item is None or item.tag != WIN_FACTS + "registry_item"
-                            or not same_address(item, address) for item in refs):
+    links = record.findall(SC + "reference")
+    if not unmasked(record) or len(links) > 1 or any(not unmasked(link) for link in links):
+        return "ambiguous_reference"
+    refs = [items.get(link.get("item_ref")) for link in links]
+    if any(item is None or item.tag != WIN_FACTS + "registry_item" or not same_address(item, address)
+           or any(not unmasked(node) for node in item) for item in refs):
         return "ambiguous_reference"
     if flag == "does not exist":
         if any(item.get("status") != "does not exist"
@@ -179,10 +200,7 @@ def require_same_system(facts, inventory):
     sections = facts.findall(SC + "system_info")
 
     def single(name):
-        nodes = sections[0].findall(SC + name) if len(sections) == 1 else []
-        if len(nodes) == 1 and not len(nodes[0]) and nodes[0].get(NIL, "false") in ("false", "0"):
-            return nodes[0].text
-        return None
+        return one_field(sections[0], name, SC) if len(sections) == 1 else None
 
     arch = architecture(inventory.get("architecture"))
     host = inventory.get("host")
@@ -190,7 +208,7 @@ def require_same_system(facts, inventory):
     if (not arch or not isinstance(host, str) or not host.strip()
             or not isinstance(release, str) or not release.strip()
             or arch != architecture(single("architecture"))
-            or (single("primary_host_name") or "").casefold() != host.casefold()
+            or (single("primary_host_name") or "").translate(LOWER) != host.translate(LOWER)
             or single("os_version") != release):
         raise ValueError("Snapshot hostname, OS version or architecture is missing or differs from the reference")
     return arch

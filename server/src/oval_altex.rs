@@ -2334,7 +2334,7 @@ mod tests {
             drop(definitions);
             // The same inputs must survive the regular Windows report path,
             // including XML serialization, parsing and separation by class.
-            if coverage.get("diagnostics").is_some() {
+            let definitions_round_trip = if coverage.get("diagnostics").is_some() {
                 let (_, report) = crate::oval_evaluator::evaluate(facts, rules, Some("windows")).unwrap();
                 let mut persisted = std::collections::BTreeMap::new();
                 for group in ["results", "policy_results"] {
@@ -2350,8 +2350,12 @@ mod tests {
                     assert_eq!(persisted.get(&key).copied(), Some(&row[3]));
                 }
                 assert_eq!(report["evaluation"]["coverage"]["diagnostics"], coverage["diagnostics"]);
-            }
+                true
+            } else {
+                false
+            };
             serde_json::json!({
+                "definitions_round_trip": definitions_round_trip,
                 "facts_sha256":format!("{:x}", Sha256::digest(facts)),
                 "rules_sha256":format!("{:x}", Sha256::digest(rules)),
                 "definitions":outcomes, "tests":tests, "coverage":coverage,

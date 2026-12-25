@@ -7,7 +7,7 @@ import argparse
 import hashlib
 import json
 import os
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 import subprocess
 import tempfile
@@ -221,6 +221,7 @@ def native_outcomes(executable, facts, rules):
                 raise ValueError("Invalid native outcome")
             insert(index, index_key(kind, *row[:3]), row[3])
     rows["coverage"] = data["coverage"]
+    rows["definitions_round_trip"] = data.get("definitions_round_trip") is True
     return rows
 
 
@@ -368,6 +369,25 @@ def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=
     return result
 
 
+def collection_errors(rules, facts, diagnostics):
+    """Count each requested (id, version) once, even across messages or variable instances."""
+    objects = facts.findall(f"{S}collected_objects/{S}object")
+    flags = defaultdict(set)
+    for row in objects:
+        flags[row.get("id"), row.get("version")].add(row.get("flag"))
+    requested = {(obj.get("id"), obj.get("version")) for obj in rules.findall(f"{D}objects/*")}
+    errors = {key for key, states in flags.items() if key in requested and "error" in states}
+    links = oval_evaluator.collection_links(objects, flags)
+    absent = {key for key in errors if "does not exist" in links.get(key, ())}
+    failed = {key for key in errors if "error" in links.get(key, ())}
+    if (len(errors), len(absent), len(failed)) != (
+            diagnostics["error"], diagnostics["mentions_absence"], diagnostics["mentions_error"]):
+        raise ValueError("Inconsistent collection error counts")
+    linked = absent | failed
+    return {"objects": len(errors), "linked": len(linked), "mentions_both": len(absent & failed),
+            "other": len(errors - linked)}
+
+
 def replay(definitions, facts, results, native_test, snapshot=None, inventory=None, history_archive=None):
     if history_archive is not None and snapshot is None:
         raise ValueError("History requires a saved Windows snapshot")
@@ -389,6 +409,9 @@ def replay(definitions, facts, results, native_test, snapshot=None, inventory=No
     coverage.pop("examples", None)
     if coverage != native["coverage"]:
         raise ValueError("Rust and Python disagree about collection coverage")
+    round_trip = native.get("definitions_round_trip") is True
+    if "diagnostics" in coverage and not round_trip:
+        raise ValueError("Rust must confirm the Windows definition round-trip after XML serialization")
     if report_outcomes(characteristics, rules) != python["definitions"]:
         raise ValueError("Report changed definition outcomes during serialization")
     comparison = {}
@@ -402,11 +425,13 @@ def replay(definitions, facts, results, native_test, snapshot=None, inventory=No
     report = {"schema": "auditledger.oval-replay/1", "rules_sha256": sha(rules_bytes),
             "facts_sha256": sha(facts_bytes), "reference_sha256": reference_hash,
             "same_rule_content": True, "same_fact_content": True, "coverage": coverage,
-            "report_round_trip": {"python": True, "rust": "diagnostics" in coverage},
+            "report_round_trip": {"python": True, "rust": round_trip},
             "generator_timestamp_equal": timestamp == archived["timestamp"] if timestamp and archived["timestamp"] else None,
             "definitions": len(archived["definitions"]), "tests": len(archived["tests"]),
             "exact": exact, "comparisons": comparison,
             "test_differences": differences(archived, python, native, engine)}
+    if "diagnostics" in coverage:
+        report["collection_errors"] = collection_errors(rules, characteristics, coverage["diagnostics"])
     if snapshot is not None:
         report["independent_snapshot"] = snapshot_outcomes(
             native_test, snapshot, rules_bytes, archived["definitions"],

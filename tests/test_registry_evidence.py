@@ -98,6 +98,12 @@ class RegistryEvidenceTests(unittest.TestCase):
         inv["registry_facts"][registry.ROOT_KEY.upper()] = [{**ref, "value": r"E:\Fixture"}]
         self.assertEqual(registry.compare_registry(rules, facts, inv)["unresolved"], 1)
 
+    def test_expansion_accepts_only_the_two_ascii_variable_names(self):
+        root = {"status": "complete", "type": "reg_sz", "value": r"C:\Windows"}
+        for raw in (r"%ſystemRoot%\App", r"%SYSTEMDRıVE%\Windows\App"):
+            with self.subTest(raw=raw):
+                self.assertFalse(registry.expanded_match(raw, r"C:\Windows\App", root))
+
     def test_rejects_wrong_machine_and_never_guesses_an_unrecorded_instance(self):
         rules, facts, inv, obj, record, _, _ = fixtures()
         for key, value in (("host", "other"), ("release", "11"), ("architecture", "x86")):
@@ -157,6 +163,48 @@ class RegistryEvidenceTests(unittest.TestCase):
         ET.SubElement(facts, SC + "system_info")
         with self.assertRaisesRegex(ValueError, "hostname"):
             registry.compare_registry(rules, facts, inv)
+
+    def test_masked_registry_fields_never_confirm_an_observation(self):
+        for field in ("hive", "key", "name", "windows_view", "type", "value"):
+            rules, facts, inv, obj, _, item, entry = fixtures()
+            node = item.find(WIN_FACTS + field)
+            if field == "value":
+                node.text, entry["value"] = None, ""
+            elif field == "name":
+                node.text = obj.find(WIN_DEF + "name").text = None
+                inv["registry_facts"] = {r"HKEY_LOCAL_MACHINE\Software\Fixture!": [entry]}
+            for mask in ("true", "1", "invalid", "false", "0"):
+                with self.subTest(field=field, mask=mask):
+                    node.set("mask", mask)
+                    summary = registry.compare_registry(rules, facts, inv)
+                    self.assertEqual(summary["exact"], int(mask in ("false", "0")))
+                    self.assertEqual(summary["unresolved"], 1 - summary["exact"])
+
+    def test_identity_must_be_visible_and_cannot_expand_unicode_names(self):
+        rules, facts, inv, *_ = fixtures()
+        info = facts.find(SC + "system_info")
+        for field in ("primary_host_name", "architecture", "os_version"):
+            node = info.find(SC + field)
+            node.set("mask", "true")
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "hostname"):
+                registry.compare_registry(rules, facts, inv)
+            node.set("mask", "false")
+        info.find(SC + "primary_host_name").text = "Straße"
+        with self.assertRaisesRegex(ValueError, "hostname"):
+            registry.compare_registry(rules, facts, {**inv, "host": "STRASSE"})
+        self.assertEqual(registry.compare_registry(rules, facts, {**inv, "host": "Straße"})["exact"], 1)
+
+    def test_collection_timestamp_requires_a_real_date_and_an_explicit_utc_offset(self):
+        inv = fixtures()[2]
+        data = {"format": "auditledger-windows-offline/1", "platform": "windows", "inventory": inv}
+        for stamp in ("2001-01-01T00:00:00Z", "2024-02-29T23:59:59.123456789+08:00", "2020-05-01T12:00:00-03:30"):
+            with self.subTest(timestamp=stamp):
+                self.assertEqual(registry.standalone({**data, "captured_at": stamp}, json.loads), inv)
+        for stamp in (1, ["old"], " ", "invalid", "2025-02-29T00:00:00Z", "2026-01-01T00:00:00",
+                      "2026-01-01T00:00:00+08:60", "2026-01-01T00:00:00+24:00",
+                      "2026-01-01T00:00:00.1234567890Z"):
+            with self.subTest(timestamp=stamp), self.assertRaisesRegex(ValueError, "timestamp"):
+                registry.standalone({**data, "captured_at": stamp}, json.loads)
 
     def test_strict_cli_never_passes_explanations_or_no_comparable_objects(self):
         for total, exact, code in ((1, 0, 1), (0, 0, 1), (1, 1, 0)):

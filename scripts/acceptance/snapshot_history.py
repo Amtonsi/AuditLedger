@@ -48,6 +48,7 @@ def edition_rows(export, archive, selected):
             or not isinstance(checksums, dict) or len(checksums) != len(parts)):
         raise ValueError("Missing combined Windows profile metadata")
     digest = None
+    modern = None
     for n, part in enumerate(parts, 1):
         name = f"fstec-windows-part{n}"
         signature = part.get("signature") if isinstance(part, dict) else None
@@ -57,6 +58,11 @@ def edition_rows(export, archive, selected):
                 or not isinstance(checksums.get(name), str) or not oval_fstec.HASH.fullmatch(checksums[name])
                 or checksums[name] != part.get("results_sha256")):
             raise ValueError("Invalid or out-of-order Windows profile metadata")
+        has_rules = "rules_sha256" in part
+        if (has_rules != ("reassigned_instances" in part) or (modern is not None and modern != has_rules)
+                or has_rules and type(part["reassigned_instances"]) is not int):
+            raise ValueError("Incomplete or mixed historical profile metadata")
+        modern = has_rules
         if digest is not None and digest != signature["source_sha256"]:
             raise ValueError("Original profiles refer to different archives")
         digest = signature["source_sha256"]
@@ -77,24 +83,26 @@ def edition_rows(export, archive, selected):
             if old.get("rules_sha256", source["sha256"]) != source["sha256"]:
                 raise ValueError("Original profile has a different rules digest")
             path = root / "oval-fstec" / digest / (source["profile"] + ".xml")
-            found = 0
+            found = reassigned = 0
             for identity, label in classes(path):
                 instances[identity] += 1
+                reassigned += instances[identity] > 1
                 layout[(*identity, str(instances[identity]))] = (source["profile"], label)
                 found += 1
             if found != source["records"]:
                 raise ValueError("Historical rules count changed during parsing")
-    return digest, chosen[0], layout
+            if modern and old["reassigned_instances"] != reassigned:
+                raise ValueError("Incorrect reassigned instance count")
+    return digest, chosen[0], layout, modern
 
 
-def stored_rows(export, layout, number):
+def stored_rows(export, layout, number, modern):
     name = f"fstec-windows-part{number}"
     results, policies = export.get("results"), export.get("policy_results", [])
     if (not isinstance(results, list) or not isinstance(policies, list)
             or len(results) + len(policies) != len(layout) or export.get("total") != len(layout)):
         raise ValueError("Incomplete historical export")
     prior, labels, seen = {}, {}, set()
-    modern = None
     for rows in (results, policies):
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("result"), str) or row["result"] not in oval.RESULT_LABELS:
@@ -105,10 +113,9 @@ def stored_rows(export, layout, number):
             seen.add(display)
             profile, label = layout[display]
             origin = "source_profile" in row or "source_instance" in row
-            if (modern is not None and origin != modern
-                    or origin and (row.get("source_profile") != profile or row.get("source_instance") != "1")):
+            if (origin != modern
+                    or modern and (row.get("source_profile") != profile or row.get("source_instance") != "1")):
                 raise ValueError("Inconsistent historical profile, origin or instance")
-            modern = origin
             if profile == name:
                 key = (*display[:2], "1")
                 prior[key], labels[key] = row["result"], label
@@ -119,8 +126,8 @@ def compare(export, archive, rules_sha256, reference, current):
     """This format has one original instance per definition in each profile."""
     if not isinstance(export, dict):
         raise ValueError("History requires stored Windows OVAL outcomes")
-    digest, number, layout = edition_rows(export, archive, rules_sha256)
-    previous, labels = stored_rows(export, layout, number)
+    digest, number, layout, modern = edition_rows(export, archive, rules_sha256)
+    previous, labels = stored_rows(export, layout, number, modern)
     if not previous or previous.keys() != reference.keys() or previous.keys() != current.keys():
         raise ValueError("History requires identical sets of definition identities")
     changes, opposite = Counter(), Counter()
