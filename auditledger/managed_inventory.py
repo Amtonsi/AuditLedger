@@ -781,11 +781,57 @@ def rpc_file_evidence(sections):
     return {"status": "partial", "value": {"scope": "system_sample", "source": "WMI:CIM_DataFile", "files": files}}
 
 
+def _registry_value(kind, value):
+    if not isinstance(value, str):
+        return False
+    if kind == "reg_sz":
+        return ("\0" not in value and not re.search(r"[\ud800-\udfff]", value)
+                and len(value.encode("utf-8")) <= 32768)
+    if kind != "reg_dword" or not re.fullmatch(r"\+?[0-9]+", value):
+        return False
+    # Compare the significant digits without converting unbounded strings to int.
+    digits = value.removeprefix("+").lstrip("0")
+    return len(digits) < 10 or (len(digits) == 10 and digits <= "4294967295")
+
+
+def windows_registry_facts(source):
+    """Match the native importer. Missing, unavailable and conflicting views are distinct."""
+    if not isinstance(source, dict) or len(source) > 4096:
+        return {}
+    result = {}
+    for reference, rows in source.items():
+        prefix = "HKEY_LOCAL_MACHINE\\"
+        if not isinstance(reference, str) or not reference.startswith(prefix):
+            continue
+        path = reference[len(prefix):]
+        if (not path or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", path)
+                or len(path.encode("utf-8")) > 2048 or not isinstance(rows, list) or len(rows) > 8):
+            continue
+        views = {}
+        for row in rows:
+            if not isinstance(row, dict) or row.get("windows_view") not in ("32_bit", "64_bit"):
+                continue
+            view, status = row["windows_view"], row.get("status")
+            unavailable = {"windows_view": view, "status": "unavailable"}
+            fact = unavailable
+            if "type" not in row and "value" not in row:
+                if status == "absent" or (status == "complete" and "!" not in path):
+                    fact = {"windows_view": view, "status": status}
+            elif status == "complete" and "!" in path and _registry_value(row.get("type"), row.get("value")):
+                fact = {"windows_view": view, "status": status, "type": row["type"], "value": row["value"]}
+            views[view] = unavailable if view in views and views[view] != fact else fact
+        if views:
+            result[reference] = list(views.values())
+    return result
+
+
 def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=False):
     data = json_document(raw)
     if not isinstance(data, dict) or data.get("platform") != "windows" or not text(data.get("os")):
         raise CatalogError("Ответ Windows не содержит идентификацию ОС.")
     report = {field: text(data.get(field)) for field in ("host", "os", "release", "build", "architecture", "manager")}
+    if facts := windows_registry_facts(data.get("registry_facts")):
+        report["registry_facts"] = facts
     if data.get("os_source") in ("cim", "wmi", "registry"):
         report["os_source"] = data["os_source"]
     report["role"] = data.get("role") if data.get("role") in ("workstation", "server") else "unknown"

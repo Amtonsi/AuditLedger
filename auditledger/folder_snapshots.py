@@ -67,6 +67,13 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
                                   + report["software"])
             report["software_coverage"] = {**file_walk_previous["software_coverage"], "files": files}
             report["updates"] = file_walk_previous["updates"]
+            # Older file-only chunks may omit the base inventory. Never
+            # overwrite an explicit new observation, even an unavailable one.
+            if "registry_facts" not in facts:
+                prior = managed_inventory.windows_registry_facts(file_walk_previous.get("registry_facts"))
+                if prior:
+                    report["registry_facts"] = prior
+                    report["registry_facts_inherited"] = True
             report["warnings"] = [warning for warning in file_walk_previous["warnings"]
                                   if warning not in ("windows_software_incomplete", "windows_audit_incomplete")]
             if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):

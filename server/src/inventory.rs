@@ -407,7 +407,7 @@ fn nodejs_package_facts(value: Option<&Value>) -> Option<Value> {
 
 // The agent records both registry views. Built-in and catalog-derived
 // requests can overlap. Conflicting observations must not establish absence.
-fn registry_facts(value: Option<&Value>) -> Option<Value> {
+pub(crate) fn registry_facts(value: Option<&Value>) -> Option<Value> {
     let source = value?.as_object().filter(|rows| rows.len() <= 4096)?;
     let mut output = Map::new();
     for (reference, rows) in source {
@@ -1026,7 +1026,8 @@ mod tests {
                 ],
                 "HKEY_CURRENT_USER\\X":[{"windows_view":"64_bit","status":"absent"}]
             }
-        })).unwrap();
+        }))
+        .unwrap();
         let facts = &report["registry_facts"];
         assert_eq!(facts.as_object().unwrap().len(), 3);
         assert_eq!(facts[php].as_array().unwrap().len(), 2);

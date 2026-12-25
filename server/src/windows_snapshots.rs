@@ -388,6 +388,14 @@ fn modern(
             .ok_or_else(|| invalid("Файловый проход не связан с сохранённым снимком."))?;
         coverage.insert("files".into(), files);
         report["software_coverage"] = Value::Object(coverage);
+        // Some file-only chunks omit the base inventory. A new observation,
+        // even an explicit empty or unavailable one, must take precedence.
+        if facts.get("registry_facts").is_none() {
+            if let Some(prior) = inventory::registry_facts(previous.get("registry_facts")) {
+                report["registry_facts"] = prior;
+                report["registry_facts_inherited"] = json!(true);
+            }
+        }
         report["updates"] = previous
             .get("updates")
             .cloned()
@@ -1079,6 +1087,10 @@ mod tests {
         let stamp = "c".repeat(64);
         let next = json!({"version": 1, "stamp": stamp, "root": 0, "frames": [{"path": "C:\\", "after": "Windows"}, {"path": "C:\\Windows", "after": ""}]});
         let mut initial = modern();
+        let name = r"HKEY_LOCAL_MACHINE\SOFTWARE\Example!Version";
+        initial["inventory"]["registry_facts"] = json!({
+            (name):[{"windows_view":"32_bit", "status":"complete", "type":"reg_sz", "value":"2.0"}]
+        });
         initial["inventory"]["software_coverage"]["files"] = json!({
             "status":"partial", "all_local_disks":true, "records":1, "files_seen":2,
             "errors":1, "access_denied":1, "failures_dropped":1,
@@ -1102,6 +1114,10 @@ mod tests {
 
         let mut continuation = modern();
         continuation["file_walk_only"] = json!(true);
+        continuation["inventory"]
+            .as_object_mut()
+            .unwrap()
+            .remove("registry_facts");
         continuation["sections"] = json!({});
         continuation["inventory"]["software_coverage"]["files"] = json!({
             "status":"complete", "all_local_disks":true, "records":1, "files_seen":3, "errors":2,
@@ -1122,6 +1138,31 @@ mod tests {
             Some(&first),
         )
         .unwrap();
+        assert_eq!(
+            second["registry_facts"],
+            initial["inventory"]["registry_facts"]
+        );
+        assert_eq!(second["registry_facts_inherited"], true);
+        for latest in [
+            json!({}),
+            json!({(name):[{"windows_view":"32_bit","status":"unavailable"}]}),
+        ] {
+            continuation["inventory"]["registry_facts"] = latest.clone();
+            let updated = super::parse(
+                &serde_json::to_vec(&continuation).unwrap(),
+                "192.0.2.13",
+                None,
+                Some("operation"),
+                Some(&first),
+            )
+            .unwrap();
+            assert!(updated.get("registry_facts_inherited").is_none());
+            if latest == json!({}) {
+                assert!(updated.get("registry_facts").is_none());
+            } else {
+                assert_eq!(updated["registry_facts"], latest);
+            }
+        }
         assert_eq!(second["file_walk"]["passes"], 2);
         assert_eq!(
             second["audit"]["sections"]["password_policy"]["status"],

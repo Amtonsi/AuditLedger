@@ -169,7 +169,13 @@ class IntegrationTests(unittest.TestCase):
                 stamp = "a" * 64
                 cursor = {"version": 1, "stamp": stamp, "root": 0,
                           "frames": [{"path": "C:\\", "after": "first.exe"}]}
-                inventory_first = {**facts,
+                registry_evidence = {
+                    r"HKEY_LOCAL_MACHINE\SOFTWARE\Example!Version": [
+                        {"windows_view": "32_bit", "status": "complete", "type": "reg_sz", "value": "2.0"},
+                        {"windows_view": "64_bit", "status": "absent"},
+                    ],
+                }
+                inventory_first = {**facts, "registry_facts": registry_evidence,
                                    "software": [{"name": "Control registration", "version": "1",
                                                  "source": "registry", "reference": "Uninstall\\Control"}],
                                    "software_coverage": {"registry": {"status": "complete", "records": 1},
@@ -235,6 +241,8 @@ class IntegrationTests(unittest.TestCase):
                 """, (project,)).fetchone()
                 with patch.dict(os.environ, {snapshot_storage.KEY_SETTING: str(storage_key)}):
                     merged = snapshot_storage.open_snapshot(snapshot)["report"]
+                self.assertEqual(merged["registry_facts"], registry_evidence)
+                self.assertTrue(merged["registry_facts_inherited"])
                 coverage = merged["software_coverage"]["files"]
                 self.assertEqual((coverage["status"], coverage["passes"], coverage["files_seen"]),
                                  ("complete", 2, 21))
