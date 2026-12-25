@@ -32,6 +32,8 @@ $definitions = @($ast.FindAll({
 }, $false))
 if ($definitions.Count -ne 4) { throw 'Cannot find the runtime launch and display functions.' }
 . ([scriptblock]::Create(($definitions.Extent.Text -join [Environment]::NewLine)))
+# Use the interpreter as a fixture for the native server process.
+$Server = (Resolve-Path -LiteralPath $Python -ErrorAction Stop).Path
 $Wizard = $true
 $wizardOutput = [IO.MemoryStream]::new()
 $cancelSignal = Join-Path $OutputDirectory 'cancel-requested'

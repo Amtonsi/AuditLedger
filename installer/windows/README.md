@@ -27,6 +27,15 @@ $assets = 'C:\Build\AuditLedger\assets'
     --cve C:\Build\data --oval ubuntu-noble --nsis C:\Build\NSIS\makensis.exe --output output/installer
 ~~~
 
+При раздельной сборке сначала добавьте к команде `--stage-only`. На этом этапе можно опустить `--nsis` и `--output`. Затем соберите установщик из подготовленного каталога.
+
+~~~powershell
+.\.venv\Scripts\python.exe installer/windows/build.py --compile-only --staging $stage `
+    --nsis C:\Build\NSIS\makensis.exe --output output/installer
+~~~
+
+Для изменения руководства, исходных каталогов или контрольных сумм повторите подготовку. Вызов с `--compile-only` использует готовое содержимое `$stage` и отклоняет новые значения `--guide`, `--oval` и контрольных сумм источников. Параметры `--stage-only` и `--compile-only` несовместимы.
+
 В результате создаются EXE и SHA‑256. Редакция CVE, происхождение OVAL и хеши стартовых данных записаны в `catalogs/manifest.json` внутри комплекта. Для распространения используйте собственную Authenticode-подпись, если она предусмотрена вашим процессом выпуска. SHA‑256 служит проверкой целостности файла.
 
 Production payload проверяется fail-closed: БДУ должна содержать не менее **100 000 записей** и занимать не менее **16 MiB**, БДА — не менее **2 500 записей** и **1 MiB**, CVE baseline — не менее **400 000 записей** и **512 MiB**. Это нижние защитные пороги против synthetic или обрезанных входов, а не привязка к дате снимка. Для БДА допускается штатный охват `selection`; охват `complete` от неё не требуется.

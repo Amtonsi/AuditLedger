@@ -269,8 +269,10 @@ def compile_setup(args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("staging", "assets", "postgres", "pg-tools", "age", "server", "worker", "bdu", "bda", "cve", "nsis", "output"):
-        parser.add_argument(f"--{name}", type=lambda value: Path(value).resolve(), required=True)
+    staging_inputs = ("assets", "postgres", "pg-tools", "age", "server", "worker", "bdu", "bda", "cve")
+    compile_inputs = ("nsis", "output")
+    for name in ("staging", *staging_inputs, *compile_inputs):
+        parser.add_argument(f"--{name}", type=lambda value: Path(value).resolve(), required=name == "staging")
     parser.add_argument("--postgres-runtime", type=lambda value: Path(value).resolve(strict=True),
                         help="Trusted directory of redistributable MinGW DLLs for PostgreSQL staging")
     parser.add_argument("--bdu-raw", action="store_true")
@@ -282,7 +284,7 @@ def main():
     parser.add_argument("--fstec-oval-sha256")
     parser.add_argument("--stage-only", action="store_true")
     parser.add_argument("--compile-only", action="store_true")
-    parser.add_argument("--guide", type=Path, default=ROOT / "docs" / "manual" / "manual.html",
+    parser.add_argument("--guide", type=Path,
                         help="Standalone HTML guide embedded in the Windows setup")
     parser.add_argument("--npcap-oem", type=Path, help="Licensed, redistributable Npcap OEM installer")
     parser.add_argument("--npcap-sha256", help="Approved SHA-256 for the supplied OEM installer")
@@ -295,6 +297,18 @@ def main():
             if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
                 parser.error("Catalog SHA-256 options require 64 hexadecimal digits.")
             setattr(args, option, value.lower())
+    if args.compile_only and args.stage_only:
+        parser.error("--compile-only and --stage-only cannot be used together.")
+    if args.compile_only and (args.oval or args.bdu_raw or args.bdu_sha256 or args.bda_sha256 or args.cve_sha256):
+        parser.error("Catalog source options and SHA-256 pins require a fresh staging run.")
+    if args.compile_only and args.guide is not None:
+        parser.error("--guide requires a fresh staging run.")
+    if args.guide is None:
+        args.guide = ROOT / "docs" / "manual" / "manual.html"
+    required = (() if args.compile_only else staging_inputs) + (() if args.stage_only else compile_inputs)
+    missing = [f"--{name}" for name in required if getattr(args, name.replace("-", "_")) is None]
+    if missing:
+        parser.error("Required for this build: " + ", ".join(missing))
     if args.postgres_runtime and (args.compile_only or not args.postgres_runtime.is_dir()):
         parser.error("--postgres-runtime requires a directory and a fresh staging run.")
     if args.fstec_oval or args.fstec_oval_sha256:

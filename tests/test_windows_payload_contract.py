@@ -4,6 +4,7 @@ import io
 import json
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 from unittest import TestCase, main, mock
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -20,11 +21,20 @@ SPEC.loader.exec_module(BUILD)
 
 class WindowsPayloadContractTests(TestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory(dir=ROOT / "target", prefix="windows-payload-contract-")
+        self.temporary = tempfile.TemporaryDirectory(prefix="windows-payload-contract-")
         self.root = Path(self.temporary.name)
 
     def tearDown(self):
-        self.temporary.cleanup()
+        # Windows may finish deleting an extracted file after its parent was
+        # enumerated. Retry only transient sharing / directory-not-empty errors.
+        for attempt in range(5):
+            try:
+                self.temporary.cleanup()
+                return
+            except OSError as error:
+                if getattr(error, "winerror", None) not in (5, 32, 145) or attempt == 4:
+                    raise
+                time.sleep(0.05 * (2 ** attempt))
 
     def test_postgres_runtime_is_independent_of_builder_path(self):
         bindir = self.root / "postgres" / "bin"
@@ -145,6 +155,39 @@ class WindowsPayloadContractTests(TestCase):
         for source in ("bdu", "bda", "cve"):
             self.assertEqual(manifest["catalogs"][source]["records"], 1)
             self.assertEqual(manifest["catalogs"][source]["sha256"], getattr(args, f"{source}_sha256"))
+
+    def test_compile_only_needs_only_staging_output_and_compiler(self):
+        argv = ["build.py", "--compile-only", "--staging", "src", "--nsis", "makensis", "--output", "out"]
+        with mock.patch.object(BUILD.sys, "argv", argv), mock.patch.object(BUILD, "stage") as stage, \
+                mock.patch.object(BUILD, "compile_setup") as compile_setup:
+            BUILD.main()
+        stage.assert_not_called()
+        compile_setup.assert_called_once()
+
+    def test_stage_only_does_not_require_a_compiler(self):
+        argv = ["build.py", "--stage-only"]
+        for name in ("staging", "assets", "postgres", "pg-tools", "age", "server", "worker", "bdu", "bda", "cve"):
+            argv.extend((f"--{name}", str(self.root / name)))
+        with mock.patch.object(BUILD.sys, "argv", argv), mock.patch.object(BUILD, "stage") as stage, \
+                mock.patch.object(BUILD, "compile_setup") as compile_setup:
+            BUILD.main()
+        stage.assert_called_once()
+        compile_setup.assert_not_called()
+
+    def test_rejects_no_op_or_unchecked_source_options(self):
+        argv = ["build.py", "--compile-only"]
+        for name in ("staging", "assets", "postgres", "pg-tools", "age", "server", "worker",
+                     "bdu", "bda", "cve", "nsis", "output"):
+            argv.extend((f"--{name}", str(self.root / name)))
+        for extra in (["--stage-only"], ["--cve-sha256", "a" * 64], ["--bdu-raw"],
+                      ["--oval", "example"], ["--guide", "new.html"]):
+            with self.subTest(extra=extra), mock.patch.object(BUILD.sys, "argv", argv + extra), \
+                    mock.patch.object(BUILD.sys, "stderr", io.StringIO()), \
+                    mock.patch.object(BUILD, "compile_setup") as compile_setup:
+                with self.assertRaises(SystemExit) as caught:
+                    BUILD.main()
+                self.assertEqual(caught.exception.code, 2)
+                compile_setup.assert_not_called()
 
     def test_cli_rejects_malformed_catalog_sha256(self):
         required = ("staging", "assets", "postgres", "pg-tools", "age", "server", "worker",
