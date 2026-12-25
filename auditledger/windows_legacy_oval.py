@@ -128,7 +128,7 @@ def evaluate(report, rows):
     _, assessment = oval_evaluator.evaluate(tostring(facts, encoding="utf-8"), tostring(definitions, encoding="utf-8"),
                                            platform="windows")
     matches = [by_definition[row["id"]] for row in assessment["results"]
-               if row["result"] == "true" and row["id"] in by_definition]
+               if oval.is_vulnerability(row) and row["result"] == "true" and row["id"] in by_definition]
     return assessment, matches
 
 

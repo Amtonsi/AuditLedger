@@ -534,7 +534,7 @@ fn compare(
                         .as_array()
                         .into_iter()
                         .flatten()
-                        .filter(|row| row["result"] == "true")
+                        .filter(|row| crate::oval::is_vulnerability(row) && row["result"] == "true")
                     {
                         increment(&mut counts, "inconclusive");
                         let mut finding = row.clone();

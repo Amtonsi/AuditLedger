@@ -86,6 +86,22 @@ class OvalTests(unittest.TestCase):
         self.assertEqual(first["references"], ["CVE-2099-0001"])
         self.assertEqual(first["tests"], [{"id": "oval:example:tst:1", "result": "true"}])
 
+    def test_inventory_and_unclassified_rows_survive_without_counting_as_findings(self):
+        control = b'<definition definition_id="oval:example:def:9" version="5" class="inventory" result="true"/>'
+        repeated = control.replace(b'result="true"', b'variable_instance="560" result="false"')
+        raw = OVAL_XML.replace(b"</definitions>", control + repeated + b"</definitions>")
+        before = oval.parse(raw)
+        rows = before["results"]
+        self.assertEqual(len(rows) + len(before["policy_results"]), before["total"])
+        self.assertEqual([(row["class"], row["instance"], row["result"]) for row in rows[-3:]],
+                         [("unclassified", "1", "true"), ("inventory", "1", "true"), ("inventory", "560", "false")])
+        self.assertEqual(before["counts"]["true"], 1)
+        self.assertEqual(before["counts"]["non_vulnerability"], 3)
+        after = oval.parse(raw.replace(control, control.replace(b'true', b'false')))
+        differences, counts = oval_compare.compare(before, after)
+        self.assertEqual(counts["resolved"], 0)
+        self.assertEqual(len(differences), 6)
+
     def test_comparison_uses_fact_times_for_reassessed_snapshots(self):
         baseline = oval.parse(OVAL_XML)
         current = oval.parse(OVAL_XML.replace(b'version="3" result="true"', b'version="3" result="false"'))

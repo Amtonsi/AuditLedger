@@ -15,6 +15,9 @@ const ORDER: &[&str] = &[
 fn by_definition(report: &Value) -> BTreeMap<(String, String), BTreeMap<String, Value>> {
     let mut grouped = BTreeMap::<(String, String), BTreeMap<String, Value>>::new();
     for row in report["results"].as_array().into_iter().flatten() {
+        if !crate::oval::is_vulnerability(row) {
+            continue;
+        }
         let key = (
             row["id"].as_str().unwrap_or("").to_owned(),
             row["instance"].as_str().unwrap_or("").to_owned(),
@@ -246,6 +249,19 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(instances.len(), 2);
         assert!(instances.iter().all(|item| item["reason"] == "missing"));
+    }
+
+    #[test]
+    fn context_rows_cannot_resolve_or_introduce_findings() {
+        for class in ["inventory", "miscellaneous", "unclassified"] {
+            let mut before = row("oval:example:def:1", "1", "1", "true");
+            before["class"] = json!(class);
+            let mut after = before.clone();
+            after["result"] = json!("false");
+            let (changes, counts) = super::compare(&report(vec![before]), &report(vec![after]));
+            assert!(changes.is_empty());
+            assert_eq!(counts.values().sum::<u64>(), 0);
+        }
     }
 
     #[test]

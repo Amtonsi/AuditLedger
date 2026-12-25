@@ -40,10 +40,28 @@
   <p>Сохранённых отчётов пока нет.</p>
   {% endif %}
 </section>
+{% macro collection_reasons(scope) %}
+  {% if scope.diagnostics %}
+    {% set d = scope.diagnostics %}
+    <p>Подтверждено отсутствие {{ d.confirmed_absent }} · неприменимо {{ d.not_applicable }}.
+      Ошибки сбора {{ d.error }} · не собрано {{ d.not_collected }} · частичные данные {{ d.partial }}.</p>
+    {% if d.mentions_absence or d.mentions_error %}
+    <p class="exchange-note">Среди ошибок сбора есть ссылки на отсутствующий объект · {{ d.mentions_absence }},
+    на другой объект с ошибкой · {{ d.mentions_error }}. Ссылки сверены с этим снимком.</p>
+    {% endif %}
+    {% if d.gaps %}
+    {% set types = {"registry":"Реестр", "file":"Файлы", "service":"Службы", "variable":"Переменные", "text":"Текст", "xml":"XML", "cmdlet":"Командлеты", "environment":"Среда", "appx":"AppX", "wmi":"WMI", "other":"Прочее"} %}
+    <p class="exchange-note">Нет данных или сбор неполный по типам объектов.
+      {% for kind, count in d.gaps.items() %}{{ types.get(kind, "Прочее") }} · {{ count }}{% if not loop.last %}, {% endif %}{% endfor %}.
+      Пропуск при сборе не подтверждает отсутствие объекта.</p>
+    {% endif %}
+  {% endif %}
+{% endmacro %}
 {% if coverage_preview %}
 <section class="panel">
   <h2>Покрытие до оценки · {{ coverage_preview.source }}</h2>
-  <p>{{ coverage_preview.available }} объектов доступны · {{ coverage_preview.incomplete }} неполны · {{ coverage_preview.missing }} отсутствуют.</p>
+  <p>{{ coverage_preview.available }} объектов доступны · {{ coverage_preview.incomplete }} неполны · {{ coverage_preview.missing }} без записи в снимке.</p>
+  {{ collection_reasons(coverage_preview) }}
   {% if coverage_preview.examples %}<details open><summary>Примеры недостающих объектов</summary>
     <ul>{% for item in coverage_preview.examples %}<li><code>{{ item.id }}</code>
       · {{ "нет в снимке" if item.status == "missing" else "неполный сбор" }}</li>{% endfor %}</ul>
@@ -160,7 +178,8 @@
     {% if selected.report.evaluation.coverage %}
       {% set scope = selected.report.evaluation.coverage %}
       <dt>Покрытие объектов OVAL</dt>
-      <dd>{{ scope.available }} доступны · {{ scope.incomplete }} неполны · {{ scope.missing }} отсутствуют
+      <dd>{{ scope.available }} доступны · {{ scope.incomplete }} неполны · {{ scope.missing }} без записи в снимке.
+      {{ collection_reasons(scope) }}
       {% if scope.examples %}<details><summary>Примеры недостающих объектов</summary>
         <ul>{% for item in scope.examples %}<li><code>{{ item.id }}</code> · {{ "нет в снимке" if item.status == "missing" else "неполный сбор" }}</li>{% endfor %}</ul>
       </details>{% endif %}</dd>
@@ -196,7 +215,11 @@
       <td>{% if row.title %}<strong>{{ row.title }}</strong><br>{% endif %}<code>{{ row.id }}</code><br>
         Версия {{ row.version }}{% if row.instance != "1" %} · экземпляр {{ row.instance }}{% endif %}
       </td>
-      <td><span class="status {{ result_labels[row.result][0] }}">{{ result_labels[row.result][1] }}</span></td>
+      <td>{% if row.get("class", "vulnerability") == "vulnerability" %}
+        <span class="status {{ result_labels[row.result][0] }}">{{ result_labels[row.result][1] }}</span>
+      {% else %}
+        <span>Вспомогательное условие · <code>{{ row["class"] }}</code></span><br><code>{{ row.result }}</code>
+      {% endif %}</td>
       <td>
         {% for ref in row.references %}<code>{{ ref }}</code>{% if not loop.last %}, {% endif %}{% endfor %}
         {% if row.tests %}

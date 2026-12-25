@@ -16,7 +16,7 @@ from reportlab.platypus import LongTable, PageBreak, Paragraph, SimpleDocTemplat
 
 from .managed_inventory import LABELS
 from .oval_export import INVALID_XML, pdf_font
-from . import endpoint_agents, managed_audit_report, report_templates, report_theme
+from . import endpoint_agents, managed_audit_report, oval, report_templates, report_theme
 
 
 COLLECTION_BANDS = (("Полный сбор", "#F4CB35"), ("Частичный сбор", "#5B5D60"), ("Без снимка", "#BBB8AC"))
@@ -48,8 +48,8 @@ def summarize(operation, snapshots, template=None):
         grouped = cves + bdu
         selected = [item for item in grouped if report_templates.selected_level(item, template)]
         probable = [item for item in linux_cpe.get("findings", ()) if report_templates.selected_level(item, template)]
-        linux_findings = [item for item in (linux_oval or {}).get("results", ()) if item.get("result") == "true"
-                          and report_templates.selected_level(item, template)]
+        linux_findings = [item for item in (linux_oval or {}).get("results", ()) if oval.is_vulnerability(item)
+                          and item.get("result") == "true" and report_templates.selected_level(item, template)]
         if "findings" in sections:
             for item in selected + linux_findings + probable:
                 identifiers = dict.fromkeys(((item.get("primary_bdu") or {}).get("id"),

@@ -42,6 +42,10 @@ class ArchiveReplayTests(TestCase):
                 path.write_bytes(text.encode())
             native = {"tests": {("oval:demo:tst:7", "2", "1"): "true"},
                       "definitions": {("oval:demo:def:1", "1", "1"): "true"}}
+            native["coverage"] = {"available": 1, "incomplete": 0, "missing": 0,
+                                  "diagnostics": {"error": 0, "not_collected": 0, "confirmed_absent": 0,
+                                                  "not_applicable": 0, "partial": 0, "gaps": {},
+                                                  "mentions_absence": 0, "mentions_error": 0}}
             with mock.patch.object(replay, "native_outcomes", return_value=native):
                 return replay.replay(*paths, Path("unit-test"))
 
@@ -53,6 +57,14 @@ class ArchiveReplayTests(TestCase):
         self.assertEqual(result["test_differences"]["examples"][0]["evidence"]["absent_reported_false"], 1)
         self.assertNotIn("do-not-export", json.dumps(result))
         self.assertNotIn("file.dll", json.dumps(result))
+
+    def test_rejects_a_report_that_loses_a_definition_during_serialization(self):
+        with mock.patch.object(replay, "report_outcomes", return_value={}):
+            with self.assertRaisesRegex(ValueError, "serialization"):
+                self.run_replay()
+        with mock.patch.object(replay.oval_evaluator, "coverage", return_value={"available": 0}):
+            with self.assertRaisesRegex(ValueError, "collection coverage"):
+                self.run_replay()
 
     def test_requires_object_binding_and_per_item_proof_for_a_conflict(self):
         for change in (
@@ -156,6 +168,67 @@ class ArchiveReplayTests(TestCase):
                 self.assertEqual(json.loads(output.read_bytes()), proof)
                 with self.assertRaises(SystemExit):
                     replay.main()
+
+    def test_collection_diagnostics_count_each_object_once(self):
+        from xml.etree.ElementTree import Element, SubElement
+        rules = Element(replay.D + "oval_definitions")
+        objects = SubElement(rules, replay.D + "objects")
+        facts = Element(replay.S + "oval_system_characteristics")
+        collected = SubElement(facts, replay.S + "collected_objects")
+        for i, (kind, flags) in enumerate([
+            ("registry", ("does not exist",)), ("registry", ("not collected", "error")),
+            ("file", ("not collected",)), ("file", ("complete", "incomplete")), ("service", ()),
+            ("file", ("not applicable",)), ("file", ("complete",)),
+        ], start=1):
+            identifier = f"oval:demo:obj:{i}"
+            SubElement(objects, replay.oval_altex.WIN_DEF + kind + "_object", id=identifier, version="1")
+            for instance, flag in enumerate(flags, start=1):
+                row = SubElement(collected, replay.S + "object", id=identifier,
+                                 variable_instance=str(instance), version="1", flag=flag)
+                if flag == "error":
+                    SubElement(row, replay.S + "message").text = "\n".join(
+                        f'Variable Processor: Object with object_ref="oval:demo:obj:{ref}" has invalid status: "{state}".'
+                        for ref, state in [(1, "does not exist"), (1, "does not exist"), (1, "error"),
+                                           (2, "error"), (100, "error"), (4, "error")])
+        result = replay.oval_evaluator.coverage(rules, facts)
+        self.assertEqual([result[k] for k in ("available", "incomplete", "missing")], [3, 3, 1])
+        self.assertEqual(result["diagnostics"], {
+            "confirmed_absent": 1, "not_applicable": 1, "error": 1, "not_collected": 1, "partial": 1,
+            "gaps": {"registry": 1, "file": 2, "service": 1}, "mentions_absence": 1, "mentions_error": 0,
+        })
+
+    def test_collection_summary_export_omits_original_messages(self):
+        from datetime import datetime, timezone
+        from auditledger import oval_export
+
+        saved = {"id": "fixture", "source_name": "offline", "asset": "192.0.2.1", "platform": "windows",
+                 "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc), "input_sha256": "e" * 64,
+                 "report": {"counts": {}, "total": 0, "results": [], "evaluation": {"coverage": {
+                     "available": 4, "incomplete": 3, "missing": 2, "examples": [{"id": "DO_NOT_EXPORT"}],
+                     "diagnostics": {"confirmed_absent": 4, "not_applicable": 0, "error": 2, "not_collected": 1,
+                                     "partial": 0, "mentions_absence": 1, "mentions_error": 1},
+                 }}}}
+        xml = oval_export.render_xml(oval_export.report_context(saved)).decode()
+        for line in ("Подтверждено отсутствие 4", "ошибки сбора 2", "На отсутствующий объект 1",
+                     "на другой объект с ошибкой 1", "2 без записи в снимке"):
+            self.assertIn(line, xml)
+        self.assertNotIn("DO_NOT_EXPORT", xml)
+
+    def test_export_separates_context_rows_from_findings_and_preserves_instance(self):
+        from datetime import datetime, timezone
+        from xml.etree import ElementTree
+        from auditledger import oval_export
+
+        saved = {"id": "fixture", "source_name": "offline", "asset": "192.0.2.1", "platform": "windows",
+                 "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc), "input_sha256": "e" * 64,
+                 "report": {"counts": {"non_vulnerability": 1}, "total": 1, "results": [
+                     {"id": "oval:test:def:1", "version": "1", "instance": "560", "class": "inventory",
+                      "result": "true", "title": "Installed product", "tests": [], "references": []}]}}
+        context = oval_export.report_context(saved)
+        self.assertEqual(context["results"], [])
+        self.assertEqual(context["supporting_results"][0]["instance"], "560")
+        item = ElementTree.fromstring(oval_export.render_xml(context)).find("results/result")
+        self.assertEqual((item.get("class"), item.get("status"), item.get("instance")), ("inventory", "true", "560"))
 
     def test_counts_an_unmatched_instance_in_both_directions(self):
         one = {("oval:demo:tst:7", "2", "1"): "true"}

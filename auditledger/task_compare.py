@@ -4,7 +4,7 @@ from collections import Counter, defaultdict
 from itertools import chain, groupby
 from uuid import UUID
 
-from . import node_sources, oval_compare, snapshot_storage, windows_audit
+from . import node_sources, oval, oval_compare, snapshot_storage, windows_audit
 from .sources.base import CatalogError
 from .topology import address_key
 
@@ -106,7 +106,7 @@ def compare(db, project_id, older, newer):
                 existing = old or new
                 if existing:
                     for row in existing["report"]["results"]:
-                        if row["result"] != "true":
+                        if not oval.is_vulnerability(row) or row["result"] != "true":
                             continue
                         counts["inconclusive"] += 1
                         findings.append({"asset": key[0], **row, "method": "OVAL", "status": "inconclusive",

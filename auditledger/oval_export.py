@@ -15,7 +15,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate
 
 from . import report_theme
-from .oval import EVALUATION_REASONS, RESULT_LABELS
+from .oval import EVALUATION_REASONS, RESULT_LABELS, is_vulnerability
 
 
 MEDIA_TYPES = {"pdf": "application/pdf", "xml": "application/xml", "html": "text/html"}
@@ -32,6 +32,7 @@ def report_context(saved):
     report = saved["report"]
     evaluation = report.get("evaluation") or {}
     coverage = evaluation.get("coverage")
+    details = (coverage or {}).get("diagnostics")
     signature = evaluation.get("signature") or {}
     collector = saved.get("collector_evidence") or {}
     mode = evaluation.get("mode", "")
@@ -58,7 +59,15 @@ def report_context(saved):
         ("supplemental_facts", "Собрано дополнительных фактов",
          f"{targeted['collected']} из {targeted['requested']}" if targeted else None),
         ("coverage", "Покрытие объектов OVAL", f"{coverage['available']} доступны · "
-         f"{coverage['incomplete']} неполны · {coverage['missing']} отсутствуют" if coverage else None),
+         f"{coverage['incomplete']} неполны · {coverage['missing']} без записи в снимке" if coverage else None),
+        ("object_statuses", "Результаты сбора",
+         f"Подтверждено отсутствие {details.get('confirmed_absent', 0)} · неприменимо {details.get('not_applicable', 0)} · "
+         f"ошибки сбора {details.get('error', 0)} · не собрано {details.get('not_collected', 0)} · "
+         f"частичные данные {details.get('partial', 0)}" if details else None),
+        ("object_links", "Ссылки в сообщениях об ошибках",
+         f"На отсутствующий объект {details.get('mentions_absence', 0)} · "
+         f"на другой объект с ошибкой {details.get('mentions_error', 0)}"
+         if details and (details.get("mentions_absence") or details.get("mentions_error")) else None),
         ("signature_algorithm", "Алгоритм проверенной подписи", signature.get("algorithm")),
         ("signature_key_bits", "Размер ключа подписи, бит", signature.get("key_bits")),
         ("spki_sha256", "SHA-256 открытого ключа", signature.get("spki_sha256")),
@@ -80,7 +89,9 @@ def report_context(saved):
         "metadata": [(key, label, str(value)) for key, label, value in metadata if value not in (None, "")],
         "total": report["total"],
         "counts": [(key, label, counts[key]) for key, label in count_labels.items() if counts.get(key)],
-        "results": sorted(report["results"], key=lambda row: row["result"] != "true"),
+        "results": sorted((row for row in report["results"] if is_vulnerability(row)),
+                          key=lambda row: row["result"] != "true"),
+        "supporting_results": [row for row in report["results"] if not is_vulnerability(row)],
         "policy_results": report.get("policy_results", []),
         "labels": labels,
         "reasons": EVALUATION_REASONS,
@@ -96,9 +107,11 @@ def render_xml(report):
     for key, _, value in report["counts"]:
         SubElement(counts, "count", status=key).text = str(value)
     results = SubElement(root, "results")
-    for row in report["results"]:
+    for row in (*report["results"], *report.get("supporting_results", ())):
         result = SubElement(results, "result", id=row["id"], version=row["version"], instance=row["instance"],
                             status=row["result"])
+        if not is_vulnerability(row):
+            result.set("class", INVALID_XML.sub("\ufffd", row["class"]))
         if row["title"]:
             SubElement(result, "title").text = INVALID_XML.sub("\ufffd", row["title"])
         for identifier in row["references"]:
@@ -178,6 +191,11 @@ def pdf_story(report):
             if description:
                 criterion += f" · {description}"
             story.append(Paragraph(escape(criterion), detail))
+    if report.get("supporting_results"):
+        story.append(Paragraph("Вспомогательные определения OVAL", section))
+        for row in report["supporting_results"]:
+            source = f"{row['id']} · версия {row['version']} · экземпляр {row['instance']}"
+            story.append(Paragraph(escape(f"{source} · {row['class']} · {row['result']}"), base))
     if report["policy_results"]:
         story.append(Paragraph("Исправления и конфигурация", section))
         for row in report["policy_results"]:

@@ -3,6 +3,8 @@
 from collections import Counter, defaultdict
 from datetime import datetime
 
+from .oval import is_vulnerability
+
 
 LABELS = {
     "introduced": ("detected", "Появилось"),
@@ -32,6 +34,8 @@ REASONS = {
 def by_definition(report):
     grouped = defaultdict(dict)
     for row in report["results"]:
+        if not is_vulnerability(row):
+            continue
         grouped[row["id"], row["instance"]][row["version"]] = row
     return grouped
 

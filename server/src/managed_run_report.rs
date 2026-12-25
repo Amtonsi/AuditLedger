@@ -346,7 +346,8 @@ fn summarize(
             .into_iter()
             .flatten()
             .filter(|item| {
-                item.get("result").and_then(Value::as_str) == Some("true")
+                crate::oval::is_vulnerability(item)
+                    && item.get("result").and_then(Value::as_str) == Some("true")
                     && selected_level(item, template)
             })
             .cloned()

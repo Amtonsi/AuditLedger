@@ -220,7 +220,19 @@ def native_outcomes(executable, facts, rules):
             if row[3] not in oval.RESULT_LABELS:
                 raise ValueError("Invalid native outcome")
             insert(index, index_key(kind, *row[:3]), row[3])
+    rows["coverage"] = data["coverage"]
     return rows
+
+
+def report_outcomes(characteristics, definitions):
+    """Run the XML serializer and normal report parser, including policy results."""
+    payload, _ = oval_evaluator.recorded_results(characteristics, definitions, "AuditLedger Windows OVAL")
+    parsed = oval.parse(payload, definitions)
+    actual = {}
+    for kind in ("results", "policy_results"):
+        for row in parsed[kind]:
+            insert(actual, index_key("definitions", row["id"], row["version"], row["instance"]), row["result"])
+    return actual
 
 
 def summarize(expected, actual):
@@ -356,6 +368,12 @@ def replay(definitions, facts, results, native_test, snapshot=None):
     native = native_outcomes(native_test, facts_bytes, rules_bytes)
     engine = oval_altex.Evaluation(rules, characteristics)
     python = outcomes(engine)
+    coverage = oval_evaluator.coverage(rules, characteristics)
+    coverage.pop("examples", None)
+    if coverage != native["coverage"]:
+        raise ValueError("Rust and Python disagree about collection coverage")
+    if report_outcomes(characteristics, rules) != python["definitions"]:
+        raise ValueError("Report changed definition outcomes during serialization")
     comparison = {}
     for label, first, second in (("reference_python", archived, python), ("reference_rust", archived, native),
                                  ("python_rust", python, native)):
@@ -366,7 +384,8 @@ def replay(definitions, facts, results, native_test, snapshot=None):
     timestamp = characteristics.findtext(f"{S}generator/{C}timestamp")
     report = {"schema": "auditledger.oval-replay/1", "rules_sha256": sha(rules_bytes),
             "facts_sha256": sha(facts_bytes), "reference_sha256": reference_hash,
-            "same_rule_content": True, "same_fact_content": True,
+            "same_rule_content": True, "same_fact_content": True, "coverage": coverage,
+            "report_round_trip": {"python": True, "rust": "diagnostics" in coverage},
             "generator_timestamp_equal": timestamp == archived["timestamp"] if timestamp and archived["timestamp"] else None,
             "definitions": len(archived["definitions"]), "tests": len(archived["tests"]),
             "exact": exact, "comparisons": comparison,

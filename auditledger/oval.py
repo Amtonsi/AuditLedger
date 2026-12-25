@@ -117,6 +117,11 @@ def system_metadata(info):
     }
 
 
+def is_vulnerability(row):
+    """Stored vulnerability results historically have no explicit class."""
+    return row.get("class", "vulnerability") == "vulnerability"
+
+
 def parse(data, definitions_root=None):
     if not 0 < len(data) <= MAX_RESULTS_FILE:
         raise CatalogError("Файл OVAL Results пуст или превышает 16 МиБ.")
@@ -153,8 +158,6 @@ def parse(data, definitions_root=None):
         classified = classified or details.get("class")
         if classified != "vulnerability":
             counts["non_vulnerability" if classified else "unclassified"] += 1
-            if classified not in POLICY_CLASSES:
-                continue
         else:
             counts[result] += 1
         tests = []
@@ -168,6 +171,8 @@ def parse(data, definitions_root=None):
             "id": identifier, "version": version, "instance": instance, "result": result,
             "title": details.get("title", ""), "references": details.get("references", []), "tests": tests,
         }
+        if classified != "vulnerability":
+            row["class"] = classified or "unclassified"
         if result == "true":
             row.update({field: details[field] for field in ("description", "remediation", "severity", "cvss", "products")
                         if field in details})

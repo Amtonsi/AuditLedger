@@ -5,7 +5,7 @@ import re
 import tempfile
 from pathlib import Path
 
-from . import managed_run_report, pipeline_report, protected_files, report_templates, snapshot_storage, task_compare
+from . import managed_run_report, oval, pipeline_report, protected_files, report_templates, snapshot_storage, task_compare
 from .sources.base import CatalogError
 
 
@@ -54,7 +54,7 @@ def pipeline_findings(db, saved, template):
             continue
         rows.extend((asset, ", ".join(item.get("references", ())) or item["id"], item.get("title", ""),
                      report_templates.SEVERITIES[report_templates.severity_level(item)])
-                    for item in report["report"]["results"] if item["result"] == "true"
+                    for item in report["report"]["results"] if oval.is_vulnerability(item) and item["result"] == "true"
                     and report_templates.selected_level(item, template))
     severity_rank = {label: rank for rank, label in enumerate(report_templates.SEVERITIES.values())}
     return sorted(rows, key=lambda row: (severity_rank[row[3]], *row[:3]))

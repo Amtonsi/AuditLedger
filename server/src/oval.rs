@@ -426,6 +426,12 @@ fn definition_metadata(
     Ok(records)
 }
 
+/// Historical vulnerability rows omit the class. New unclassified rows must
+/// remain explicit so downstream consumers never promote them to findings.
+pub(crate) fn is_vulnerability(row: &Value) -> bool {
+    row.get("class").map_or(true, |class| class == "vulnerability")
+}
+
 pub(crate) fn parse(data: &[u8], definitions: Option<&[u8]>) -> Result<Value, AuthError> {
     let root = document(
         data,
@@ -546,8 +552,9 @@ pub(crate) fn parse(data: &[u8], definitions: Option<&[u8]>) -> Result<Value, Au
         );
         row.insert("references".into(), details["references"].clone());
         row.insert("tests".into(), json!(tests));
-        if !classified.is_empty() && classified != "vulnerability" {
-            row.insert("class".into(), json!(classified));
+        if classified != "vulnerability" {
+            let kind = if classified.is_empty() { "unclassified" } else { classified };
+            row.insert("class".into(), json!(kind));
         }
         if result == "true" {
             for field in ["description", "remediation", "severity", "cvss", "products"] {
@@ -800,6 +807,10 @@ mod tests {
             json!([{"id": "oval:example:tst:1", "result": "true"}])
         );
         assert_eq!(report["policy_results"][0]["class"], "patch");
+        let unclassified = report["results"].as_array().unwrap().last().unwrap();
+        assert_eq!(unclassified["class"], "unclassified");
+        assert!(!super::is_vulnerability(unclassified));
+        assert!(super::is_vulnerability(first));
     }
 
     #[test]

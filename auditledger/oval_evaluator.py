@@ -48,22 +48,82 @@ def characteristics_document(data):
                             "Файл узла должен содержать OVAL System Characteristics без внешних включений.")
 
 
+_DEPENDENCY = re.compile(
+    r'Variable Processor: Object with object_ref="(oval:[A-Za-z0-9_.-]{1,110}:obj:[1-9][0-9]{0,17})" '
+    r'has invalid status: "(does not exist|error)"\.'
+)
+
+
+def collection_links(objects, flags):
+    # Only count links corroborated by the export. Never pass a collector's
+    # text into an OVAL decision or render it in the report.
+    status = {}
+    for (identifier, _), states in flags.items():
+        status[identifier] = next(iter(states)) if len(states) == 1 and identifier not in status else None
+    links = defaultdict(set)
+    for row in objects:
+        if row.get("flag") != "error":
+            continue
+        for message in row.findall("s:message", oval.NS):
+            for line in (message.text or "").splitlines():
+                match = _DEPENDENCY.fullmatch(line.strip())
+                if match and match[1] != row.get("id") and status.get(match[1]) == match[2]:
+                    links[(row.get("id"), row.get("version"))].add(match[2])
+    return links
+
+
+def gap_kind(name):
+    return {
+        "registry_object": "registry", "file_object": "file", "service_object": "service",
+        "variable_object": "variable", "textfilecontent54_object": "text",
+        "textfilecontent_object": "text", "xmlfilecontent_object": "xml",
+        "cmdlet_object": "cmdlet", "environmentvariable_object": "environment",
+        "environmentvariable58_object": "environment", "appxapplication_object": "appx",
+        "wmi57_object": "wmi",
+    }.get(name, "other")
+
+
 def coverage(definitions, characteristics):
     objects = characteristics.findall("s:collected_objects/s:object", oval.NS)
     flags = defaultdict(set)
     for row in objects:
         flags[(row.get("id"), row.get("version"))].add(row.get("flag"))
     counts, missing = Counter(), []
+    reasons = dict.fromkeys(("confirmed_absent", "not_applicable", "error", "not_collected", "partial",
+                             "mentions_absence", "mentions_error"), 0)
+    links = collection_links(objects, flags)
+    gaps = Counter()
+    windows = False
     for obj in definitions.findall("d:objects/*", oval.NS):
+        windows |= obj.tag.startswith(oval_altex.WIN_DEF)
         identity = (obj.get("id"), obj.get("version"))
         statuses = flags.get(identity)
         status = "missing" if not statuses else ("available" if statuses <= {
             "complete", "does not exist", "not applicable"} else "incomplete")
         counts[status] += 1
+        # Count once per definition object, including when several variable
+        # instances failed differently. Explicit errors take precedence.
+        if status != "available":
+            gaps[gap_kind(obj.tag.rsplit("}", 1)[-1])] += 1
+        if status == "incomplete":
+            reason = "error" if "error" in statuses else (
+                "not_collected" if "not collected" in statuses else "partial")
+            reasons[reason] += 1
+            if reason == "error":
+                linked = links.get(identity, ())
+                reasons["mentions_absence"] += int("does not exist" in linked)
+                reasons["mentions_error"] += int("error" in linked)
+        elif statuses == {"does not exist"}:
+            reasons["confirmed_absent"] += 1
+        elif statuses == {"not applicable"}:
+            reasons["not_applicable"] += 1
         if status != "available" and len(missing) < 100:
             missing.append({"id": identity[0], "version": identity[1], "status": status})
-    return {"available": counts["available"], "incomplete": counts["incomplete"],
-            "missing": counts["missing"], "examples": missing}
+    summary = {"available": counts["available"], "incomplete": counts["incomplete"],
+               "missing": counts["missing"], "examples": missing}
+    if windows:
+        summary["diagnostics"] = {**reasons, "gaps": dict(sorted(gaps.items()))}
+    return summary
 
 
 def compact_directives(definitions):

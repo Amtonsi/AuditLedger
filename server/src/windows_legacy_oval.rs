@@ -322,7 +322,7 @@ pub(crate) fn evaluate(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|row| row["result"] == "true")
+        .filter(|row| crate::oval::is_vulnerability(row) && row["result"] == "true")
         .filter_map(|row| by_definition.get(row["id"].as_str().unwrap_or("")).cloned())
         .collect();
     Ok((Some(assessment), matches))

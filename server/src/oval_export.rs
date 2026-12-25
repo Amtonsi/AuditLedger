@@ -239,12 +239,36 @@ pub(crate) fn report_context(saved: &Value) -> Result<Value, AuthError> {
             "coverage",
             "Покрытие объектов OVAL",
             Some(format!(
-                "{} доступны · {} неполны · {} отсутствуют",
+                "{} доступны · {} неполны · {} без записи в снимке",
                 coverage["available"].as_u64().unwrap_or(0),
                 coverage["incomplete"].as_u64().unwrap_or(0),
                 coverage["missing"].as_u64().unwrap_or(0)
             )),
         );
+        if let Some(d) = coverage.get("diagnostics").and_then(Value::as_object) {
+            let count = |key: &str| d.get(key).and_then(Value::as_u64).unwrap_or(0);
+            metadata_row(
+                &mut metadata,
+                "object_statuses",
+                "Результаты сбора",
+                Some(format!(
+                    "Подтверждено отсутствие {} · неприменимо {} · ошибки сбора {} · не собрано {} · частичные данные {}",
+                    count("confirmed_absent"), count("not_applicable"), count("error"),
+                    count("not_collected"), count("partial")
+                )),
+            );
+            if count("mentions_absence") > 0 || count("mentions_error") > 0 {
+                metadata_row(
+                    &mut metadata,
+                    "object_links",
+                    "Ссылки в сообщениях об ошибках",
+                    Some(format!(
+                        "На отсутствующий объект {} · на другой объект с ошибкой {}",
+                        count("mentions_absence"), count("mentions_error")
+                    )),
+                );
+            }
+        }
     }
 
     let labels_value = crate::reports::result_labels();
@@ -273,11 +297,17 @@ pub(crate) fn report_context(saved: &Value) -> Result<Value, AuthError> {
             counts.push(json!([key, label, count]));
         }
     }
-    let mut results = report["results"].as_array().cloned().unwrap_or_default();
+    let (mut results, supporting): (Vec<_>, Vec<_>) = report["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .cloned()
+        .partition(crate::oval::is_vulnerability);
     results.sort_by_key(|row| row["result"].as_str() != Some("true"));
     Ok(json!({
         "id": saved["id"], "title": format!("Отчёт OVAL · {}", saved["asset"].as_str().unwrap_or("")),
         "metadata": metadata, "total": report["total"], "counts": counts, "results": results,
+        "supporting_results": supporting,
         "policy_results": report["policy_results"].as_array().cloned().unwrap_or_default(),
         "packages": report["packages"].as_array().cloned().unwrap_or_default(),
         "labels": Value::Object(labels), "reasons": crate::reports::evaluation_reasons(),
@@ -341,14 +371,23 @@ pub(crate) fn render_xml(report: &Value) -> Result<Vec<u8>, AuthError> {
         );
     }
     output.push_str("</counts><results>");
-    for row in report["results"].as_array().into_iter().flatten() {
+    for row in ["results", "supporting_results"]
+        .into_iter()
+        .flat_map(|key| report[key].as_array().into_iter().flatten())
+    {
+        let class = if crate::oval::is_vulnerability(row) {
+            String::new()
+        } else {
+            format!(" class=\"{}\"", escaped(row["class"].as_str().unwrap_or("unclassified")))
+        };
         let _ = write!(
             output,
-            "<result id=\"{}\" version=\"{}\" instance=\"{}\" status=\"{}\">",
+            "<result id=\"{}\" version=\"{}\" instance=\"{}\" status=\"{}\"{}>",
             escaped(row["id"].as_str().unwrap_or("")),
             escaped(row["version"].as_str().unwrap_or("")),
             escaped(row["instance"].as_str().unwrap_or("")),
-            escaped(row["result"].as_str().unwrap_or(""))
+            escaped(row["result"].as_str().unwrap_or("")),
+            class
         );
         for field in ["title", "description", "remediation", "severity", "cvss"] {
             if let Some(value) = row[field].as_str().filter(|value| !value.is_empty()) {
@@ -560,6 +599,19 @@ fn pdf_story(report: &Value) -> Vec<(PdfStyle, String)> {
                     } else {
                         format!(" · {explanation}")
                     }
+                ),
+            ));
+        }
+    }
+    if let Some(rows) = report["supporting_results"].as_array().filter(|rows| !rows.is_empty()) {
+        story.push((PdfStyle::Section, "Вспомогательные определения OVAL".into()));
+        for row in rows {
+            let value = |key: &str| row[key].as_str().unwrap_or("");
+            story.push((
+                PdfStyle::Body,
+                format!(
+                    "{} · версия {} · экземпляр {} · {} · {}",
+                    value("id"), value("version"), value("instance"), value("class"), value("result")
                 ),
             ));
         }
@@ -868,6 +920,26 @@ mod tests {
     }
 
     #[test]
+    fn exporting_context_preserves_class_and_instance_without_claiming_a_vulnerability() {
+        let mut saved = saved();
+        let row = &mut saved["report"]["results"][0];
+        row["class"] = json!("inventory");
+        row["instance"] = json!("560");
+        saved["report"]["counts"] = json!({"non_vulnerability":1});
+        let report = report_context(&saved).unwrap();
+        assert_eq!(report["results"], json!([]));
+        assert_eq!(report["supporting_results"][0]["class"], "inventory");
+        let xml = String::from_utf8(render_xml(&report).unwrap()).unwrap();
+        assert!(xml.contains("instance=\"560\" status=\"true\" class=\"inventory\""));
+        let html = String::from_utf8(render_html(&report).unwrap()).unwrap();
+        assert!(html.contains("Вспомогательные определения OVAL"));
+        assert!(!html.contains("Условие уязвимости выполнено"));
+        let story = pdf_story(&report);
+        assert!(story.iter().any(|(_, line)| line.contains("560 · inventory · true")));
+        assert!(!story.iter().any(|(_, line)| line.contains("Условие уязвимости выполнено")));
+    }
+
+    #[test]
     fn html_export_handles_missing_and_empty_packages() {
         for packages in [None, Some(json!([]))] {
             let mut saved = saved();
@@ -900,6 +972,27 @@ mod tests {
         assert!(!html.contains("QA <package> & Co"));
         assert!(!html.contains("<script>alert(1)</script>"));
         assert!(!html.contains("x86_64 & <qa>"));
+    }
+
+    #[test]
+    fn coverage_export_keeps_counts_without_collector_messages() {
+        let mut snapshot = saved();
+        snapshot["report"]["evaluation"] = json!({"coverage":{
+            "available":4,"incomplete":3,"missing":2,
+            "examples":[{"id":"DO_NOT_EXPORT_RAW_MESSAGE"}],
+            "diagnostics":{"confirmed_absent":4,"not_applicable":0,"error":2,
+                           "not_collected":1,"partial":0,"mentions_absence":1,"mentions_error":1}
+        }});
+        let context = report_context(&snapshot).unwrap();
+        for bytes in [render_html(&context).unwrap(), render_xml(&context).unwrap()] {
+            let text = String::from_utf8(bytes).unwrap();
+            assert!(text.contains("Подтверждено отсутствие 4"));
+            assert!(text.contains("ошибки сбора 2"));
+            assert!(text.contains("На отсутствующий объект 1"));
+            assert!(text.contains("на другой объект с ошибкой 1"));
+            assert!(text.contains("2 без записи в снимке"));
+            assert!(!text.contains("DO_NOT_EXPORT_RAW_MESSAGE"));
+        }
     }
 
     #[test]

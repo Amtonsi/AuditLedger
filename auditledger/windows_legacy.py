@@ -98,7 +98,8 @@ def parse_capture(raw, *, assess_applications=False, oval_definitions=None, oval
         _, external = oval_evaluator.evaluate(facts, rules, platform="windows")
         oval.validate_node(external, "windows", expected_hostname=inventory["host"])
         inventory["external_oval"] = {
-            **external, "findings": [row for row in external["results"] if row["result"] == "true"],
+            **external, "findings": [row for row in external["results"]
+                                      if oval.is_vulnerability(row) and row["result"] == "true"],
         }
     inventory["assessment"] = {"os": "not_evaluated", "applications": "not_run"}
     if assess_applications:

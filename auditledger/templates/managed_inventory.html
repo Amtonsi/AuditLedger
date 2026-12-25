@@ -140,6 +140,20 @@
     <ul class="clean">{% for part in assessment.evaluation.parts %}
       {% if part.coverage %}<li><strong>{{ part.profile }}</strong> · Доступно {{ part.coverage.available }},
         неполных {{ part.coverage.incomplete }}, нет в снимке {{ part.coverage.missing }}.
+        {% if part.coverage.diagnostics %}
+        {% set d = part.coverage.diagnostics %}
+        <br>Подтверждено отсутствие {{ d.confirmed_absent }} · неприменимо {{ d.not_applicable }}.
+        Ошибки сбора {{ d.error }} · не собрано {{ d.not_collected }} · частичные данные {{ d.partial }}.
+        {% if d.mentions_absence or d.mentions_error %}
+        <p class="exchange-note">Среди ошибок сбора есть ссылки на отсутствующий объект · {{ d.mentions_absence }},
+        на другой объект с ошибкой · {{ d.mentions_error }}. Ссылки сверены с этим снимком.</p>
+        {% endif %}
+        {% if d.gaps %}
+        {% set types = {"registry":"Реестр", "file":"Файлы", "service":"Службы", "variable":"Переменные", "text":"Текст", "xml":"XML", "cmdlet":"Командлеты", "environment":"Среда", "appx":"AppX", "wmi":"WMI", "other":"Прочее"} %}
+        <br>Нет данных или сбор неполный по типам объектов.
+        {% for kind, count in d.gaps.items() %}{{ types.get(kind, "Прочее") }} · {{ count }}{% if not loop.last %}, {% endif %}{% endfor %}.
+        {% endif %}
+        {% endif %}
         {% if part.reassigned_instances %}Повторяющихся определений с новым номером · {{ part.reassigned_instances }}.
         Исходные номера и части каталога сохранены.{% endif %}
         {% if part.rules_sha256 %}<br>SHA-256 правил · <code>{{ part.rules_sha256 }}</code>{% endif %}
@@ -156,7 +170,7 @@
   <details open><summary>Аудит пакетов Linux · {{ results.profile }}</summary>
     <p>{{ scope.available }} объектов доступны · {{ scope.incomplete }} неполны · {{ scope.missing }} отсутствуют.</p>
     <p>Условие уязвимости выполнено для {{ results.counts.get('true', 0) }} правил.</p>
-    <ul>{% for row in results.results if row.result == 'true' %}
+    <ul>{% for row in results.results if row.result == 'true' and row.get('class', 'vulnerability') == 'vulnerability' %}
       <li>{{ row.title or row.id }} · {{ row.references | join(", ") or row.id }}</li>
     {% endfor %}</ul>
   </details>

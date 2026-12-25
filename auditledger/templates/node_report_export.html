@@ -88,6 +88,17 @@
     <p>В отчёте нет результатов класса «уязвимость».</p>
     {% endfor %}
   </section>
+  {% if supporting_results %}<section>
+    <h2>Вспомогательные определения OVAL</h2>
+    <p>Здесь показаны результаты инвентаризации и другие условия. Они не входят в число уязвимостей.</p>
+    <table>
+      <thead><tr><th>Определение</th><th>Версия</th><th>Экземпляр</th><th>Класс</th><th>Результат</th></tr></thead>
+      <tbody>{% for row in supporting_results %}
+        <tr><td>{{ row.title or row.id }}{% if row.title %}<br><code>{{ row.id }}</code>{% endif %}</td>
+          <td>{{ row.version }}</td><td>{{ row.instance }}</td><td>{{ row["class"] }}</td><td>{{ row.result }}</td></tr>
+      {% endfor %}</tbody>
+    </table>
+  </section>{% endif %}
   {% if policy_results %}<section>
     <h2>Исправления и конфигурация</h2>
     {% for row in policy_results %}<article>

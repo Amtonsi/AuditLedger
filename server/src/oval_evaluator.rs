@@ -51,6 +51,34 @@ fn oscap() -> Option<PathBuf> {
     None
 }
 
+fn gap_kind(name: &str) -> &'static str {
+    match name {
+        "registry_object" => "registry",
+        "file_object" => "file",
+        "service_object" => "service",
+        "variable_object" => "variable",
+        "textfilecontent54_object" | "textfilecontent_object" => "text",
+        "xmlfilecontent_object" => "xml",
+        "cmdlet_object" => "cmdlet",
+        "environmentvariable_object" | "environmentvariable58_object" => "environment",
+        "appxapplication_object" => "appx",
+        "wmi57_object" => "wmi",
+        _ => "other",
+    }
+}
+
+// Messages can explain a flag, but must never decide an OVAL result.
+// Check each link against the same document, reject self references and
+// ambiguous versions, and never display the original collector message.
+fn linked_flags<'a>(text: &'a str, source: &str, status: &BTreeMap<&str, Option<&str>>) -> Option<&'a str> {
+    let suffix = text.trim().strip_prefix("Variable Processor: Object with object_ref=\"")?;
+    let (id, value) = suffix.split_once("\" has invalid status: \"")?;
+    let flag = value.strip_suffix("\".")?;
+    (matches!(flag, "does not exist" | "error")
+        && source != id && oval::valid_id(id, "obj")
+        && status.get(id).copied().flatten() == Some(flag)).then_some(flag)
+}
+
 pub(crate) fn coverage(definitions: &XmlNode, characteristics: &XmlNode) -> Value {
     let mut flags = BTreeMap::<(String, String), BTreeSet<String>>::new();
     if let Some(objects) = characteristics.child(oval::CHARACTERISTICS_NS, "collected_objects") {
@@ -64,15 +92,43 @@ pub(crate) fn coverage(definitions: &XmlNode, characteristics: &XmlNode) -> Valu
                 .insert(row.attribute("flag").to_owned());
         }
     }
+    let mut status_by_id = BTreeMap::new();
+    for ((id, _), states) in &flags {
+        let single = if states.len() == 1 { states.first().map(String::as_str) } else { None };
+        status_by_id.entry(id.as_str()).and_modify(|existing| *existing = None).or_insert(single);
+    }
+    let mut links = BTreeMap::<(&str, &str), BTreeSet<&str>>::new();
+    if let Some(objects) = characteristics.child(oval::CHARACTERISTICS_NS, "collected_objects") {
+        for row in objects.children(oval::CHARACTERISTICS_NS, "object") {
+            if row.attribute("flag") != "error" {
+                continue;
+            }
+            let key = (row.attribute("id"), row.attribute("version"));
+            for message in row.children(oval::CHARACTERISTICS_NS, "message") {
+                for line in message.text.lines() {
+                    if let Some(flag) = linked_flags(line, key.0, &status_by_id) {
+                        links.entry(key).or_default().insert(flag);
+                    }
+                }
+            }
+        }
+    }
+    let (mut mentions_absence, mut mentions_error) = (0u64, 0u64);
     let mut counts = BTreeMap::<&str, u64>::new();
     let mut examples = Vec::new();
+    let mut windows = false;
+    let mut gaps = BTreeMap::<&str, u64>::new();
+    let (mut absent, mut not_applicable) = (0u64, 0u64);
+    let (mut errors, mut not_collected, mut partial) = (0u64, 0u64, 0u64);
     if let Some(objects) = definitions.child(oval::DEFINITIONS_NS, "objects") {
         for object in &objects.children {
             let identity = (
                 object.attribute("id").to_owned(),
                 object.attribute("version").to_owned(),
             );
-            let status = match flags.get(&identity) {
+            windows |= object.namespace == "http://oval.mitre.org/XMLSchema/oval-definitions-5#windows";
+            let observed = flags.get(&identity);
+            let status = match observed {
                 None => "missing",
                 Some(statuses)
                     if statuses.iter().all(|flag| {
@@ -87,14 +143,45 @@ pub(crate) fn coverage(definitions: &XmlNode, characteristics: &XmlNode) -> Valu
                 _ => "incomplete",
             };
             *counts.entry(status).or_default() += 1;
+            if status != "available" {
+                *gaps.entry(gap_kind(&object.name)).or_default() += 1;
+            }
+            // Count once per object. An error in one instance must not be
+            // hidden by a successful or uncollected sibling.
+            if let Some(states) = observed {
+                match status {
+                    "incomplete" if states.contains("error") => {
+                        errors += 1;
+                        if let Some(dependencies) = links.get(&(identity.0.as_str(), identity.1.as_str())) {
+                            mentions_absence += u64::from(dependencies.contains("does not exist"));
+                            mentions_error += u64::from(dependencies.contains("error"));
+                        }
+                    }
+                    "incomplete" if states.contains("not collected") => not_collected += 1,
+                    "incomplete" => partial += 1,
+                    _ if states.len() == 1 && states.contains("does not exist") => absent += 1,
+                    _ if states.len() == 1 && states.contains("not applicable") => not_applicable += 1,
+                    _ => {}
+                }
+            }
             if status != "available" && examples.len() < 100 {
                 examples.push(json!({"id": identity.0, "version": identity.1, "status": status}));
             }
         }
     }
-    json!({"available": counts.get("available").copied().unwrap_or(0),
-           "incomplete": counts.get("incomplete").copied().unwrap_or(0),
-           "missing": counts.get("missing").copied().unwrap_or(0), "examples": examples})
+    let mut summary = json!({
+        "available": counts.get("available").copied().unwrap_or(0),
+        "incomplete": counts.get("incomplete").copied().unwrap_or(0),
+        "missing": counts.get("missing").copied().unwrap_or(0), "examples": examples
+    });
+    if windows {
+        summary["diagnostics"] = json!({
+            "confirmed_absent":absent, "not_applicable":not_applicable,
+            "error":errors, "not_collected":not_collected, "partial":partial, "gaps":gaps,
+            "mentions_absence":mentions_absence, "mentions_error":mentions_error
+        });
+    }
+    summary
 }
 
 pub(crate) fn remove_custom_items(facts: &mut XmlNode) -> bool {
@@ -488,6 +575,49 @@ mod tests {
             64
         );
         assert_eq!(report["evaluation"]["coverage"]["available"], 1);
+    }
+
+    #[test]
+    fn windows_collection_reasons_keep_absence_and_gaps_separate() {
+        let mut rule_xml = String::new();
+        let mut observed = String::new();
+        for (i, (name, flags)) in [
+            ("registry", &["does not exist"][..]),
+            ("registry", &["error", "not collected"][..]),
+            ("file", &["not collected"][..]),
+            ("file", &["complete", "incomplete"][..]),
+            ("service", &[][..]),
+            ("file", &["not applicable"][..]),
+            ("file", &["complete"][..]),
+        ].into_iter().enumerate() {
+            let id = format!("oval:fixture:obj:{}", i + 2);
+            rule_xml.push_str(&format!(r#"<w:{name}_object id="{id}" version="1"/>"#));
+            for (instance, flag) in flags.iter().enumerate() {
+                observed.push_str(&format!(
+                    r#"<object id="{id}" version="1" variable_instance="{}" flag="{flag}"><message>Variable Processor: Object with object_ref="oval:fixture:obj:2" has invalid status: "does not exist".
+Variable Processor: Object with object_ref="oval:fixture:obj:2" has invalid status: "does not exist".
+Variable Processor: Object with object_ref="oval:fixture:obj:2" has invalid status: "error".
+Variable Processor: Object with object_ref="oval:fixture:obj:3" has invalid status: "error".</message></object>"#,
+                    instance + 1
+                ));
+            }
+        }
+        let rules = crate::oval::document(
+            RULES.replace("</objects>", &format!("{rule_xml}</objects>")).as_bytes(),
+            crate::oval::MAX_DEFINITIONS_FILE, "rules",
+        ).unwrap();
+        let facts = crate::oval::document(
+            FACTS.replace("</collected_objects>", &format!("{observed}</collected_objects>")).as_bytes(),
+            crate::oval::MAX_RESULTS_FILE, "facts",
+        ).unwrap();
+        let coverage = super::coverage(&rules, &facts);
+        assert_eq!(coverage["available"], 4);
+        assert_eq!(coverage["missing"], 1);
+        assert_eq!(coverage["incomplete"], 3);
+        assert_eq!(coverage["diagnostics"], serde_json::json!({
+            "confirmed_absent":1, "not_applicable":1, "error":1, "not_collected":1, "partial":1,
+            "gaps":{"registry":1,"file":2,"service":1},"mentions_absence":1,"mentions_error":0
+        }));
     }
 
     #[test]

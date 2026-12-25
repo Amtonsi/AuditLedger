@@ -522,6 +522,12 @@ mod tests {
 
     #[test]
     fn renders_snapshot_oval_coverage_and_missing_facts_warning_without_raw_registry_data() {
+        let summary = serde_json::json!({
+            "available":47, "incomplete":4, "missing":2, "diagnostics":{
+                "confirmed_absent":28, "not_applicable":1, "error":3, "not_collected":1,
+                "partial":0, "mentions_absence":2, "mentions_error":1, "gaps":{"registry":4, "file":2}
+            }
+        });
         let selected = serde_json::json!({
             "id": "s1", "platform": "windows", "transport":"agent", "address":"192.0.2.33",
             "hostname":"example", "captured_at":"2026-01-01T00:00:00Z", "report": {
@@ -534,7 +540,7 @@ mod tests {
                         "registry_views":[{"windows_view":"64_bit","present":12,"absent":31,"unavailable":6},
                                           {"windows_view":"32_bit","present":7,"absent":36,"unavailable":0}],
                         "parts":[{"profile":"fixture-profile","rules_sha256":"e".repeat(64),"reassigned_instances":22,
-                                  "coverage":{"available":47,"incomplete":4,"missing":2}}]}}
+                                  "coverage":summary}]}}
             }});
         let page = render("managed_inventory.html", context!(
             request => serde_json::json!({"url":{"path":"/projects/p/network/managed-inventory"}}),
@@ -548,6 +554,9 @@ mod tests {
         )).unwrap();
         for label in ["fixture-profile", "Доступно 47", "неполных 4", "нет в снимке 2",
                       "расчёт Windows OVAL", "недостаточно данных", "2025-11-30T00:00:00Z",
+                      "Реестр · 4", "Файлы · 2", "Подтверждено отсутствие 28",
+                      "на отсутствующий объект · 2", "на другой объект с ошибкой · 1",
+                      "Ошибки сбора 3", "не собрано 1", "частичные данные 0",
                       "64 бита", "32 бита", "найдено 12", "подтверждено отсутствие 36",
                       "недоступно или противоречиво 6", "с новым номером · 22", &"e".repeat(64)] {
             assert!(page.contains(label), "missing {label}");
