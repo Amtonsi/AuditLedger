@@ -327,7 +327,7 @@ def saved_inventory(snapshot):
     return sha(raw), inventory
 
 
-def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=None):
+def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=None, history_archive=None):
     """No reference facts are copied into this process or its temporary directory."""
     digest, inventory = saved_inventory(snapshot)
     if reference_facts is not None:
@@ -351,14 +351,26 @@ def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=
             raise ValueError("Invalid snapshot outcome")
         insert(index, index_key("definitions", *row[:3]), row[3])
     comparison = summarize(expected, index)
-    return {"snapshot_sha256": digest, "inventory_sha256": sha(inventory),
-            "host_version_architecture_match": True if reference_facts is not None else None,
-            "same_state_proven": False, "coverage": data["coverage"], "registry_views": data["registry_views"],
-            "counts": dict(Counter(index.values())), "definitions": comparison,
-            "equal_outcomes": not any(comparison[key] for key in ("different", "missing", "extra"))}
+    result = {"snapshot_sha256": digest, "inventory_sha256": sha(inventory),
+              "host_version_architecture_match": True if reference_facts is not None else None,
+              "same_state_proven": False, "coverage": data["coverage"], "registry_views": data["registry_views"],
+              "counts": dict(Counter(index.values())), "definitions": comparison,
+              "equal_outcomes": not any(comparison[key] for key in ("different", "missing", "extra"))}
+    if history_archive is not None:
+        from .snapshot_history import compare
+
+        # Access old outcomes only after the independent engine has exited.
+        raw = bounded_read(snapshot, 256 * 1024 * 1024)
+        if sha(raw) != digest:
+            raise ValueError("Saved snapshot changed during replay")
+        old = json.loads(raw, object_pairs_hook=unique_object)["report"].get("windows_oval")
+        result["history"] = compare(old, history_archive, sha(rules), expected, index)
+    return result
 
 
-def replay(definitions, facts, results, native_test, snapshot=None, inventory=None):
+def replay(definitions, facts, results, native_test, snapshot=None, inventory=None, history_archive=None):
+    if history_archive is not None and snapshot is None:
+        raise ValueError("History requires a saved Windows snapshot")
     rules_bytes = bounded_read(definitions, oval.MAX_DEFINITIONS_FILE)
     facts_bytes = bounded_read(facts, oval.MAX_RESULTS_FILE)
     if not 0 < results.stat().st_size <= MAX_ARCHIVE:
@@ -397,7 +409,8 @@ def replay(definitions, facts, results, native_test, snapshot=None, inventory=No
             "test_differences": differences(archived, python, native, engine)}
     if snapshot is not None:
         report["independent_snapshot"] = snapshot_outcomes(
-            native_test, snapshot, rules_bytes, archived["definitions"], reference_facts=characteristics
+            native_test, snapshot, rules_bytes, archived["definitions"],
+            reference_facts=characteristics, history_archive=history_archive
         )
     if inventory is not None:
         from auditledger import managed_inventory
@@ -421,10 +434,15 @@ def main():
                         help="Independently replay a Windows agent export. Identical host state is not assumed.")
     parser.add_argument("--inventory", type=Path,
                         help="Compare literal registry evidence from a separate standalone Windows inventory.")
+    parser.add_argument("--history-archive", type=Path,
+                        help="With --snapshot, compare the stored outcomes using the original FSTEC ZIP.")
     args = parser.parse_args()
+    if args.history_archive is not None and args.snapshot is None:
+        parser.error("--history-archive requires --snapshot")
     if args.output.exists():
         parser.error("Choose a new output file")
-    report = replay(args.definitions, args.facts, args.results, args.native_test, args.snapshot, args.inventory)
+    report = replay(args.definitions, args.facts, args.results, args.native_test, args.snapshot,
+                    args.inventory, args.history_archive)
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2, ensure_ascii=False)
         output.write("\n")
@@ -433,6 +451,8 @@ def main():
     independent = report.get("independent_snapshot")
     if independent:
         print(json.dumps({"snapshot_definitions": independent["definitions"]}))
+        if "history" in independent:
+            print(json.dumps({"history": {k: independent["history"][k] for k in ("fixed", "regressed")}}))
     registry = report.get("registry_comparison")
     if registry:
         print(json.dumps({"registry": registry["counts"]}))
