@@ -504,7 +504,6 @@ fn archive_members(entries: Vec<Entry>) -> Result<Vec<Member>, AuthError> {
 pub(crate) struct DailyArchive {
     archive: ZipArchive<File>,
     pub(crate) members: Vec<Member>,
-    _expanded: Option<TemporaryFile>,
 }
 
 impl DailyArchive {
@@ -523,10 +522,10 @@ impl DailyArchive {
             {
                 return Err(invalid("Некорректный вложенный архив CVE."));
             }
-            let parent = path
-                .parent()
-                .ok_or_else(|| invalid("Некорректный путь архива CVE."))?;
-            let (temporary, mut output) = temporary_file(parent, "cve-inner")?;
+            // The source may be read-only (installer media, a shared mirror).
+            // Keep a single scratch handle, removed by the OS when it closes.
+            let mut output = tempfile::tempfile()
+                .map_err(|_| invalid("Не удалось создать временный файл архива CVE."))?;
             let copied = {
                 let entry = outer
                     .by_index(nested.index)
@@ -538,24 +537,20 @@ impl DailyArchive {
             if copied != nested.size {
                 return Err(invalid("Вложенный архив CVE имеет неверный размер."));
             }
-            drop(output);
-            let file = File::open(&temporary.path)
-                .map_err(|_| invalid("Не удалось открыть распакованный архив CVE."))?;
-            let mut inner =
-                ZipArchive::new(file).map_err(|_| invalid("Повреждённый вложенный архив CVE."))?;
+            output.rewind().map_err(|_| AuthError::Unavailable)?;
+            let mut inner = ZipArchive::new(output)
+                .map_err(|_| invalid("Повреждённый вложенный архив CVE."))?;
             let entries = archive_entries(&mut inner)?;
             let members = archive_members(entries)?;
             return Ok(Self {
                 archive: inner,
                 members,
-                _expanded: Some(temporary),
             });
         }
         let members = archive_members(entries)?;
         Ok(Self {
             archive: outer,
             members,
-            _expanded: None,
         })
     }
 
@@ -1312,6 +1307,28 @@ mod tests {
             }])
             .is_err()
         );
+    }
+
+    #[test]
+    fn opening_nested_archive_leaves_seed_directory_unchanged() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("daily.zip");
+        nested_archive(&path, "cves/2099/0xxx/CVE-2099-0001.json", "CVE-2099-0001");
+        let names = || {
+            std::fs::read_dir(folder.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect::<Vec<_>>()
+        };
+        let before = names();
+        let mut archive = super::DailyArchive::open(&path).unwrap();
+        assert_eq!(names(), before);
+        assert_eq!(
+            archive.read_batch(&archive.members.clone()).unwrap().len(),
+            1
+        );
+        drop(archive);
+        assert_eq!(names(), before);
     }
 
     #[test]
