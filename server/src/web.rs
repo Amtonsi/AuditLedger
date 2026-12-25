@@ -111,21 +111,112 @@ fn router(bind_ip: IpAddr) -> Router {
     router_with_mode(bind_ip, false)
 }
 
-fn production_readiness() -> Result<(), crate::auth::AuthError> {
+// All synchronous PostgreSQL clients live on blocking threads. A fresh
+// transaction and the file checks are mandatory for every successful probe.
+type Probe = tokio::sync::oneshot::Sender<bool>;
+type TimedClient = (postgres::Client, std::time::Instant);
+
+#[derive(Default)]
+struct ProbeSession {
+    active: Option<TimedClient>,
+    renewal: Option<std::thread::JoinHandle<Result<TimedClient, String>>>,
+}
+
+impl ProbeSession {
+    fn open() -> Result<TimedClient, String> {
+        Ok((
+            crate::db::connect_from_environment()?,
+            std::time::Instant::now(),
+        ))
+    }
+
+    fn take(&mut self) -> Result<TimedClient, crate::auth::AuthError> {
+        let mut client = self.active.take();
+        let usable = |c: &TimedClient| !c.0.is_closed() && c.1.elapsed().as_secs() < 60;
+        // On Windows starting a PostgreSQL backend can take several seconds
+        // under load. Renew early, keeping the current client only until its
+        // original deadline. Never fall back after a known login failure.
+        if self
+            .renewal
+            .as_ref()
+            .is_some_and(|job| job.is_finished() || !client.as_ref().is_some_and(usable))
+        {
+            let job = self.renewal.take().unwrap();
+            client = Some(
+                job.join()
+                    .map_err(|_| crate::auth::AuthError::Unavailable)??,
+            );
+        }
+        let current = match client.filter(usable) {
+            Some(client) => client,
+            None => Self::open()?,
+        };
+        if current.1.elapsed().as_secs() >= 40 && self.renewal.is_none() {
+            self.renewal = Some(
+                std::thread::Builder::new()
+                    .name("readiness-pg".into())
+                    .spawn(Self::open)
+                    .map_err(|_| crate::auth::AuthError::Unavailable)?,
+            );
+        }
+        Ok(current)
+    }
+}
+
+fn production_readiness(session: &mut ProbeSession) -> Result<(), crate::auth::AuthError> {
     crate::snapshot_storage::load_key(false)?;
     crate::protected_files::check_configuration()?;
-    let mut database = crate::db::connect_from_environment()?;
+    let (mut database, since) = session.take()?;
     let mut transaction = database.transaction()?;
     transaction.query_opt("SELECT name FROM catalog_sources LIMIT 1", &[])?;
     let required = crate::mfa::required(&mut transaction)?;
     let have_factors = transaction
         .query_opt("SELECT 1 FROM account_mfa LIMIT 1", &[])?
         .is_some();
-    drop(transaction);
-    crate::mfa::check_key(required || have_factors)
+    transaction.commit()?;
+    crate::mfa::check_key(required || have_factors)?;
+    session.active = Some((database, since));
+    Ok(())
+}
+
+fn readiness_queue() -> tokio::sync::mpsc::Sender<Probe> {
+    let (sender, mut requests) = tokio::sync::mpsc::channel::<Probe>(64);
+    std::thread::spawn(move || {
+        let mut session = ProbeSession::default();
+        while let Some(reply) = requests.blocking_recv() {
+            if !reply.is_closed() {
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    production_readiness(&mut session)
+                }));
+                let _ = reply.send(matches!(result, Ok(Ok(()))));
+            }
+        }
+    });
+    sender
+}
+
+async fn ready_response(
+    queue: Option<tokio::sync::mpsc::Sender<Probe>>,
+) -> (StatusCode, Json<serde_json::Value>) {
+    let (reply, result) = tokio::sync::oneshot::channel();
+    let ready = queue.is_some_and(|sender| sender.try_send(reply).is_ok())
+        && matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(3), result).await,
+            Ok(Ok(true))
+        );
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(json!({"status": if ready { "ready" } else { "unavailable" }})),
+    )
 }
 
 fn router_with_mode(bind_ip: IpAddr, database: bool) -> Router {
+    let probes = database.then(readiness_queue);
     let routes = if database {
         crate::web_auth::routes()
     } else {
@@ -136,24 +227,7 @@ fn router_with_mode(bind_ip: IpAddr, database: bool) -> Router {
     };
     routes
         .route("/healthz", get(|| async { Json(json!({"status": "ok"})) }))
-        .route(
-            "/readyz",
-            get(move || async move {
-                let ready = database
-                    && tokio::task::spawn_blocking(production_readiness)
-                        .await
-                        .is_ok_and(|result| result.is_ok());
-                let status = if ready {
-                    StatusCode::OK
-                } else {
-                    StatusCode::SERVICE_UNAVAILABLE
-                };
-                (
-                    status,
-                    Json(json!({"status": if ready { "ready" } else { "unavailable" }})),
-                )
-            }),
-        )
+        .route("/readyz", get(move || ready_response(probes.clone())))
         .route(
             "/favicon.ico",
             get(|| async { Redirect::permanent("/static/icons/shield-check.svg") }),
@@ -479,10 +553,8 @@ mod tests {
                 .body(Body::empty())
                 .unwrap()
         };
-        let response = router_with_mode(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), true)
-            .oneshot(request())
-            .await
-            .unwrap();
+        let app = router_with_mode(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), true);
+        let response = app.clone().oneshot(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let body = to_bytes(response.into_body(), 1024).await.unwrap();
         assert_eq!(
@@ -490,13 +562,77 @@ mod tests {
             "ready"
         );
         std::fs::remove_file(&snapshots).unwrap();
-        let response = router_with_mode(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), true)
-            .oneshot(request())
-            .await
-            .unwrap();
+        let response = app.clone().oneshot(request()).await.unwrap();
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        std::fs::write(&snapshots, [42u8; 32]).unwrap();
+        let response = app.oneshot(request()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        tokio::task::spawn_blocking(|| {
+            let mut session = ProbeSession::default();
+            let pid = |session: &mut ProbeSession| -> i32 {
+                session
+                    .active
+                    .as_mut()
+                    .unwrap()
+                    .0
+                    .query_one("SELECT pg_backend_pid()", &[])
+                    .unwrap()
+                    .get(0)
+            };
+            production_readiness(&mut session).unwrap();
+            let first = pid(&mut session);
+            production_readiness(&mut session).unwrap();
+            assert_eq!(first, pid(&mut session));
+            // Renewal is off the request path. An unfinished connection must not
+            // block the current login, nor may a failed renewal be ignored.
+            session.active.as_mut().unwrap().1 -= std::time::Duration::from_secs(41);
+            production_readiness(&mut session).unwrap();
+            assert_eq!(first, pid(&mut session));
+            assert!(session.renewal.is_some());
+            session.active.as_mut().unwrap().1 -= std::time::Duration::from_secs(61);
+            production_readiness(&mut session).unwrap();
+            assert_ne!(first, pid(&mut session));
+            assert!(session.renewal.is_none());
+            let (tx, rx) = std::sync::mpsc::channel();
+            session.renewal = Some(std::thread::spawn(move || {
+                rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+                Err("login failed".into())
+            }));
+            production_readiness(&mut session).unwrap();
+            tx.send(()).unwrap();
+            session.active.as_mut().unwrap().1 -= std::time::Duration::from_secs(61);
+            assert!(production_readiness(&mut session).is_err());
+            assert!(session.active.is_none() && session.renewal.is_none());
+            production_readiness(&mut session).unwrap();
+            let database = &mut session.active.as_mut().unwrap().0;
+            assert!(database.batch_execute("BEGIN; SELECT 1/0").is_err());
+            assert!(production_readiness(&mut session).is_err());
+            assert!(session.active.is_none());
+            production_readiness(&mut session).unwrap();
+        })
+        .await
+        .unwrap();
         drop(restore);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn readiness_fails_closed_when_the_queue_is_full_or_closed() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<Probe>(1);
+        let (one, _receive) = tokio::sync::oneshot::channel();
+        tx.try_send(one).unwrap();
+        for status in [
+            ready_response(None).await,
+            ready_response(Some(tx.clone())).await,
+        ] {
+            assert_eq!(status.0, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        drop(rx);
+        assert_eq!(
+            ready_response(Some(tx)).await.0,
+            StatusCode::SERVICE_UNAVAILABLE
+        );
     }
 
     #[test]

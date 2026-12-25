@@ -58,9 +58,9 @@ pub(crate) fn login(
     {
         return Err(AuthError::Invalid);
     }
-    rate_limit(username, address, "")?;
-
     let mut db = connect_from_environment()?;
+    // Charge the attempt in its own transaction, before the password check.
+    rate_limit_with(&mut db, username, address, "")?;
     let mut lookup = db.transaction()?;
     let mut user = lookup.query_opt(
         "SELECT id::text, password_hash, disabled_at IS NOT NULL FROM users WHERE username = $1",
@@ -154,7 +154,15 @@ pub(crate) fn login(
 }
 
 pub(crate) fn rate_limit(username: &str, address: &str, purpose: &str) -> Result<(), AuthError> {
-    let mut db = connect_from_environment()?;
+    rate_limit_with(&mut connect_from_environment()?, username, address, purpose)
+}
+
+fn rate_limit_with(
+    db: &mut postgres::Client,
+    username: &str,
+    address: &str,
+    purpose: &str,
+) -> Result<(), AuthError> {
     let mut transaction = db.transaction()?;
     let name = icu_casemap::CaseMapper::new().fold_string(username);
     let mut limited = false;
