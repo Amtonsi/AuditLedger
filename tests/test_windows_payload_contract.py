@@ -26,6 +26,37 @@ class WindowsPayloadContractTests(TestCase):
     def tearDown(self):
         self.temporary.cleanup()
 
+    def test_postgres_runtime_is_independent_of_builder_path(self):
+        bindir = self.root / "postgres" / "bin"
+        bindir.mkdir(parents=True)
+        with mock.patch.dict(BUILD.os.environ, {"PATH": "unrelated-build-tools"}), \
+                mock.patch.object(BUILD.subprocess, "run") as run:
+            BUILD.check_postgres_runtime(self.root)
+        self.assertEqual({call.args[0][0].name for call in run.call_args_list},
+                         {"postgres.exe", "initdb.exe", "pg_ctl.exe", "psql.exe", "pg_dump.exe", "pg_restore.exe"})
+        for call in run.call_args_list:
+            self.assertEqual(call.args[0][1:], ["--version"])
+            self.assertEqual(call.kwargs["cwd"], bindir)
+            self.assertNotIn("unrelated-build-tools", call.kwargs["env"]["PATH"])
+            self.assertTrue(call.kwargs["check"])
+
+    def test_missing_postgres_dependency_stops_build(self):
+        failure = BUILD.subprocess.CalledProcessError(-1073741515, ["initdb.exe", "--version"])
+        with mock.patch.object(BUILD.subprocess, "run", side_effect=failure):
+            with self.assertRaisesRegex(ValueError, "0xC0000135"):
+                BUILD.check_postgres_runtime(self.root)
+
+    def test_supplement_only_missing_postgres_dlls(self):
+        bindir = self.root / "bin"
+        bindir.mkdir()
+        (bindir / "zlib1.dll").write_bytes(b"original")
+        for name in ("zlib1.dll", "libintl-8.dll", "other.dll"):
+            (self.root / name).write_bytes(b"supplement")
+        BUILD.copy_postgres_runtime(self.root, bindir)
+        self.assertEqual((bindir / "zlib1.dll").read_bytes(), b"original")
+        self.assertEqual((bindir / "libintl-8.dll").read_bytes(), b"supplement")
+        self.assertFalse((bindir / "other.dll").exists())
+
     def make_inputs(self, name):
         root = self.root / name
         root.mkdir()

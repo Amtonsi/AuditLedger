@@ -160,6 +160,8 @@ def stage(args):
         shutil.copytree(args.postgres / name, payload / "postgres" / name)
     for name in ("pg_dump.exe", "pg_restore.exe"):
         shutil.copy2(args.pg_tools / name, payload / "postgres" / "bin" / name)
+    if args.postgres_runtime:
+        copy_postgres_runtime(args.postgres_runtime, payload / "postgres" / "bin")
     shutil.copy2(args.assets / "postgres.COPYRIGHT", payload / "postgres" / "COPYRIGHT")
     (payload / "age").mkdir()
     for file in ("age.exe", "age-keygen.exe", "LICENSE"):
@@ -179,6 +181,28 @@ def stage(args):
     check_payload_runtime(payload)
 
 
+def copy_postgres_runtime(source, bindir):
+    """Supplement a minimal MinGW build without replacing packaged libraries."""
+    for name in ("libcrypto-3-x64.dll", "libssl-3-x64.dll", "libiconv-2.dll",
+                 "libintl-8.dll", "libzstd.dll", "zlib1.dll"):
+        if not (bindir / name).exists() and (source / name).is_file():
+            shutil.copy2(source / name, bindir / name)
+
+
+def check_postgres_runtime(payload):
+    # The build shell may supply DLLs that Task Scheduler cannot find.
+    bindir = (payload / "postgres" / "bin").resolve()
+    env = dict(os.environ, PATH=str(bindir))
+    for name in ("initdb", "postgres", "pg_ctl", "psql", "pg_dump", "pg_restore"):
+        binary = bindir / f"{name}.exe"
+        try:
+            subprocess.run([binary, "--version"], check=True, env=env, cwd=bindir, timeout=30)
+        except subprocess.CalledProcessError as error:
+            code = error.returncode & 0xFFFFFFFF
+            hint = " Check the bundled DLLs." if code == 0xC0000135 else ""
+            raise ValueError(f"Bundled {binary.name} failed with 0x{code:08X}.{hint}") from error
+
+
 def check_payload_runtime(payload):
     """Проверяет нативный пакет даже при компиляции ранее подготовленного пакета."""
     if (payload / "python").exists() or (payload / "runtime.py").exists() or (payload / "app").exists():
@@ -188,6 +212,7 @@ def check_payload_runtime(payload):
         with path.open("rb") as stream:
             if stream.read(2) != b"MZ":
                 raise ValueError(f"Missing or invalid native payload component: {name}")
+    check_postgres_runtime(payload)
     subprocess.run([payload / "auditledger-server.exe", "native-payload-smoke"], check=True)
 
 
@@ -246,6 +271,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("staging", "assets", "postgres", "pg-tools", "age", "server", "worker", "bdu", "bda", "cve", "nsis", "output"):
         parser.add_argument(f"--{name}", type=lambda value: Path(value).resolve(), required=True)
+    parser.add_argument("--postgres-runtime", type=lambda value: Path(value).resolve(strict=True),
+                        help="Trusted directory of redistributable MinGW DLLs for PostgreSQL staging")
     parser.add_argument("--bdu-raw", action="store_true")
     for source in ("bdu", "bda", "cve"):
         parser.add_argument(f"--{source}-sha256",
@@ -268,6 +295,8 @@ def main():
             if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
                 parser.error("Catalog SHA-256 options require 64 hexadecimal digits.")
             setattr(args, option, value.lower())
+    if args.postgres_runtime and (args.compile_only or not args.postgres_runtime.is_dir()):
+        parser.error("--postgres-runtime requires a directory and a fresh staging run.")
     if args.fstec_oval or args.fstec_oval_sha256:
         if args.compile_only or not (args.fstec_oval and re.fullmatch(r"[0-9a-fA-F]{64}", args.fstec_oval_sha256 or "")):
             parser.error("Staging Windows OVAL requires --fstec-oval and --fstec-oval-sha256 together.")
