@@ -93,11 +93,11 @@ class WindowsServicePackageTests(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows installer fixture")
     def test_install_upgrade_and_rollback_with_mock_scm(self):
-        script = ROOT.parent / "qa/test_windows_service_installer.ps1"
+        script = ROOT / "scripts/acceptance/test-windows-service-installer.ps1"
         result = subprocess.run([
             "powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)
         ], capture_output=True, timeout=120)
-        self.assertEqual(result.returncode, 0)
+        self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-1600:])
 
 
 if __name__ == "__main__":

@@ -4,7 +4,11 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$workspace = Split-Path -Parent $repository
+$workspace = if ($env:AUDITLEDGER_TOOLCHAIN_ROOT) {
+    (Resolve-Path -LiteralPath $env:AUDITLEDGER_TOOLCHAIN_ROOT -ErrorAction Stop).Path
+} else {
+    Split-Path -Parent $repository
+}
 $toolchain = Join-Path $workspace 'toolchains\rustup-win7\toolchains\1.77.2-x86_64-pc-windows-gnu'
 $targetBin = Join-Path $toolchain 'lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained'
 $winlibs = Join-Path $workspace 'toolchains\winlibs-16.2.0\mingw64\bin'
