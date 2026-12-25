@@ -6,6 +6,7 @@ import re
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from ipaddress import ip_address
+from pathlib import Path
 from typing import Literal
 
 from psycopg.types.json import Jsonb
@@ -130,34 +131,13 @@ def valid_time(value, now):
     return stamp if stamp <= now + timedelta(minutes=5) else None
 
 
+_LATEST_REPORTS = "WITH target(project_id) AS (VALUES (%s::uuid))\n" + Path(__file__).with_name(
+    "latest_reports.sql"
+).read_text(encoding="utf-8")
+
+
 def latest_reports(db, project_id):
-    sql = """
-        SELECT DISTINCT ON (asset) id, asset, created_at, collector_evidence, kind, complete, checked_at
-        FROM (
-            (SELECT DISTINCT ON (asset) id, asset, created_at, collector_evidence, 'oval' AS kind,
-                 ((coalesce((report->'counts'->>'true')::integer, 0)
-                    + coalesce((report->'counts'->>'false')::integer, 0)
-                    + coalesce((report->'counts'->>'not applicable')::integer, 0) > 0
-                   OR coalesce(jsonb_array_length(report->'policy_results'), 0) > 0)
-                  AND NOT (report->'counts' ?| ARRAY['unknown', 'error', 'not evaluated', 'unclassified'])
-                  AND NOT EXISTS (
-                    SELECT 1 FROM jsonb_array_elements(coalesce(report->'policy_results', '[]')) AS policy
-                    WHERE policy->>'result' IN ('unknown', 'error', 'not evaluated')
-                  )) AS complete,
-                 CASE WHEN report->'evaluation' ? 'facts_sha256' THEN report->'evaluation'->>'facts_at'
-                      ELSE report->>'completed_at' END AS checked_at
-             FROM oval_reports WHERE project_id = %s ORDER BY asset, created_at DESC, id DESC)
-            UNION ALL
-            (SELECT DISTINCT ON (asset) id, asset, created_at, collector_evidence, 'inventory' AS kind,
-                 (inventory->>'completeness' = 'complete'
-                  AND results <> '[]'::jsonb
-                  AND NOT results @> '[{"status":"unknown"}]'::jsonb) AS complete,
-                 inventory->>'captured_at' AS checked_at
-             FROM applicability_reports WHERE project_id = %s AND inventory->>'method' <> 'synthetic'
-             ORDER BY asset, created_at DESC, id DESC)
-        ) reports ORDER BY asset, created_at DESC, id DESC
-    """
-    return {row["asset"]: row for row in db.execute(sql, (project_id, project_id)).fetchall()}
+    return {row["asset"]: row for row in db.execute(_LATEST_REPORTS, (project_id,)).fetchall()}
 
 
 def latest_observations(db, project_id):

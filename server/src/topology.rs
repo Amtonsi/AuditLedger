@@ -58,30 +58,15 @@ pub(crate) fn latest_reports(
     db: &mut impl GenericClient,
     project: &str,
 ) -> Result<BTreeMap<String, Value>, AuthError> {
-    let rows = db.query(
-        "SELECT DISTINCT ON (asset) id::text, asset, to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SSTZH:TZM'),
-            collector_evidence, kind, complete, checked_at FROM (
-            (SELECT DISTINCT ON (asset) id, asset, created_at, collector_evidence, 'oval' AS kind,
-                (
-                  (coalesce((report->'counts'->>'true')::integer, 0) + coalesce((report->'counts'->>'false')::integer, 0)
-                   + coalesce((report->'counts'->>'not applicable')::integer, 0) > 0
-                   OR coalesce(jsonb_array_length(report->'policy_results'), 0) > 0)
-                  AND NOT (report->'counts' ?| ARRAY['unknown', 'error', 'not evaluated', 'unclassified'])
-                  AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(report->'policy_results', '[]')) AS p(value)
-                     WHERE p.value->>'result' IN ('unknown', 'error', 'not evaluated'))
-                ) AS complete,
-                CASE WHEN report->'evaluation' ? 'facts_sha256' THEN report->'evaluation'->>'facts_at'
-                     ELSE report->>'completed_at' END AS checked_at
-             FROM oval_reports WHERE project_id = $1::text::uuid ORDER BY asset, created_at DESC, id DESC)
-            UNION ALL
-            (SELECT DISTINCT ON (asset) id, asset, created_at, collector_evidence, 'inventory' AS kind,
-                (inventory->>'completeness' = 'complete' AND results <> '[]'::jsonb
-                 AND NOT results @> '[{\"status\":\"unknown\"}]'::jsonb) AS complete,
-                inventory->>'captured_at' AS checked_at
-             FROM applicability_reports WHERE project_id = $1::text::uuid AND inventory->>'method' <> 'synthetic'
-             ORDER BY asset, created_at DESC, id DESC)
-        ) reports ORDER BY asset, created_at DESC, id DESC", &[&project],
-    )?;
+    const LATEST: &str = concat!(
+        r#"SELECT id::text, asset, to_char(created_at, 'YYYY-MM-DD"T"HH24:MI:SSTZH:TZM'),
+                  collector_evidence, kind, complete, checked_at
+           FROM (WITH target(project_id) AS (VALUES ($1::text::uuid))
+        "#,
+        include_str!("../../auditledger/latest_reports.sql"),
+        ") selected ORDER BY asset",
+    );
+    let rows = db.query(LATEST, &[&project])?;
     Ok(rows.into_iter().map(|row| (row.get::<_, &str>(1).to_owned(), json!({
         "id": row.get::<_, &str>(0), "asset": row.get::<_, &str>(1), "created_at": row.get::<_, &str>(2),
         "collector_evidence": row.get::<_, Option<Value>>(3), "kind": row.get::<_, &str>(4),
@@ -899,6 +884,62 @@ pub(crate) fn assign_role(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the isolated PostgreSQL test database"]
+    fn coverage_respects_zero_counts_policy_only_reports_and_latest_eligible_row() {
+        let mut db = crate::db::connect_from_environment().unwrap();
+        let mut tx = db.transaction().unwrap();
+        tx.batch_execute(
+            "CREATE TEMP TABLE oval_reports (
+                id uuid DEFAULT gen_random_uuid(), project_id uuid, asset text,
+                created_at timestamptz DEFAULT now(), collector_evidence jsonb, report jsonb
+             ) ON COMMIT DROP;
+             CREATE TEMP TABLE applicability_reports (
+                id uuid DEFAULT gen_random_uuid(), project_id uuid, asset text,
+                created_at timestamptz DEFAULT now(), collector_evidence jsonb,
+                inventory jsonb, results jsonb
+             ) ON COMMIT DROP;",
+        )
+        .unwrap();
+        let project = "12345678-1234-1234-1234-123456789012";
+        let cases = [
+            ("zero", json!({"counts":{"true":1,"unknown":0,"error":0,"not evaluated":0,"unclassified":0}}), true),
+            ("unknown", json!({"counts":{"false":3,"unknown":1}}), false),
+            ("empty", json!({"counts":{"true":0}}), false),
+            ("policy", json!({"policy_results":[{"result":"false"}]}), true),
+            ("partial", json!({"counts":{"true":1},"policy_results":[{"result":"not evaluated"}]}), false),
+            ("invalid", json!({"counts":{"true":"invalid"},"policy_results":null}), false),
+        ];
+        for (asset, report, _) in &cases {
+            tx.execute(
+                "INSERT INTO oval_reports(project_id,asset,report) VALUES($1::text::uuid,$2,$3)",
+                &[&project, asset, report],
+            )
+            .unwrap();
+        }
+        for (project_id, method, age) in [
+            (project, "synthetic", 1),
+            (project, "authenticated_export", 2),
+            ("12345678-1234-1234-1234-123456789013", "authenticated_export", 0),
+        ] {
+            tx.execute(
+                "INSERT INTO applicability_reports(project_id,asset,created_at,inventory,results)
+                 VALUES($1::text::uuid,'mixed',now()-make_interval(mins=>$2),$3,$4)",
+                &[&project_id, &age, &json!({"method":method,"completeness":"complete","captured_at":age.to_string()}),
+                  &json!([{"status":"unaffected"}])],
+            )
+            .unwrap();
+        }
+        let rows = latest_reports(&mut tx, project).unwrap();
+        assert_eq!(rows.len(), cases.len() + 1);
+        for (asset, _, expected) in cases {
+            assert_eq!(rows[asset]["complete"], expected, "{asset}");
+        }
+        assert_eq!(rows["mixed"]["checked_at"], "2");
+        assert_eq!(rows["mixed"]["complete"], true);
+        tx.rollback().unwrap();
+    }
 
     #[test]
     fn typed_nodes_and_multiple_observations_are_deterministic() {
