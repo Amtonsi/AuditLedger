@@ -9860,7 +9860,8 @@ mod tests {
             .parent()
             .and_then(std::path::Path::parent)
             .expect("workspace root");
-        let snapshot = std::env::var("AUDITLEDGER_QA_SNAPSHOT")
+        let snapshot = std::env::var("AUDITLEDGER_QA_EDGE_SNAPSHOT")
+            .or_else(|_| std::env::var("AUDITLEDGER_QA_SNAPSHOT"))
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| {
                 workspace.join("evidence/vmware-targets/windows10-optimized-agent-snapshot-decrypted.json")
@@ -10037,7 +10038,8 @@ mod tests {
             .parent()
             .and_then(std::path::Path::parent)
             .expect("workspace root");
-        let snapshot = std::env::var("AUDITLEDGER_QA_SNAPSHOT")
+        let snapshot = std::env::var("AUDITLEDGER_QA_DEFENDER_SNAPSHOT")
+            .or_else(|_| std::env::var("AUDITLEDGER_QA_SNAPSHOT"))
             .map(std::path::PathBuf::from)
             .unwrap_or_else(|_| {
                 workspace.join("evidence/vmware-targets/windows10-attempt20-agent-snapshot-decrypted.json")

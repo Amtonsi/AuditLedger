@@ -635,10 +635,12 @@ mod tests {
             .join("target")
             .join(format!("age-recipient-{}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let keygen = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../tools/age/bin/age/age-keygen.exe")
-            .canonicalize()
-            .unwrap();
+        let age_dir = std::env::var_os("AUDITLEDGER_QA_AGE_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/age/bin/age")
+            });
+        let keygen = age_dir.join("age-keygen.exe").canonicalize().unwrap();
         let identity = root.join("identity.agekey");
         let status = std::process::Command::new(&keygen)
             .arg("-o")
