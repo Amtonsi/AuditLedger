@@ -327,9 +327,13 @@ def saved_inventory(snapshot):
     return sha(raw), inventory
 
 
-def snapshot_outcomes(executable, snapshot, rules, expected):
+def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=None):
     """No reference facts are copied into this process or its temporary directory."""
     digest, inventory = saved_inventory(snapshot)
+    if reference_facts is not None:
+        from .registry_evidence import require_same_system
+
+        require_same_system(reference_facts, json.loads(inventory))
     with tempfile.TemporaryDirectory(prefix="oval-inventory-") as path:
         root = Path(path)
         (root / "inventory.json").write_bytes(inventory)
@@ -348,6 +352,7 @@ def snapshot_outcomes(executable, snapshot, rules, expected):
         insert(index, index_key("definitions", *row[:3]), row[3])
     comparison = summarize(expected, index)
     return {"snapshot_sha256": digest, "inventory_sha256": sha(inventory),
+            "host_version_architecture_match": True if reference_facts is not None else None,
             "same_state_proven": False, "coverage": data["coverage"], "registry_views": data["registry_views"],
             "counts": dict(Counter(index.values())), "definitions": comparison,
             "equal_outcomes": not any(comparison[key] for key in ("different", "missing", "extra"))}
@@ -391,7 +396,9 @@ def replay(definitions, facts, results, native_test, snapshot=None, inventory=No
             "exact": exact, "comparisons": comparison,
             "test_differences": differences(archived, python, native, engine)}
     if snapshot is not None:
-        report["independent_snapshot"] = snapshot_outcomes(native_test, snapshot, rules_bytes, archived["definitions"])
+        report["independent_snapshot"] = snapshot_outcomes(
+            native_test, snapshot, rules_bytes, archived["definitions"], reference_facts=characteristics
+        )
     if inventory is not None:
         from auditledger import managed_inventory
         from .registry_evidence import compare_registry, standalone

@@ -147,6 +147,17 @@ class RegistryEvidenceTests(unittest.TestCase):
                 item.remove(node)
         self.assertEqual(registry.compare_registry(rules, facts, inv)["counts"], {"key": 1})
 
+    def test_reference_identity_cannot_be_ambiguous_even_when_first_value_matches(self):
+        rules, facts, inv, *_ = fixtures()
+        info = facts.find(SC + "system_info")
+        ET.SubElement(info, SC + "architecture").text = "x86"
+        with self.assertRaisesRegex(ValueError, "hostname"):
+            registry.compare_registry(rules, facts, inv)
+        info.remove(info[-1])
+        ET.SubElement(facts, SC + "system_info")
+        with self.assertRaisesRegex(ValueError, "hostname"):
+            registry.compare_registry(rules, facts, inv)
+
     def test_strict_cli_never_passes_explanations_or_no_comparable_objects(self):
         for total, exact, code in ((1, 0, 1), (0, 0, 1), (1, 1, 0)):
             with self.subTest(total=total, exact=exact), tempfile.TemporaryDirectory() as directory:

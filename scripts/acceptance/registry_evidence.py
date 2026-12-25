@@ -174,17 +174,30 @@ def classify(address, rows, items, typed):
     return "type_or_value_difference"
 
 
-def compare_registry(rules, facts, inventory):
-    identity = facts.find(SC + "system_info")
+def require_same_system(facts, inventory):
+    """A necessary precondition for comparison, never proof of the same point in time."""
+    sections = facts.findall(SC + "system_info")
+
+    def single(name):
+        nodes = sections[0].findall(SC + name) if len(sections) == 1 else []
+        if len(nodes) == 1 and not len(nodes[0]) and nodes[0].get(NIL, "false") in ("false", "0"):
+            return nodes[0].text
+        return None
+
     arch = architecture(inventory.get("architecture"))
     host = inventory.get("host")
     release = inventory.get("release")
-    if (identity is None or not arch or not isinstance(host, str) or not host.strip()
+    if (not arch or not isinstance(host, str) or not host.strip()
             or not isinstance(release, str) or not release.strip()
-            or arch != architecture(identity.findtext(SC + "architecture"))
-            or (identity.findtext(SC + "primary_host_name") or "").casefold() != host.casefold()
-            or identity.findtext(SC + "os_version") != release):
+            or arch != architecture(single("architecture"))
+            or (single("primary_host_name") or "").casefold() != host.casefold()
+            or single("os_version") != release):
         raise ValueError("Snapshot hostname, OS version or architecture is missing or differs from the reference")
+    return arch
+
+
+def compare_registry(rules, facts, inventory):
+    arch = require_same_system(facts, inventory)
     native = "32_bit" if arch == "x86" else "64_bit"
     typed = index_views(inventory["registry_facts"])
     recorded = defaultdict(list)

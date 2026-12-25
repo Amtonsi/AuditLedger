@@ -146,6 +146,38 @@ class ArchiveReplayTests(TestCase):
             self.assertEqual(result["definitions"]["changes"], [{"from": "false", "to": "unknown", "count": 1}])
             self.assertNotIn("private-host", json.dumps(result))
 
+    def test_independent_export_must_match_the_reference_host_build_and_architecture(self):
+        facts = replay.oval_evaluator.characteristics_document(FACTS_XML.replace(
+            "</system_info>", "<architecture>x64</architecture><os_version>10.0.1</os_version></system_info>"
+        ).encode())
+        valid = {"host": "DO-NOT-EXPORT.EXAMPLE", "platform": "windows",
+                 "architecture": "64-разрядная", "release": "10.0.1"}
+        with TemporaryDirectory() as folder, mock.patch.object(replay.subprocess, "run") as native:
+            sample = Path(folder) / "snapshot.json"
+            for change in ({"host": "other"}, {"architecture": "x86"}, {"release": "10.0.2"},
+                           {"host": ""}, {"architecture": None}, {"release": ["10.0.1"]}):
+                sample.write_text(json.dumps({"report": {**valid, **change}}), encoding="utf8")
+                with self.subTest(field=next(iter(change))), self.assertRaisesRegex(ValueError, "hostname"):
+                    replay.snapshot_outcomes(Path("not-run.exe"), sample, b"", {}, reference_facts=facts)
+            native.assert_not_called()
+            sample.write_text(json.dumps({"report": valid}), encoding="utf8")
+            engine = Path(folder) / "offline.exe"
+            engine.touch()
+
+            def return_empty(command, *, cwd, **kwargs):
+                inventory = (cwd / "inventory.json").read_bytes()
+                self.assertEqual(json.loads(inventory), valid)
+                result = {"inventory_sha256": replay.sha(inventory), "rules_sha256": replay.sha(b""),
+                          "definitions": [], "coverage": {}, "registry_views": []}
+                (cwd / "native.json").write_text(json.dumps(result), encoding="utf8")
+
+            native.side_effect = return_empty
+            result = replay.snapshot_outcomes(engine, sample, b"", {}, reference_facts=facts)
+            self.assertTrue(result["host_version_architecture_match"])
+            self.assertFalse(result["same_state_proven"])
+            self.assertNotIn("do-not-export", json.dumps(result).lower())
+            native.assert_called_once()
+
     def test_refuses_malformed_ambiguous_and_non_windows_inventory(self):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "sample.json"
