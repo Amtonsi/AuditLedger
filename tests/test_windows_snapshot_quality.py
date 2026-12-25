@@ -46,6 +46,18 @@ class WindowsSnapshotQualityTests(TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 quality.projection({**coverage, **invalid})
 
+    def test_impossible_object_totals_cannot_be_reported_as_coverage(self):
+        groups = {"confirmed_absent": 2, "not_applicable": 1, "error": 1, "partial": 1,
+                  "not_collected": 0, "mentions_error": 1, "mentions_absence": 1,
+                  "gaps": {"registry": 2, "file": 1}}
+        counts = {"available": 3, "missing": 1, "incomplete": 2, "diagnostics": groups}
+        # The same error may mention both an absent and a failed dependency.
+        self.assertEqual(quality.projection(counts), counts)
+        for change in ({"confirmed_absent": 3}, {"not_applicable": 2}, {"not_collected": 1},
+                       {"partial": 0}, {"mentions_error": 2}, {"mentions_absence": 2}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                quality.projection({**counts, "diagnostics": {**groups, **change}})
+
     def test_both_parsers_must_agree_and_untrusted_free_text_is_never_copied(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

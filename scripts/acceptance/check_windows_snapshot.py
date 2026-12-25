@@ -64,16 +64,25 @@ def checked_counts(values, allowed):
 
 def projection(coverage):
     keys = {"available", "incomplete", "missing"}
-    checked_counts({k: coverage[k] for k in keys}, keys)
-    if coverage.keys() - keys - {"diagnostics"}:
+    if not isinstance(coverage, dict) or not keys <= coverage.keys() or coverage.keys() - keys - {"diagnostics"}:
         raise ValueError("Unexpected coverage fields")
+    checked_counts({k: coverage[k] for k in keys}, keys)
     if "diagnostics" in coverage:
         diag = coverage["diagnostics"]
+        if not isinstance(diag, dict) or "gaps" not in diag:
+            raise ValueError("Missing object coverage diagnostics")
         checked_counts({k: v for k, v in diag.items() if k != "gaps"},
                        {"confirmed_absent", "not_applicable", "error", "not_collected", "partial",
                         "mentions_absence", "mentions_error"})
         gaps = checked_counts(diag["gaps"], {"file", "registry", "environment", "service", "variable",
                                              "wmi", "cmdlet", "xml", "text", "appx", "other"})
+        if diag.get("confirmed_absent", 0) + diag.get("not_applicable", 0) > coverage["available"]:
+            raise ValueError("Inconsistent confirmed observation count")
+        if sum(diag.get(k, 0) for k in ("error", "not_collected", "partial")) != coverage["incomplete"]:
+            raise ValueError("Inconsistent incomplete observation count")
+        # An object can mention both kinds of dependency in the same error.
+        if any(diag.get(k, 0) > diag.get("error", 0) for k in ("mentions_absence", "mentions_error")):
+            raise ValueError("Dependency references exceed collection errors")
         if sum(gaps.values()) != coverage["incomplete"] + coverage["missing"]:
             raise ValueError("Gap count is inconsistent")
     return coverage

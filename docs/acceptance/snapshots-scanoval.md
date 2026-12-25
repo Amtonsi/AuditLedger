@@ -112,11 +112,15 @@ cargo test --release --locked --target x86_64-pc-windows-gnu -p auditledger-serv
 
 ~~~powershell
 uv run --locked --group qa python -m scripts.acceptance.check_windows_snapshot --native-test $native --snapshot $inventory --profile $part1 --profile $part2 --output $quality
-uv run --locked --group qa python -m scripts.acceptance.replay_scanoval --native-test $native --definitions $part1 --facts $characteristics1 --results $results1 --snapshot $saved --inventory $inventory --output $comparison1
-uv run --locked --group qa python -m scripts.acceptance.replay_scanoval --native-test $native --definitions $part2 --facts $characteristics2 --results $results2 --snapshot $saved --inventory $inventory --output $comparison2
+uv run --locked --group qa python -m scripts.acceptance.replay_scanoval --native-test $native --definitions $part1 --facts $characteristics1 --results $results1 --snapshot $saved --history-archive $catalogZip --inventory $inventory --output $comparison1
+uv run --locked --group qa python -m scripts.acceptance.replay_scanoval --native-test $native --definitions $part2 --facts $characteristics2 --results $results2 --snapshot $saved --history-archive $catalogZip --inventory $inventory --output $comparison2
 ~~~
 
 - Для первой команды нужен отдельный снимок агента в формате `auditledger-windows-offline/1`. Она проверяет сохранность данных в импортёрах и покрытие объектов. Решения по определениям не вычисляются.
 - Для повторного расчёта каждой части нужен комплект XML из определений, характеристик и результатов ScanOVAL. Проверка останавливается при несовпадении входных данных и встроенных в отчёт правил или характеристик.
 - Необязательный аргумент `--snapshot` передаёт экспорт с полем `report` для независимого повторного расчёта. Аргумент `--inventory` позволяет отдельно сверить факты реестра из нового снимка с архивом. Содержимое нового снимка не добавляется к старому.
+- Аргумент `--history-archive` вместе с `--snapshot` указывает исходный ZIP ФСТЭК, по которому был сохранён отчёт. Утилита проверяет его SHA-256 по сведениям каждой части, порядок профилей и соответствие выбранного XML содержимому ZIP. Это сверка целостности для сравнения. Подлинность XML-подписи таким способом не устанавливается.
+- В отчёте `independent_snapshot.history` счётчик `fixed` показывает, сколько несовпадений исчезло, `regressed` — сколько ранее совпадавших строк разошлось. Если один результат исправлен, а другой ухудшился, в каждом счётчике будет по единице. Группа `opposite` разделяет противоположные ответы по классу и учитывает, были ли они такими же в исходном отчёте.
+- История рассчитана на комплекты с одним исходным экземпляром каждого определения в отдельной части. Прежние экспорты нумеровали повторные вхождения одной версии правила в порядке профилей. В новых дополнительно проверяются исходный профиль и экземпляр. Неполная история и противоречивые метаданные отклоняются. Чтобы выполнить только независимый расчёт без сверки истории, опустите `--history-archive`.
+- Для обоих видов снимков проверяется совпадение имени узла, версии ОС и архитектуры с исходными характеристиками. Смена даты между сборами возможна и при совпадении всех трёх полей.
 - Код 0 означает точное совпадение проверенных результатов. При наличии различий команда сохраняет отчёт и возвращает 1. При ошибке чтения или валидации полный отчёт не создаётся. Нулевое число сопоставимых адресов при запросе сверки реестра не даёт положительного результата.
