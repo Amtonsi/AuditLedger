@@ -10,7 +10,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-QA = ROOT.parent / "qa"
+QA = ROOT / "scripts" / "acceptance"
 
 
 def load_inventory_module():

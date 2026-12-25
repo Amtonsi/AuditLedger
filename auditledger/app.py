@@ -54,6 +54,10 @@ async def lifespan(_app):
         await run_in_threadpool(packet_capture.shutdown)
 
 
+# Preserve the published multipart file format across FastAPI versions.
+BinaryUpload = Annotated[UploadFile, File(json_schema_extra={"format": "binary"})]
+
+
 app = FastAPI(title="AuditLedger", version="0.1.1", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=http_settings.allowed_hosts(), www_redirect=False)
 app.mount("/static", StaticFiles(directory=ROOT / "auditledger/static"), name="static")
@@ -936,7 +940,7 @@ def network_coverage_settings(request: Request, project_id: UUID, user: User, cs
 def network_coverage_inventory(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
                                kind: Annotated[coverage.InventoryKind, Form()],
                                name: Annotated[str, Form(min_length=1, max_length=80)],
-                               inventory: Annotated[UploadFile, File()]):
+                               inventory: BinaryUpload):
     auth.csrf_check(user, csrf)
     label = " ".join(name.split())
     try:
@@ -1037,7 +1041,7 @@ def store_network_observation(db, project_id, user, source, summary, digest):
 
 @app.post("/projects/{project_id}/network")
 def upload_network_report(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
-                          source: Annotated[NetworkSource, Form()], report: Annotated[UploadFile, File()]):
+                          source: Annotated[NetworkSource, Form()], report: BinaryUpload):
     auth.csrf_check(user, csrf)
     try:
         with connect() as db:
@@ -1106,7 +1110,7 @@ def network_analysis(request: Request, project_id: UUID, user: User, tool: Analy
 
 @app.post("/projects/{project_id}/network/analysis", include_in_schema=False)
 def upload_analysis_report(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
-                           source: Annotated[AnalysisSource, Form()], report: Annotated[UploadFile, File()]):
+                           source: Annotated[AnalysisSource, Form()], report: BinaryUpload):
     auth.csrf_check(user, csrf)
     tool = "nmap" if source == "nmap" else "wireshark"
     try:
@@ -1219,7 +1223,7 @@ def segmentation_sample(project_id: UUID, user: User, kind: Literal["policy", "l
 
 @app.post("/projects/{project_id}/network/segmentation")
 def assess_segmentation(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
-                        observation_id: Annotated[UUID, Form()], report: Annotated[UploadFile, File()]):
+                        observation_id: Annotated[UUID, Form()], report: BinaryUpload):
     auth.csrf_check(user, csrf)
     try:
         with connect() as db:
@@ -1432,7 +1436,7 @@ def node_report_access(db, user, project_id):
 @app.post("/projects/{project_id}/network/node-reports")
 def upload_oval_report(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
                        asset: Annotated[applicability.Text, Form()], platform: Annotated[Literal["windows", "linux"], Form()],
-                       report: Annotated[UploadFile, File()]):
+                       report: BinaryUpload):
     auth.csrf_check(user, csrf)
     try:
         with connect() as db:
@@ -1771,7 +1775,7 @@ def save_applicability_report(db, project_id, submitter, data, inventory, source
 
 @app.post("/projects/{project_id}/network/applicability")
 def upload_applicability_report(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
-                                report: Annotated[UploadFile, File()]):
+                                report: BinaryUpload):
     auth.csrf_check(user, csrf)
     try:
         with connect() as db:
@@ -1807,7 +1811,7 @@ def asset_form(project_id: UUID, user: User, csrf: Annotated[str, Form()],
 
 @app.post("/projects/{project_id}/runs")
 def run_form(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
-             asset_id: Annotated[UUID, Form()], snapshot: Annotated[UploadFile, File()]):
+             asset_id: Annotated[UUID, Form()], snapshot: BinaryUpload):
     auth.csrf_check(user, csrf)
     try:
         data = Snapshot.model_validate_json(snapshot.file.read(MAX_BODY + 1))
