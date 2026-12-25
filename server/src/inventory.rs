@@ -174,6 +174,11 @@ pub(crate) fn windows_software(
         };
         let reference = value_text(item.get("reference"), 384);
         let mut evidence = json!({"source": source, "reference": reference});
+        if matches!(source, "registry" | "user_registry")
+            && matches!(item.get("registry_view").and_then(Value::as_u64), Some(32 | 64))
+        {
+            evidence["registry_view"] = item["registry_view"].clone();
+        }
         let value = value_text(item.get("value"), 384);
         if !value.is_empty() {
             evidence["value"] = json!(value);
@@ -277,6 +282,36 @@ fn windows_file_failure(value: &Value) -> Option<Value> {
         return None;
     }
     Some(json!({"operation":operation, "path":path, "raw_os_error":code}))
+}
+
+fn preserve_msi_diagnostics(target: &mut Value, supplied: &serde_json::Map<String, Value>) {
+    if !matches!(
+        supplied.get("status").and_then(Value::as_str),
+        Some("partial" | "unavailable")
+    ) {
+        return;
+    }
+    for (field, allowed) in [
+        ("stage", &["CreateObject", "ProductsEx"][..]),
+        ("failed_operation", &["CreateObject", "ProductsEx", "Enumerator", "Product"][..]),
+        ("fallback", &["Installer.Products"][..]),
+        ("scope", &["machine/current-user"][..]),
+    ] {
+        if supplied
+            .get(field)
+            .and_then(Value::as_str)
+            .is_some_and(|value| allowed.contains(&value))
+        {
+            target[field] = supplied[field].clone();
+        }
+    }
+    if supplied
+        .get("hresult")
+        .and_then(Value::as_i64)
+        .is_some_and(|value| value >= i32::MIN as i64 && value <= u32::MAX as i64)
+    {
+        target["hresult"] = supplied["hresult"].clone();
+    }
 }
 
 fn windows_msi_failure(value: &Value) -> Option<Value> {
@@ -550,6 +585,7 @@ pub(crate) fn windows_coverage(
             section["limited"] = json!(true);
         }
         if source == "msi" {
+            preserve_msi_diagnostics(&mut section, &item);
             let mut overflow = 0_u64;
             if let Some(failures) = item.get("failures").and_then(Value::as_array) {
                 section["failures"] = Value::Array(

@@ -16,6 +16,32 @@ class LegacyWindowsTest(unittest.TestCase):
             path.write_text(json.dumps(source), encoding="utf-8")
             return import_capture(path)
 
+    def test_preserves_legacy_registry_views_and_only_structured_msi_errors(self):
+        source = self.xp_capture()
+        row = dict(source["software"][0], registry_view=32)
+        source["software"] = [row, {**row, "registry_view": 64}, row.copy()]
+        diagnostic = {"status": "partial", "records": 3, "errors": 1, "stage": "ProductsEx",
+                      "failed_operation": "ProductsEx", "hresult": -2147467259,
+                      "fallback": "Installer.Products", "scope": "machine/current-user"}
+        source["software_coverage"] = {"msi": {**diagnostic, "message": "private-detail"}}
+        report = self.capture(source)
+        self.assertEqual(report["software_coverage"]["msi"], diagnostic)
+        self.assertEqual([e["registry_view"] for e in report["software"][0]["evidence"]], [32, 64])
+        self.assertNotIn("private-detail", json.dumps(report))
+        for invalid in (True, "32", -1, 65):
+            source["software"] = [{**row, "registry_view": invalid}]
+            with self.subTest(invalid=invalid):
+                self.assertNotIn("registry_view", self.capture(source)["software"][0]["evidence"][0])
+        for status in ("partial", "unavailable", "complete"):
+            for code in (True, [], -(2**31) - 1, 2**32, "0"):
+                source["software_coverage"]["msi"] = {
+                    "status": status, "records": 3, "errors": 1, "stage": "untrusted", "hresult": code,
+                    "failed_operation": ["Product"], "scope": "unknown", "fallback": "untrusted",
+                }
+                with self.subTest(status=status, code=code):
+                    self.assertEqual(self.capture(source)["software_coverage"]["msi"],
+                                     {"status": status, "records": 3, "errors": 1})
+
     def test_normalizes_a_windows_xp_capture_without_claiming_os_assessment(self):
         report = self.capture(self.xp_capture())
         self.assertEqual(report["product"], "Windows XP")

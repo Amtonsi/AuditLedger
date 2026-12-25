@@ -221,9 +221,25 @@ if (completedViews || userRegistry.records) {
 inventory.software_coverage.user_registry = userRegistry;
 // API Windows Installer только для чтения включает регистрации для пользователя и компьютера.
 var msi = {status: "unavailable", records: 0, errors: 0, stage: "CreateObject"};
+var msiOperation = "CreateObject";
+function recordMsiError(error) {
+    msi.errors++;
+    if (msi.errors > 1) { return; }
+    msi.failed_operation = msiOperation;
+    if (error && typeof error.number === "number" &&
+            Math.floor(error.number) === error.number && error.number >= -2147483648 && error.number <= 4294967295) {
+        msi.hresult = error.number;
+    }
+}
+function installedMsiState(state) {
+    // Пустой ответ не подтверждает отсутствие установленного продукта.
+    var code = text(state, 16);
+    if (!/^-?[0-9]+$/.test(code)) { recordMsiError(); return false; }
+    return Number(code) === 5;
+}
 function addMsiProduct(name, version, publisher, code, scope) {
     name = text(name, 320);
-    if (!name) { msi.errors++; return; }
+    if (!name) { recordMsiError(); return; }
     inventory.software.push({
         name: name, source: "msi", reference: text(code, 80), scope: scope,
         version: text(version, 160), vendor: text(publisher, 320)
@@ -234,24 +250,31 @@ var installer;
 function optionalMsiPublisher(read) {
     // ARPPUBLISHER необязателен. Отсутствие значения не должно приводить к исключению установленного продукта.
     try { return read(); }
-    catch (error) { return ""; }
+    catch (error) {
+        // Отказ E_ACCESSDENIED отличается от незаданного необязательного свойства.
+        if (error && (error.number === -2147024891 || error.number === 0x80070005)) { recordMsiError(error); }
+        return "";
+    }
 }
 try {
     installer = WScript.CreateObject("WindowsInstaller.Installer");
-    msi.stage = "ProductsEx";
-    var products = new Enumerator(installer.ProductsEx("", "S-1-1-0", 7));
+    msi.stage = msiOperation = "ProductsEx";
+    var registrations = installer.ProductsEx("", "S-1-1-0", 7);
+    msiOperation = "Enumerator";
+    var products = new Enumerator(registrations);
     for (; !products.atEnd(); products.moveNext()) {
         try {
+            msiOperation = "Product";
             var product = products.item();
-            if (String(product.InstallProperty("State")) !== "5") { continue; }
+            if (!installedMsiState(product.InstallProperty("State"))) { continue; }
             addMsiProduct(product.InstallProperty("InstalledProductName"), product.InstallProperty("VersionString"),
                 optionalMsiPublisher(function () { return product.InstallProperty("Publisher"); }), product.ProductCode, "");
-        } catch (error) { msi.errors++; }
+        } catch (error) { recordMsiError(error); }
+        finally { msiOperation = "Enumerator"; }
     }
-    msi.status = msi.errors ? "partial" : "complete";
+    msi.status = msi.errors ? (msi.records ? "partial" : "unavailable") : "complete";
 } catch (error) {
-    msi.errors++;
-    if (error && typeof error.number === "number") { msi.hresult = error.number; }
+    recordMsiError(error);
     msi.status = msi.records ? "partial" : "unavailable";
 }
 if (installer && msi.status === "unavailable") {
@@ -263,16 +286,16 @@ if (installer && msi.status === "unavailable") {
         for (; !codes.atEnd(); codes.moveNext()) {
             try {
                 var current = String(codes.item());
-                if (Number(installer.ProductState(current)) !== 5) { continue; }
+                if (!installedMsiState(installer.ProductState(current))) { continue; }
                 addMsiProduct(installer.ProductInfo(current, "InstalledProductName"),
                     installer.ProductInfo(current, "VersionString"),
                     optionalMsiPublisher(function () { return installer.ProductInfo(current, "Publisher"); }),
                     current, "machine/current-user");
-            } catch (error) { msi.errors++; }
+            } catch (error) { recordMsiError(error); }
         }
         msi.status = "partial";
     } catch (error) {
-        msi.errors++;
+        recordMsiError(error);
         if (msi.records) { msi.status = "partial"; }
     }
 }
@@ -605,24 +628,39 @@ function offlineSnapshot() {
         return evidence(system, false);
     });
     collect("processes", function () {
-        var rows = sectionRows("SELECT Name, ProcessId, ParentProcessId, ExecutablePath FROM Win32_Process", function (row) {
-            return {name: text(field(row, "Name"), 256), pid: Number(field(row, "ProcessId")),
-                parent: Number(field(row, "ParentProcessId")), path: text(field(row, "ExecutablePath"), 384)};
-        });
-        var missing = [], notApplicable = [];
-        for (var index = 0; index < rows.length; index++) {
-            if (rows[index].path) {
-                rows[index].path_status = "collected";
-            } else if (rows[index].pid === 0 || rows[index].pid === 4) {
-                rows[index].path_status = "not_applicable";
-                notApplicable.push(rows[index].pid);
-            } else {
-                rows[index].path_status = "unavailable";
-                missing.push(rows[index].pid);
-            }
+        var total = 0, rows = [], missing = [], notApplicable = [];
+        function processId(row, fieldName) {
+            var value = text(field(row, fieldName), 32);
+            if (!/^[0-9]+$/.test(value) || Number(value) > 4294967295) { return null; }
+            return Number(value);
         }
-        return evidence({total: rows.length, entries: rows, enumeration: "complete",
-            missing_executable_path: missing, executable_path_not_applicable: notApplicable}, missing.length > 0);
+        query("SELECT Name, ProcessId, ParentProcessId, ExecutablePath FROM Win32_Process", function (row) {
+            total++;
+            var item;
+            try {
+                var pid = processId(row, "ProcessId");
+                if (pid === null) { return; }
+                item = {name: text(field(row, "Name"), 256), pid: pid,
+                    parent: processId(row, "ParentProcessId"), path: ""};
+            } catch (error) { return; }
+            // Отказ в доступе к пути одного процесса не должен скрывать остальные записи.
+            try { item.path = text(field(row, "ExecutablePath"), 384); }
+            catch (error) { item.path = ""; }
+            if (!/\S/.test(item.path)) { item.path = ""; }
+            if (item.path) {
+                item.path_status = "collected";
+            } else if (pid === 0 || pid === 4) {
+                item.path_status = "not_applicable";
+                notApplicable.push(pid);
+            } else {
+                item.path_status = "unavailable";
+                missing.push(pid);
+            }
+            rows.push(item);
+        });
+        return evidence({total: total, entries: rows, enumeration: total === rows.length ? "complete" : "partial",
+            missing_executable_path: missing, executable_path_not_applicable: notApplicable},
+            total !== rows.length || missing.length > 0);
     });
     collect("tcp", function () {
         var netstat = shell.Exec('"' + filesystem.BuildPath(nativeSystem, "netstat.exe") + '" -ano');

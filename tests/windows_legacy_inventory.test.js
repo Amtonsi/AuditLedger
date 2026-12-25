@@ -194,7 +194,162 @@ test('MSI fallback stays partial and records stage scope fallback and HRESULT', 
     assert.equal(msi.records, 1);
     assert.equal(msi.errors, 1);
     assert.equal(msi.stage, 'ProductsEx');
+    assert.equal(msi.failed_operation, 'ProductsEx');
     assert.equal(msi.fallback, 'Installer.Products');
     assert.equal(msi.scope, 'machine/current-user');
     assert.equal(msi.hresult, -2147024894);
+});
+
+test('one denied or blank executable path does not discard the rest of the process table', () => {
+    const snapshot = collect({processes: [
+        {Name: 'first.exe', ProcessId: 10, ParentProcessId: 4, ExecutablePath: 'C:\\First.exe'},
+        {Name: 'restricted.exe', ProcessId: 11, ParentProcessId: 4,
+         get ExecutablePath() { throw new Error('denied'); }},
+        {Name: 'blank.exe', ProcessId: 12, ParentProcessId: 4, ExecutablePath: '   '},
+        {Name: 'last.exe', ProcessId: 13, ParentProcessId: 4, ExecutablePath: 'C:\\Last.exe'}
+    ]});
+    const {status, value} = snapshot.sections.processes;
+    assert.equal(status, 'partial');
+    assert.equal(value.enumeration, 'complete');
+    assert.equal(value.total, 4);
+    assert.deepEqual(value.entries.map(p => p.path_status), ['collected', 'unavailable', 'unavailable', 'collected']);
+    assert.deepEqual(value.missing_executable_path, [11, 12]);
+    assert.equal(value.entries[2].path, '');
+    assert.equal(value.entries[3].path, 'C:\\Last.exe');
+});
+
+test('missing process IDs are not mistaken for the system idle process or serialized as NaN', () => {
+    const snapshot = collect({processes: [
+        {Name: 'idle', ProcessId: 0, ParentProcessId: 0, ExecutablePath: null},
+        {Name: 'denied.exe', ProcessId: null, ParentProcessId: 4, ExecutablePath: null},
+        {Name: 'malformed.exe', ProcessId: undefined, ParentProcessId: 4, ExecutablePath: null},
+        {Name: 'valid.exe', ProcessId: '17', ParentProcessId: 4, ExecutablePath: 'C:\\Valid.exe'}
+    ]});
+    const {status, value} = snapshot.sections.processes;
+    assert.equal(status, 'partial');
+    assert.equal(value.total, 4);
+    assert.equal(value.enumeration, 'partial');
+    assert.deepEqual(value.entries.map(p => p.pid), [0, 17]);
+    assert.deepEqual(value.executable_path_not_applicable, [0]);
+});
+
+test('unreadable ProductsEx entries retain the HRESULT and allow the limited MSI fallback', () => {
+    const denied = Object.assign(new Error('private-error-message'), {number: -2147024891});
+    const snapshot = collect({installer: {
+        ProductsEx() { return [{InstallProperty() { throw denied; }}]; },
+        Products: ['{TEST-PRODUCT}'],
+        ProductState() { return 5; },
+        ProductInfo(code, property) {
+            return {InstalledProductName: 'Synthetic', VersionString: '1.0.0', Publisher: ''}[property];
+        }
+    }});
+    const msi = snapshot.inventory.software_coverage.msi;
+    assert.equal(msi.status, 'partial');
+    assert.equal(msi.errors, 1);
+    assert.equal(msi.hresult, denied.number);
+    assert.equal(msi.failed_operation, 'Product');
+    assert.equal(msi.records, 1);
+    assert.equal(msi.fallback, 'Installer.Products');
+    assert.equal(msi.scope, 'machine/current-user');
+    assert.equal(snapshot.inventory.software.filter(row => row.source === 'msi').length, 1);
+    assert.equal(JSON.stringify(snapshot).includes('private-error-message'), false);
+});
+
+test('partial ProductsEx results keep their scope and do not duplicate products via fallback', () => {
+    const good = {ProductCode: '{GOOD}', InstallProperty(key) {
+        return {State: '5', InstalledProductName: 'App', VersionString: '1.2', Publisher: ''}[key];
+    }};
+    const denied = Object.assign(new Error('not readable'), {number: -2147024891});
+    let fallback = false;
+    const snapshot = collect({installer: {
+        ProductsEx() { return [good, {InstallProperty() { throw denied; }}]; },
+        get Products() { fallback = true; return []; }
+    }});
+    const msi = snapshot.inventory.software_coverage.msi;
+    assert.equal(msi.status, 'partial');
+    assert.equal(msi.errors, 1);
+    assert.equal(msi.hresult, denied.number);
+    assert.equal(msi.failed_operation, 'Product');
+    assert.equal(msi.records, 1);
+    assert.equal(fallback, false);
+});
+
+test('an absent MSI state cannot be counted as a successful empty inventory', () => {
+    const snapshot = collect({installer: {
+        ProductsEx() { return [{InstallProperty() { return null; }}]; },
+        Products: []
+    }});
+    const msi = snapshot.inventory.software_coverage.msi;
+    assert.equal(msi.status, 'partial');
+    assert.equal(msi.records, 0);
+    assert.equal(msi.errors, 1);
+    assert.equal(msi.scope, 'machine/current-user');
+});
+
+test('successful MSI enumeration handles optional publisher, skips advertisements and never falls back', () => {
+    const app = {ProductCode: '{INSTALL}', InstallProperty(key) {
+        if (key === 'Publisher') { throw new Error('optional field omitted'); }
+        return {State: '5', InstalledProductName: 'Installed', VersionString: '1.2'}[key];
+    }};
+    const advertised = {InstallProperty(key) {
+        if (key !== 'State') { throw new Error('must not read advertised entry'); }
+        return '1';
+    }};
+    let fallback = false;
+    const snapshot = collect({installer: {
+        ProductsEx() { return [advertised, app]; },
+        get Products() { fallback = true; return []; }
+    }});
+    const msi = snapshot.inventory.software_coverage.msi;
+    assert.equal(msi.status, 'complete');
+    assert.equal(msi.records, 1);
+    assert.equal(msi.errors, 0);
+    assert.equal(msi.hresult, undefined);
+    assert.equal(msi.failed_operation, undefined);
+    assert.equal(fallback, false);
+    const records = snapshot.inventory.software.filter(row => row.source === 'msi');
+    assert.equal(records.length, 1);
+    assert.equal(records[0].name, 'Installed');
+    assert.equal(records[0].vendor, '');
+});
+
+test('unreadable MSI fallback keeps the original failure and reports unavailable', () => {
+    const error = Object.assign(new Error('unavailable'), {number: -2147467259});
+    const snapshot = collect({installer: {
+        ProductsEx() { throw error; },
+        get Products() { throw Object.assign(new Error('denied'), {number: -2147024891}); }
+    }});
+    const msi = snapshot.inventory.software_coverage.msi;
+    assert.equal(msi.status, 'unavailable');
+    assert.equal(msi.records, 0);
+    assert.equal(msi.errors, 2);
+    assert.equal(msi.failed_operation, 'ProductsEx');
+    assert.equal(msi.hresult, -2147467259);
+});
+
+test('permission errors on optional publisher retain the product and a partial warning', () => {
+    const denied = Object.assign(new Error('no access'), {number: -2147024891});
+    const app = {ProductCode: '{INSTALLED}', InstallProperty(key) {
+        if (key === 'Publisher') { throw denied; }
+        return {State: '5', InstalledProductName: 'Installed', VersionString: '1.2'}[key];
+    }};
+    const snapshot = collect({installer: {ProductsEx() { return [app]; }}});
+    const msi = snapshot.inventory.software_coverage.msi;
+    assert.equal(msi.status, 'partial');
+    assert.equal(msi.records, 1);
+    assert.equal(msi.errors, 1);
+    assert.equal(msi.hresult, denied.number);
+    assert.equal(msi.fallback, undefined);
+});
+
+test('a fallback HRESULT must not be attributed to an earlier failure without a code', () => {
+    const snapshot = collect({installer: {
+        ProductsEx() { throw new Error('no numeric status'); },
+        get Products() { throw Object.assign(new Error('denied'), {number: -2147024891}); }
+    }});
+    const msi = snapshot.inventory.software_coverage.msi;
+    assert.equal(msi.status, 'unavailable');
+    assert.equal(msi.failed_operation, 'ProductsEx');
+    assert.equal(msi.errors, 2);
+    assert.equal(msi.hresult, undefined);
 });

@@ -672,6 +672,18 @@ def windows_coverage(raw, platform=None):
                 section[field] = value
         if item.get("limited") is True:
             section["limited"] = True
+        if source == "msi" and item.get("status") in ("partial", "unavailable"):
+            for field, allowed in (
+                ("stage", ("CreateObject", "ProductsEx")),
+                ("failed_operation", ("CreateObject", "ProductsEx", "Enumerator", "Product")),
+                ("fallback", ("Installer.Products",)),
+                ("scope", ("machine/current-user",)),
+            ):
+                if item.get(field) in allowed:
+                    section[field] = item[field]
+            hr = item.get("hresult")
+            if type(hr) is int and -(2**31) <= hr < 2**32:
+                section["hresult"] = hr
         if source == "files":
             overflow = 0
             if isinstance(item.get("failures"), list):
@@ -725,6 +737,9 @@ def windows_software(rows, with_sources):
             continue
         reference = text(item.get("reference"), 384)
         evidence = {"source": source, "reference": reference}
+        view = item.get("registry_view")
+        if source in ("registry", "user_registry") and type(view) is int and view in (32, 64):
+            evidence["registry_view"] = view
         architecture = text(item.get("architecture"), 12).lower()
         if source in ("appx", "files") and architecture in windows_audit.APPLICATION_ARCHITECTURES:
             evidence["architecture"] = architecture

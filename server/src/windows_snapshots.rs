@@ -13,44 +13,6 @@ fn invalid(message: &str) -> AuthError {
 
 const LEGACY_SYSTEM_FILES: [&str; 2] = ["System32\\netapi32.dll", "System32\\drivers\\mrxsmb.sys"];
 
-fn preserve_msi_diagnostics(report: &mut Value, supplied: Option<&Value>) {
-    let Some(supplied) = supplied.and_then(Value::as_object) else {
-        return;
-    };
-    if !matches!(
-        supplied.get("status").and_then(Value::as_str),
-        Some("partial" | "unavailable")
-    ) {
-        return;
-    }
-    let Some(target) = report
-        .pointer_mut("/software_coverage/msi")
-        .and_then(Value::as_object_mut)
-    else {
-        return;
-    };
-    for (field, allowed) in [
-        ("stage", &["CreateObject", "ProductsEx"][..]),
-        ("fallback", &["Installer.Products"][..]),
-        ("scope", &["machine/current-user"][..]),
-    ] {
-        if supplied
-            .get(field)
-            .and_then(Value::as_str)
-            .is_some_and(|value| allowed.contains(&value))
-        {
-            target.insert(field.into(), supplied[field].clone());
-        }
-    }
-    if supplied
-        .get("hresult")
-        .and_then(Value::as_i64)
-        .is_some_and(|value| value >= i32::MIN as i64 && value <= u32::MAX as i64)
-    {
-        target.insert("hresult".into(), supplied["hresult"].clone());
-    }
-}
-
 fn normalize_registry_section(section: &mut Value, required: &[&str]) {
     let Some(mut value) = section.get("value").and_then(Value::as_object).cloned() else {
         return;
@@ -346,7 +308,6 @@ fn modern(
     let mut normalized_facts = facts.clone();
     normalize_modern_file_versions(&mut normalized_facts);
     let mut report = inventory::windows_report(&normalized_facts)?;
-    preserve_msi_diagnostics(&mut report, facts.pointer("/software_coverage/msi"));
     if let Some(scope) = file_walk_scope {
         file_inventory::apply_pass(
             &mut report,
@@ -551,7 +512,6 @@ fn legacy(document: &Value) -> Result<Value, AuthError> {
             "msi": supplied.get("msi"), "user_registry": supplied.get("user_registry"),
             "services": supplied.get("services"), "files": supplied.get("files")});
         report["software_coverage"] = inventory::windows_coverage(Some(&raw), Some(&platform));
-        preserve_msi_diagnostics(&mut report, supplied.get("msi"));
         if matches!(
             report["software_coverage"]["msi"]["status"].as_str(),
             Some("partial" | "unavailable")
@@ -1489,6 +1449,66 @@ mod tests {
     }
 
     #[test]
+    fn offline_inventory_keeps_both_legacy_registry_views_and_msi_diagnostics() {
+        fn verify(raw: &[u8]) {
+            let doc: Value = serde_json::from_slice(raw).unwrap();
+            let input = &doc["inventory"];
+            let output = super::parse(raw, "", None, None, None).unwrap();
+            let pair = |row: &Value| (
+                row["source"].as_str().unwrap_or_default().to_owned(),
+                row["reference"].as_str().unwrap_or_default().to_owned(),
+                row["registry_view"].as_u64(),
+            );
+            let mut before: Vec<_> = input["software"].as_array().unwrap().iter().map(pair).collect();
+            let mut after: Vec<_> = output["software"].as_array().unwrap().iter()
+                .flat_map(|row| row["evidence"].as_array().unwrap()).map(pair).collect();
+            before.sort_unstable();
+            after.sort_unstable();
+            // A failure must not print the raw host, file names or registry paths.
+            assert!(!before.is_empty() && before == after, "software evidence changed on import");
+            let source = &input["software_coverage"]["msi"];
+            let saved = &output["software_coverage"]["msi"];
+            for field in ["status", "records", "errors", "stage", "failed_operation", "hresult", "fallback", "scope"] {
+                assert!(source[field] == saved[field], "MSI field changed on import: {field}");
+            }
+            if source["status"] == "partial" {
+                assert!(output["warnings"].as_array().unwrap().iter()
+                    .any(|item| item == "windows_software_incomplete"));
+            }
+            if let Some(processes) = doc.pointer("/sections/processes/value/entries").and_then(Value::as_array) {
+                let saved = &output["audit"]["sections"]["processes"];
+                assert_eq!(processes.len(), saved["value"]["entries"].as_array().unwrap().len());
+                let missing = processes.iter().filter(|row| {
+                    !matches!(row["pid"].as_u64(), Some(0 | 4))
+                        && row["path"].as_str().unwrap_or("").trim().is_empty()
+                }).count();
+                assert_eq!(saved["value"]["missing_executable_path"].as_array().unwrap().len(), missing);
+                if missing > 0 {
+                    assert_eq!(saved["status"], "partial");
+                }
+            }
+        }
+        let mut sample = modern();
+        let data = &mut sample["inventory"];
+        data["software_coverage"]["msi"] = json!({
+            "status":"partial", "records":1, "errors":1, "stage":"ProductsEx",
+            "failed_operation":"ProductsEx", "hresult":-2147467259_i64,
+            "scope":"machine/current-user", "fallback":"Installer.Products"
+        });
+        let rows = data["software"].as_array_mut().unwrap();
+        rows[0]["registry_view"] = json!(32);
+        let mut second = rows[0].clone();
+        second["registry_view"] = json!(64);
+        rows.push(second);
+        verify(&serde_json::to_vec(&sample).unwrap());
+        if let Some(path) = std::env::var_os("AUDITLEDGER_QA_XP_SNAPSHOT") {
+            let metadata = std::fs::metadata(&path).unwrap();
+            assert!(metadata.is_file() && metadata.len() <= 32 * 1024 * 1024);
+            verify(&std::fs::read(path).unwrap());
+        }
+    }
+
+    #[test]
     fn preserves_modern_and_raw_legacy_msi_fallback_diagnostics_and_software_warning() {
         for mut document in [modern(), xp()] {
             let target = if document["format"] == "auditledger-windows-offline/1" {
@@ -1498,7 +1518,7 @@ mod tests {
             };
             target["software_coverage"]["msi"] = json!({
                 "status": "partial", "records": 1, "errors": 1,
-                "stage": "ProductsEx", "fallback": "Installer.Products",
+                "stage": "ProductsEx", "failed_operation": "Enumerator", "fallback": "Installer.Products",
                 "scope": "machine/current-user", "hresult": -2147024894_i64
             });
             let report = super::parse(
@@ -1511,6 +1531,7 @@ mod tests {
             .unwrap();
             assert_eq!(report["software_coverage"]["msi"]["status"], "partial");
             assert_eq!(report["software_coverage"]["msi"]["stage"], "ProductsEx");
+            assert_eq!(report["software_coverage"]["msi"]["failed_operation"], "Enumerator");
             assert_eq!(
                 report["software_coverage"]["msi"]["fallback"],
                 "Installer.Products"
