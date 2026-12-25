@@ -403,6 +403,20 @@ fn valid_cve(identifier: &str) -> bool {
 }
 
 fn bdu_records(data: &[u8]) -> Result<Vec<(String, Value)>, AuthError> {
+    let mut records = Vec::new();
+    visit_bdu(data, |id, value| {
+        records.push((id, value));
+        Ok(())
+    })?;
+    Ok(records)
+}
+
+// Emit each normalized vulnerability immediately. Only the enclosing transaction
+// can publish the revision, after the XML trailer and count have been checked.
+fn visit_bdu(
+    data: &[u8],
+    visit: impl FnMut(String, Value) -> Result<(), AuthError>,
+) -> Result<(), AuthError> {
     if data.starts_with(b"PK") {
         const MAX_XML: u64 = 1024 * 1024 * 1024;
         let mut archive = ZipArchive::new(std::io::Cursor::new(data))
@@ -455,9 +469,9 @@ fn bdu_records(data: &[u8]) -> Result<Vec<(String, Value)>, AuthError> {
         if document.is_empty() || document.len() as u64 > MAX_XML {
             return Err(invalid("XML БДУ превышает допустимый размер."));
         }
-        return bdu_xml_records(&document);
+        return visit_bdu_xml(&document, visit);
     }
-    bdu_xml_records(data)
+    visit_bdu_xml(data, visit)
 }
 
 fn safe_archive_name(name: &str) -> bool {
@@ -475,7 +489,10 @@ fn safe_archive_name(name: &str) -> bool {
         })
 }
 
-fn bdu_xml_records(data: &[u8]) -> Result<Vec<(String, Value)>, AuthError> {
+fn visit_bdu_xml(
+    data: &[u8],
+    mut visit: impl FnMut(String, Value) -> Result<(), AuthError>,
+) -> Result<(), AuthError> {
     let text = std::str::from_utf8(data).map_err(|_| invalid("Некорректная кодировка XML БДУ."))?;
     if text.contains("<!DOCTYPE") || text.contains("<!ENTITY") {
         return Err(invalid("Небезопасный XML БДУ."));
@@ -484,7 +501,7 @@ fn bdu_xml_records(data: &[u8]) -> Result<Vec<(String, Value)>, AuthError> {
     reader.config_mut().trim_text(false);
     let mut buffer = Vec::new();
     let mut stack: Vec<XmlNode> = Vec::new();
-    let mut records = Vec::new();
+    let mut count = 0usize;
     let mut declared = None;
     loop {
         match reader.read_event_into(&mut buffer) {
@@ -582,10 +599,11 @@ fn bdu_xml_records(data: &[u8]) -> Result<Vec<(String, Value)>, AuthError> {
                         .collect::<BTreeSet<_>>()
                         .into_iter()
                         .collect::<Vec<_>>();
-                    records.push((
+                    visit(
                         identifier,
                         json!({"title":title,"fields":fields,"cve_ids":cve_ids}),
-                    ));
+                    )?;
+                    count += 1;
                 } else if let Some(parent) = stack.last_mut() {
                     parent.children.push(node);
                 }
@@ -623,10 +641,10 @@ fn bdu_xml_records(data: &[u8]) -> Result<Vec<(String, Value)>, AuthError> {
         }
         buffer.clear();
     }
-    if !stack.is_empty() || declared != Some(records.len()) || records.is_empty() {
+    if !stack.is_empty() || declared != Some(count) || count == 0 {
         return Err(invalid("Число записей БДУ не совпадает с заголовком."));
     }
-    Ok(records)
+    Ok(())
 }
 
 fn sha256(data: &[u8]) -> String {
@@ -854,12 +872,11 @@ pub(crate) fn publish_catalog(
         VALUES ($1, $2, $3, $4, $5, $6) RETURNING id::text", &[&source,&digest,&format!("package-v1:{}",&digest[..16]),&coverage,&identity,&signer])?.get(0);
     let mut total = 0i32;
     let mut identifiers = BTreeSet::new();
+    let insert_record = transaction.prepare(
+        "INSERT INTO catalog_records VALUES ($1::text::uuid,$2,$3,$4,$5,$6)",
+    )?;
     for document in documents {
         let data = package_document(&mut archive, &document)?;
-        let records = parsed_records(source, &data, &document.url)?;
-        if records.is_empty() {
-            return Err(invalid("Документ каталога не содержит записей."));
-        }
         transaction.execute(
             "INSERT INTO catalog_documents VALUES ($1::text::uuid,$2,$3,$4,$5)",
             &[
@@ -870,14 +887,14 @@ pub(crate) fn publish_catalog(
                 &document.sha256,
             ],
         )?;
-        for record in records {
+        let mut insert = |record: crate::catalog_records::Record| -> Result<(), AuthError> {
             if !identifiers.insert(record.external_id.clone()) {
                 return Err(invalid(
                     "Повторный идентификатор записи в редакции каталога.",
                 ));
             }
             transaction.execute(
-                "INSERT INTO catalog_records VALUES ($1::text::uuid,$2,$3,$4,$5,$6)",
+                &insert_record,
                 &[
                     &revision,
                     &record.external_id,
@@ -890,6 +907,21 @@ pub(crate) fn publish_catalog(
             total = total
                 .checked_add(1)
                 .ok_or_else(|| invalid("Превышено допустимое число записей каталога."))?;
+            Ok(())
+        };
+        if source == "bdu" {
+            visit_bdu(&data, |external_id, normalized| {
+                insert(crate::catalog_records::Record {
+                    external_id,
+                    kind: "vulnerability",
+                    normalized,
+                })
+            })?;
+        } else {
+            let records = validate_catalog_document(source, &data, &document.url)?;
+            for record in records {
+                insert(record)?;
+            }
         }
     }
     transaction.execute(
@@ -1201,6 +1233,22 @@ mod tests {
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     #[test]
+    fn bdu_stream_propagates_sink_errors_and_checks_the_final_count() {
+        let xml = br#"<vulnerabilities count="2"><vul><identifier>BDU:2024-00001</identifier><name>first</name></vul></vulnerabilities>"#;
+        let mut seen = Vec::new();
+        let result = super::visit_bdu(xml, |id, value| {
+            seen.push((id, value["title"].clone()));
+            Ok(())
+        });
+        assert!(result.is_err(), "a short document must not be committed");
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].0, "BDU:2024-00001");
+        assert_eq!(seen[0].1, "first");
+        let result = super::visit_bdu(xml, |_, _| Err(super::AuthError::Unavailable));
+        assert!(matches!(result, Err(super::AuthError::Unavailable)));
+    }
+
+    #[test]
     fn bdu_official_zip_accepts_a_renamed_nested_xml_document() {
         let xml = br#"<vulnerabilities count="1"><vul><identifier>BDU:2099-00001</identifier><name>Example</name></vul></vulnerabilities>"#;
         let mut archive = ZipWriter::new(std::io::Cursor::new(Vec::new()));
@@ -1245,7 +1293,7 @@ mod tests {
                 "<vulnerabilities count=\"1\"><vul><identifier>BDU:2099-00001</identifier><name>{reference}</name></vul></vulnerabilities>"
             );
             assert!(
-                super::bdu_xml_records(xml.as_bytes()).is_err(),
+                super::bdu_records(xml.as_bytes()).is_err(),
                 "accepted {reference}"
             );
         }
