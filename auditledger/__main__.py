@@ -15,7 +15,7 @@ from uuid import UUID
 import psycopg
 
 from . import auth, catalog, collect, http_settings, queue, server_jobs, training
-from .db import ROOT, connect, migrate, provision_runtime
+from .db import ROOT, connect, migrate, provision_runtime, web_pool
 
 
 def setup_user(username):
@@ -355,7 +355,8 @@ def main():
                 Thread(target=retention.serve, name="data-retention", daemon=True).start()
                 queue.schedule()
             case "serve":
-                serve(os.getenv("AUDIT_HTTP_ADDR", http_settings.DEFAULT_ADDRESS))
+                with web_pool():
+                    serve(os.getenv("AUDIT_HTTP_ADDR", http_settings.DEFAULT_ADDRESS))
             case "worker-token":
                 print(secrets.token_urlsafe(32))
             case "export-contracts":

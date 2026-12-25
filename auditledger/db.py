@@ -1,6 +1,7 @@
 import hashlib
 import os
 import re
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 import psycopg
@@ -16,13 +17,71 @@ class DatabaseUnavailable(psycopg.OperationalError):
     """Не удалось открыть соединение с PostgreSQL."""
 
 
-def connect(*, autocommit=False):
+_WEB_POOL = None
+_CONNECTION = {
+    "row_factory": dict_row, "connect_timeout": 5,
+    "options": "-c statement_timeout=15000 -c lock_timeout=5000",
+}
+
+
+def _reset_web_session(db):
+    # The pool rolls back any unfinished transaction before reset. DISCARD ALL
+    # also releases advisory locks, prepared statements and temporary objects.
+    db.autocommit = True
     try:
-        return psycopg.connect(
-            os.environ["AUDIT_DATABASE_URL"], row_factory=dict_row,
-            autocommit=autocommit, connect_timeout=5,
-            options="-c statement_timeout=15000 -c lock_timeout=5000",
-        )
+        db.execute("DISCARD ALL", prepare=False)
+    finally:
+        db.autocommit = False
+
+
+@contextmanager
+def web_pool(*, max_size=8):
+    """Use a bounded pool only for the lifetime of the HTTP process."""
+    from psycopg_pool import ConnectionPool
+
+    global _WEB_POOL
+    if _WEB_POOL is not None:
+        raise RuntimeError("The HTTP database pool is already active")
+    dsn = os.getenv("AUDIT_DATABASE_URL")
+    if not dsn:
+        yield
+        return
+    with ConnectionPool(
+        dsn, kwargs={**_CONNECTION, "prepare_threshold": None},
+        min_size=0, max_size=max_size, max_idle=30, max_lifetime=120, timeout=5,
+        check=ConnectionPool.check_connection, reset=_reset_web_session, open=False,
+    ) as pool:
+        _WEB_POOL = pool
+        try:
+            yield
+        finally:
+            _WEB_POOL = None
+
+
+@contextmanager
+def _web_connection(pool):
+    # Only translate acquisition failures. Keep query errors visible to callers.
+    with ExitStack() as stack:
+        try:
+            db = stack.enter_context(pool.connection())
+        except psycopg.OperationalError as exc:
+            raise DatabaseUnavailable("Не удалось подключиться к PostgreSQL.") from exc
+        yield db
+
+
+def connect(*, autocommit=False):
+    dsn = os.environ["AUDIT_DATABASE_URL"]
+    pool = _WEB_POOL
+    if pool is not None and not autocommit and dsn == pool.conninfo:
+        return _web_connection(pool)
+    # Direct connections (CLI, background jobs) may time out while Windows
+    # creates a PostgreSQL backend. Retry only before obtaining a connection.
+    # Never replay a transaction, an authentication error, or a pool timeout.
+    try:
+        try:
+            return psycopg.connect(dsn, autocommit=autocommit, **_CONNECTION)
+        except psycopg.errors.ConnectionTimeout:
+            return psycopg.connect(dsn, autocommit=autocommit, **_CONNECTION)
     except psycopg.OperationalError as exc:
         raise DatabaseUnavailable("Не удалось подключиться к PostgreSQL.") from exc
 

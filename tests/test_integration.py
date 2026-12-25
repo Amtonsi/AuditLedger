@@ -2490,6 +2490,74 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("Показатели проекта", self.client.get(f"/projects/{center}").text)
         self.assertEqual(self.client.get(f"/projects/{self.other}/network/consolidation").status_code, 404)
 
+    def test_web_pool_clears_session_changes_and_rolls_back_failures(self):
+        from auditledger.db import web_pool
+
+        with web_pool(max_size=1):
+            with connect() as db:
+                pid = db.info.backend_pid
+                previous = db.execute("SHOW application_name").fetchone()["application_name"]
+                db.execute("SET application_name='temporary-request'")
+                db.execute("CREATE TEMP TABLE local_probe(value int)")
+                db.execute("SELECT pg_advisory_lock(142857, 792468)")
+            with connect() as db:
+                self.assertEqual(db.info.backend_pid, pid)
+                self.assertEqual(db.execute("SHOW application_name").fetchone()["application_name"], previous)
+                self.assertIsNone(db.execute("SELECT to_regclass('pg_temp.local_probe') AS t").fetchone()["t"])
+                self.assertIsNone(db.execute("SELECT 1 FROM pg_locks WHERE locktype='advisory' "
+                                             "AND pid=pg_backend_pid()").fetchone())
+            with self.assertRaises(psycopg.errors.DivisionByZero), connect() as db:
+                db.execute("SELECT 1 / 0")
+            with connect() as db:
+                self.assertEqual(db.info.backend_pid, pid)
+                self.assertEqual(db.execute("SELECT 42 AS n").fetchone()["n"], 42)
+            with connect(autocommit=True) as independent:
+                self.assertNotEqual(independent.info.backend_pid, pid)
+                self.assertTrue(independent.autocommit)
+        with connect() as db:
+            self.assertNotEqual(db.info.backend_pid, pid)
+
+    def test_login_uses_one_connection_without_an_open_transaction_during_verification(self):
+        name = "session-" + uuid4().hex
+        password = secrets.token_urlsafe(30)
+        with connect() as db:
+            db.execute("INSERT INTO users(username,password_hash) VALUES (%s,%s)",
+                       (name, auth.make_password(password)))
+        sessions = []
+        verify = auth.verify_password
+
+        def open_session():
+            sessions.append(connect())
+            return sessions[-1]
+
+        def check_password(value, stored):
+            self.assertEqual(len(sessions), 1)
+            self.assertEqual(sessions[0].info.transaction_status, psycopg.pq.TransactionStatus.IDLE)
+            return verify(value, stored)
+
+        with patch.object(auth, "connect", side_effect=open_session), \
+             patch.object(auth, "verify_password", side_effect=check_password):
+            token, location = auth.login(name, password, "192.0.2.237")
+        self.assertEqual(location, "/welcome")
+        self.assertEqual(len(sessions), 1)
+        self.assertTrue(sessions[0].closed)
+        with connect() as db:
+            attempts = db.execute("SELECT attempts FROM login_limits WHERE fingerprint=%s",
+                                  (auth.sha256(("user:" + name).encode()),)).fetchone()
+            self.assertEqual(attempts["attempts"], 1)
+            self.assertIsNotNone(db.execute("SELECT 1 FROM sessions WHERE token_hash=%s",
+                                             (auth.sha256(token.encode()),)).fetchone())
+
+    def test_login_attempt_is_recorded_even_if_the_verifier_raises(self):
+        name = "test-attempt-" + uuid4().hex
+        with patch.object(auth, "verify_password", side_effect=RuntimeError("fixture failure")):
+            with self.assertRaisesRegex(RuntimeError, "fixture failure"):
+                auth.login(name, secrets.token_urlsafe(24), "192.0.2.238")
+        with connect() as db:
+            row = db.execute("SELECT attempts FROM login_limits WHERE fingerprint=%s",
+                             (auth.sha256(("user:" + name).encode()),)).fetchone()
+            self.assertEqual(row["attempts"], 1)
+
     def test_first_login_credentials_require_local_password_change(self):
         from fastapi.testclient import TestClient
         from auditledger.app import application

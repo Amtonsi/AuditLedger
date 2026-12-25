@@ -28,6 +28,31 @@ from auditledger.app import RequestGuard, application
 from auditledger.db import DatabaseUnavailable
 
 
+def test_direct_connection_recovers_from_one_startup_timeout():
+    opened = object()
+    with patch.dict(os.environ, AUDIT_DATABASE_URL="postgresql://example.invalid"), \
+         patch.object(db.psycopg, "connect", side_effect=[psycopg.errors.ConnectionTimeout(), opened]) as connect:
+        assert db.connect(autocommit=True) is opened
+    assert connect.call_count == 2
+    assert connect.call_args_list[0] == connect.call_args_list[1]
+    assert connect.call_args.kwargs["autocommit"] is True
+
+
+@pytest.mark.parametrize(("failure", "attempts"), [
+    (psycopg.errors.ConnectionTimeout, 2),
+    (psycopg.errors.InvalidPassword, 1),
+    (psycopg.OperationalError, 1),
+])
+def test_direct_connection_limits_retries_and_redacts_errors(failure, attempts):
+    with patch.dict(os.environ, AUDIT_DATABASE_URL="postgresql://example.invalid"), \
+         patch.object(db.psycopg, "connect", side_effect=failure("private endpoint")) as connect:
+        with pytest.raises(DatabaseUnavailable) as caught:
+            db.connect()
+    assert connect.call_count == attempts
+    assert "private endpoint" not in str(caught.value)
+    assert type(caught.value.__cause__) is failure
+
+
 def test_migration_rejects_a_package_without_migrations_before_connecting(tmp_path):
     with patch.object(db, "ROOT", tmp_path), patch.object(db, "connect") as connect:
         with pytest.raises(RuntimeError, match="migration"):

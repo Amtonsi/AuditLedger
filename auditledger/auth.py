@@ -99,8 +99,14 @@ def session_cookie(request):
 
 
 def consume_attempt(username, address, purpose=""):
-    keys = [sha256((purpose + key).encode()) for key in ("ip:" + address, "user:" + username.casefold())]
     with connect() as db:
+        _consume_attempt(db, username, address, purpose)
+
+
+def _consume_attempt(db, username, address, purpose=""):
+    keys = [sha256((purpose + key).encode()) for key in ("ip:" + address, "user:" + username.casefold())]
+    # Commit before returning or raising a rate-limit response, even if a later check fails.
+    with db.transaction():
         for key in keys:
             attempts = db.execute("""
                 INSERT INTO login_limits VALUES (%s, now(), 1)
@@ -132,23 +138,25 @@ def local_setup(request):
 def login(username, password, address, *, allow_setup=False, secure_transport=False, otp=""):
     if len(username) > 64 or len(password) > PASSWORD_MAX or "\x00" in username:
         raise HTTPException(401, "Неверные данные входа")
-    consume_attempt(username, address)
     with connect() as db:
-        user = db.execute("""
-            SELECT id, password_hash, disabled_at, must_change_password FROM users WHERE username = %s
-        """, (username,)).fetchone()
-        if user is None and allow_setup and username == FIRST_ACCOUNT and password == FIRST_PASSWORD:
-            db.execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
-            if not db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
-                user = db.execute("""
-                    INSERT INTO users(username, password_hash, must_change_password, server_admin)
-                    VALUES (%s, %s, true, true)
-                    RETURNING id, password_hash, disabled_at, must_change_password
-                """, (username, make_password(password))).fetchone()
-                create_project(db, "Аудит инфраструктуры", user["id"])
-    valid = verify_password(password, user["password_hash"] if user else None)
-    token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
-    with connect() as db:
+        _consume_attempt(db, username, address)
+        with db.transaction():
+            user = db.execute("""
+                SELECT id, password_hash, disabled_at, must_change_password FROM users WHERE username = %s
+            """, (username,)).fetchone()
+            if user is None and allow_setup and username == FIRST_ACCOUNT and password == FIRST_PASSWORD:
+                db.execute("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE")
+                if not db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+                    user = db.execute("""
+                        INSERT INTO users(username, password_hash, must_change_password, server_admin)
+                        VALUES (%s, %s, true, true)
+                        RETURNING id, password_hash, disabled_at, must_change_password
+                    """, (username, make_password(password))).fetchone()
+                    create_project(db, "Аудит инфраструктуры", user["id"])
+        # scrypt must run without an open transaction. Recheck the saved hash
+        # and account state under the existing row lock before creating a session.
+        valid = verify_password(password, user["password_hash"] if user else None)
+        token, csrf = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         current = None
         if valid and user["disabled_at"] is None:
             require_mfa = mfa.required(db, lock="share")
