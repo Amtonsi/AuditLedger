@@ -316,6 +316,20 @@ def start_services(payload, data, evidence, state, db_port, web_port, agent_host
             raise RuntimeError(f"Service cleanup failed for {failed}")
 
 
+def verify_native_payload(payload, expected_sha256):
+    required = ("auditledger-server.exe", "audit-worker.exe", "audit_worker.dll", "postgres/bin/pg_ctl.exe",
+                "postgres/bin/postgres.exe", "postgres/bin/psql.exe", "catalogs/manifest.json", "age/age.exe",
+                "auditledger/windows_rpc.ps1")
+    if any(not (payload / name).is_file() for name in required):
+        raise ValueError("Use the complete native Windows payload.")
+    with (payload / required[0]).open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if expected_sha256 and digest != expected_sha256.lower():
+        raise ValueError("Unexpected server checksum.")
+    subprocess.run([payload / required[0], "native-payload-smoke"], check=True, timeout=60)
+    return digest
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--payload", required=True, type=Path)
@@ -331,14 +345,10 @@ def main():
     for first, second in ((payload, data), (data, evidence), (payload, evidence)):
         if first.is_relative_to(second) or second.is_relative_to(first):
             cli.error("The payload, data and evidence paths must not overlap.")
-    required = ("auditledger-server.exe", "audit-worker.exe", "audit_worker.dll", "postgres/bin/pg_ctl.exe",
-                "postgres/bin/postgres.exe", "postgres/bin/psql.exe", "catalogs/manifest.json", "age/age.exe")
-    if any(not (payload / name).is_file() for name in required):
-        cli.error("Use the complete native Windows payload.")
-    with (payload / required[0]).open("rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
-    if args.expected_sha256 and digest != args.expected_sha256.lower():
-        cli.error("Unexpected server checksum.")
+    try:
+        digest = verify_native_payload(payload, args.expected_sha256)
+    except (ValueError, subprocess.SubprocessError, OSError) as error:
+        cli.error(str(error))
     if data.exists() or evidence.exists():
         cli.error("Both output directories must be new.")
     db_port, web_port = available_port(), available_port()

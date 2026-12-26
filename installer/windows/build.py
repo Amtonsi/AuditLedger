@@ -153,6 +153,7 @@ def stage(args):
     payload.mkdir(parents=True)
     for name in ("bootstrap.ps1", "service.ps1", "rollback.ps1"):
         shutil.copy2(HERE / name, payload / name)
+    stage_windows_script(payload)
     shutil.copy2(args.server, payload / "auditledger-server.exe")
     shutil.copy2(args.worker, payload / "audit-worker.exe")
     shutil.copy2(args.worker.with_name("audit_worker.dll"), payload / "audit_worker.dll")
@@ -203,8 +204,30 @@ def check_postgres_runtime(payload):
             raise ValueError(f"Bundled {binary.name} failed with 0x{code:08X}.{hint}") from error
 
 
+def windows_script_bytes():
+    # Windows PowerShell 5.1 treats files without a BOM as the active ANSI
+    # code page. Use identical bytes regardless of the checkout line endings.
+    source = ROOT / "auditledger" / "windows_rpc.ps1"
+    return source.read_text(encoding="utf-8-sig").encode("utf-8-sig")
+
+
+def stage_windows_script(payload):
+    path = payload / "auditledger" / "windows_rpc.ps1"
+    path.parent.mkdir(exist_ok=True)
+    with path.open("xb") as target:
+        target.write(windows_script_bytes())
+
+
+def check_windows_script(payload):
+    path = payload / "auditledger" / "windows_rpc.ps1"
+    if path.is_symlink() or not path.is_file() or path.read_bytes() != windows_script_bytes():
+        raise ValueError("Missing or inconsistent windows_rpc.ps1 in the staged payload.")
+
+
 def check_payload_runtime(payload):
     """Проверяет нативный пакет даже при компиляции ранее подготовленного пакета."""
+    from installer.build_paths import check_release_paths
+
     if (payload / "python").exists() or (payload / "runtime.py").exists() or (payload / "app").exists():
         raise ValueError("The production payload must not contain the legacy Python runtime or application.")
     for name in ("auditledger-server.exe", "audit-worker.exe", "audit_worker.dll"):
@@ -212,6 +235,8 @@ def check_payload_runtime(payload):
         with path.open("rb") as stream:
             if stream.read(2) != b"MZ":
                 raise ValueError(f"Missing or invalid native payload component: {name}")
+        check_release_paths(path)
+    check_windows_script(payload)
     check_postgres_runtime(payload)
     subprocess.run([payload / "auditledger-server.exe", "native-payload-smoke"], check=True)
 

@@ -36,6 +36,31 @@ class StagedPackageTests(TestCase):
                                                "records": 2, "sha256": sha256(b"<seed/>").hexdigest()}},
                              fstec_oval={**self.manifest["fstec_oval"], "parts": self.parts})
 
+    def test_checks_native_payload_before_starting_local_services(self):
+        from unittest.mock import patch
+
+        server = self.seed / "auditledger-server.exe"
+        for name in ("auditledger-server.exe", "audit-worker.exe", "audit_worker.dll", "postgres/bin/pg_ctl.exe",
+                     "postgres/bin/postgres.exe", "postgres/bin/psql.exe", "catalogs/manifest.json", "age/age.exe"):
+            path = self.seed / name
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_bytes(b"fixture")
+        expected = sha256(b"fixture").hexdigest()
+        with patch.object(smoke.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "complete"):
+                smoke.verify_native_payload(self.seed, expected)
+            (self.seed / "auditledger").mkdir()
+            (self.seed / "auditledger/windows_rpc.ps1").write_bytes(b"script")
+            with self.assertRaisesRegex(ValueError, "checksum"):
+                smoke.verify_native_payload(self.seed, "0" * 64)
+            run.assert_not_called()
+            run.side_effect = smoke.subprocess.CalledProcessError(1, "native-payload-smoke")
+            with self.assertRaises(smoke.subprocess.CalledProcessError):
+                smoke.verify_native_payload(self.seed, expected)
+            run.side_effect = None
+            self.assertEqual(expected, smoke.verify_native_payload(self.seed, expected.upper()))
+            run.assert_called_with([server, "native-payload-smoke"], check=True, timeout=60)
+
     def check(self, installed):
         return smoke.check_catalogs(self.manifest, installed, self.seed)
 

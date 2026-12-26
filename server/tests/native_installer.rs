@@ -2,22 +2,10 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
-    sync::atomic::{AtomicU64, Ordering},
 };
 
-static NEXT: AtomicU64 = AtomicU64::new(0);
-
-fn fixture(name: &str) -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/native-installer-tests")
-        .join(format!(
-            "{name}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
+fn fixture(name: &str) -> tempfile::TempDir {
+    tempfile::Builder::new().prefix(name).tempdir().unwrap()
 }
 
 fn source(relative: &str) -> String {
@@ -33,8 +21,9 @@ fn server() -> Command {
     Command::new(env!("CARGO_BIN_EXE_auditledger-server"))
 }
 
-fn database_incident_fixture(name: &str) -> (PathBuf, PathBuf) {
-    let root = fixture(name);
+fn database_incident_fixture(name: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let directory = fixture(name);
+    let root = directory.path();
     let install = root.join("install");
     let data = root.join("data");
     fs::create_dir_all(install.join("postgres/bin")).unwrap();
@@ -48,7 +37,7 @@ fn database_incident_fixture(name: &str) -> (PathBuf, PathBuf) {
     fs::write(data.join("database/postgres.json"), "{\"port\":55436}\n").unwrap();
     fs::write(data.join("app/runtime.json"), "{\"AUDIT_DATABASE_URL\":\"configured\"}\n")
         .unwrap();
-    (install, data)
+    (directory, install, data)
 }
 
 fn database_output(install: &Path, data: &Path) -> std::process::Output {
@@ -103,7 +92,8 @@ fn production_installer_does_not_install_or_launch_python() {
 
 #[test]
 fn native_prepare_separates_owner_and_runtime_credentials() {
-    let root = fixture("prepare");
+    let directory = fixture("prepare");
+    let root = directory.path();
     let data = root.join("data");
     let install = root.join("install");
     fs::create_dir_all(install.join("age")).unwrap();
@@ -113,7 +103,10 @@ fn native_prepare_separates_owner_and_runtime_credentials() {
     )
     .unwrap();
     fs::copy(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/age/bin/age/age-keygen.exe"),
+        std::env::var_os("AUDITLEDGER_QA_AGE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/age/bin/age"))
+            .join("age-keygen.exe"),
         install.join("age/age-keygen.exe"),
     )
     .unwrap();
@@ -183,11 +176,13 @@ fn native_prepare_separates_owner_and_runtime_credentials() {
     );
     assert!(data.join("app/agent-tls/ca.pem").is_file());
     assert!(data.join("app/agent-tls/active").is_file());
+    directory.close().unwrap();
 }
 
 #[test]
 fn native_prepare_rejects_unsafe_agent_network_settings() {
-    let root = fixture("validation");
+    let directory = fixture("validation");
+    let root = directory.path();
     for address in ["8.8.8.8", "::1", "0.0.0.0"] {
         let output = server()
             .arg("install-prepare")
@@ -226,7 +221,7 @@ fn native_prepare_rejects_unsafe_agent_network_settings() {
 
 #[test]
 fn native_database_missing_cluster_fails_closed_without_initdb() {
-    let (install, data) = database_incident_fixture("missing-cluster");
+    let (_directory, install, data) = database_incident_fixture("missing-cluster");
     let marker = data.join("database/keep.txt");
     fs::write(&marker, b"existing runtime data").unwrap();
 
@@ -244,7 +239,7 @@ fn native_database_missing_cluster_fails_closed_without_initdb() {
 
 #[test]
 fn native_database_unexpected_cluster_fails_closed_and_preserves_files() {
-    let (install, data) = database_incident_fixture("unexpected-cluster");
+    let (_directory, install, data) = database_incident_fixture("unexpected-cluster");
     let cluster = data.join("database/cluster");
     fs::create_dir(&cluster).unwrap();
     let marker = cluster.join("keep.txt");
@@ -266,7 +261,8 @@ fn native_database_unexpected_cluster_fails_closed_and_preserves_files() {
 
 #[test]
 fn native_database_initialize_service_and_cli_commands_are_available() {
-    let root = fixture("runtime-commands");
+    let directory = fixture("runtime-commands");
+    let root = directory.path();
     for arguments in [
         vec!["install-database"],
         vec!["install-initialize"],
@@ -275,7 +271,7 @@ fn native_database_initialize_service_and_cli_commands_are_available() {
     ] {
         let output = server()
             .arg(&arguments[0])
-            .arg(&data_path(&root))
+            .arg(data_path(root))
             .args(&arguments[1..])
             .output()
             .unwrap();
@@ -297,7 +293,8 @@ fn native_agent_payload_is_exported_without_python_server_imports() {
         build.contains("agent-payload"),
         "agent builder must use the Rust payload exporter"
     );
-    let root = fixture("agent-payload");
+    let directory = fixture("agent-payload");
+    let root = directory.path();
     let payload = root.join("payload");
     let output = server()
         .arg("agent-payload")
@@ -339,7 +336,41 @@ fn data_path(root: &Path) -> PathBuf {
 
 #[test]
 fn native_payload_smoke_checks_real_embedded_server_assets() {
+    #[cfg(not(windows))]
     let output = server().arg("native-payload-smoke").output().unwrap();
+    #[cfg(windows)]
+    let output = {
+        let directory = fixture("payload-smoke");
+        let root = directory.path();
+        let exe = root.join("auditledger-server.exe");
+        let companion = root.join("auditledger/windows_rpc.ps1");
+        fs::copy(env!("CARGO_BIN_EXE_auditledger-server"), &exe).unwrap();
+        let script = source("auditledger/windows_rpc.ps1");
+        let normalized = script.trim_start_matches('\u{feff}').replace("\r\n", "\n");
+        let expected = format!("\u{feff}{normalized}");
+        let external = root.join("external.ps1");
+        fs::write(&external, &expected).unwrap();
+        let smoke = || {
+            Command::new(&exe)
+                .arg("native-payload-smoke")
+                .env("AUDIT_WINDOWS_RPC_SCRIPT", &external)
+                .output()
+                .unwrap()
+        };
+        fs::create_dir_all(companion.parent().unwrap()).unwrap();
+        for contents in [None, Some(normalized.as_str()), Some("\u{feff}modified")] {
+            if let Some(value) = contents {
+                fs::write(&companion, value).unwrap();
+            }
+            let bad = smoke();
+            assert!(!bad.status.success());
+            assert!(String::from_utf8_lossy(&bad.stderr).contains("windows_rpc.ps1"));
+        }
+        fs::write(&companion, expected).unwrap();
+        let valid = smoke();
+        directory.close().unwrap();
+        valid
+    };
     assert!(
         output.status.success(),
         "{}",

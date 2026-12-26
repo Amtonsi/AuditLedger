@@ -610,19 +610,43 @@ enum Collection {
     Failed(&'static str),
 }
 
-fn rpc_script() -> Option<PathBuf> {
+fn packaged_script_matches(bytes: &[u8]) -> bool {
+    // The installer emits canonical UTF-8 with BOM and LF, including when
+    // the developer's checkout uses CRLF. Check the exact staged content.
+    let source = include_str!("../../auditledger/windows_rpc.ps1");
+    let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+    bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .is_some_and(|body| body == source.replace("\r\n", "\n").as_bytes())
+}
+
+fn rpc_script() -> Result<PathBuf, AuthError> {
     if let Some(path) = std::env::var_os("AUDIT_WINDOWS_RPC_SCRIPT") {
-        return Some(PathBuf::from(path));
+        return Ok(PathBuf::from(path));
     }
-    let installed = std::env::current_exe().ok().and_then(|path| {
-        path.parent()
-            .map(|parent| parent.join("auditledger").join("windows_rpc.ps1"))
-    });
-    if let Some(path) = installed.filter(|path| path.is_file()) {
-        return Some(path);
+    packaged_rpc_script()
+}
+
+// Use the installed application path exclusively, including during the package
+// smoke test. The encoded script exceeds the Windows command-line limit.
+pub(crate) fn packaged_rpc_script() -> Result<PathBuf, AuthError> {
+    let path = std::env::current_exe()
+        .ok()
+        .and_then(|exe| {
+            exe.parent()
+                .map(|p| p.join("auditledger").join("windows_rpc.ps1"))
+        })
+        .ok_or(AuthError::Unavailable)?;
+    let matches = std::fs::metadata(&path).is_ok_and(|m| {
+        m.is_file()
+            && m.len() <= include_bytes!("../../auditledger/windows_rpc.ps1").len() as u64 + 3
+    }) && std::fs::read(&path).is_ok_and(|bytes| packaged_script_matches(&bytes));
+    if !matches {
+        return Err(invalid(
+            "Файл windows_rpc.ps1 отсутствует или не соответствует версии сервера. Восстановите комплект установки.",
+        ));
     }
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../auditledger/windows_rpc.ps1");
-    source.is_file().then_some(source)
+    Ok(path)
 }
 
 fn read_rpc(
@@ -642,10 +666,9 @@ fn read_rpc(
         "system_file_plan": windows_snapshots::RPC_SYSTEM_FILES
     });
     let payload = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| AuthError::Unavailable)?);
-    let script = rpc_script();
-    let embedded = include_str!("../../auditledger/windows_rpc.ps1");
+    let script = rpc_script()?;
     let output = match bounded(
-        command(script, embedded)?,
+        command(Some(script), "")?,
         &payload,
         Duration::from_secs(100),
         32 * 1024 * 1024,
@@ -1370,6 +1393,23 @@ mod tests {
     const PROJECT: &str = "11111111-1111-1111-1111-111111111111";
     const ACCOUNT: &str = "22222222-2222-2222-2222-222222222222";
     const REVISION: &str = "33333333-3333-3333-3333-333333333333";
+
+    #[test]
+    fn packaged_windows_script_requires_the_matching_utf8_payload() {
+        let source = include_str!("../../auditledger/windows_rpc.ps1");
+        let mut staged = b"\xef\xbb\xbf".to_vec();
+        staged.extend_from_slice(
+            source
+                .trim_start_matches('\u{feff}')
+                .replace("\r\n", "\n")
+                .as_bytes(),
+        );
+        assert!(packaged_script_matches(&staged));
+        assert!(!packaged_script_matches(&staged[3..]));
+        assert!(!packaged_script_matches(&staged[..staged.len() - 1]));
+        staged.push(b' ');
+        assert!(!packaged_script_matches(&staged));
+    }
 
     #[test]
     fn rpc_scope_is_bounded_to_private_ipv4_and_registries_require_one_name() {

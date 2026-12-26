@@ -36,6 +36,72 @@ class WindowsPayloadContractTests(TestCase):
                     raise
                 time.sleep(0.05 * (2 ** attempt))
 
+    def test_stage_and_compile_require_the_same_utf8_script_as_the_server(self):
+        source = (ROOT / "auditledger" / "windows_rpc.ps1").read_bytes()
+        path = self.root / "auditledger" / "windows_rpc.ps1"
+        with self.assertRaisesRegex(ValueError, "windows_rpc"):
+            BUILD.check_windows_script(self.root)
+        BUILD.stage_windows_script(self.root)
+        self.assertTrue(path.read_bytes().startswith(b"\xef\xbb\xbf"))
+        self.assertEqual(path.read_text(encoding="utf-8-sig"), source.decode("utf-8-sig").replace("\r\n", "\n"))
+        BUILD.check_windows_script(self.root)
+        for bad in [path.read_bytes()[3:], path.read_bytes() + b"extra", b"\xff"]:
+            with self.subTest(size=len(bad)):
+                path.write_bytes(bad)
+                with self.assertRaisesRegex(ValueError, "windows_rpc"):
+                    BUILD.check_windows_script(self.root)
+
+    def test_release_paths_fail_before_starting_a_staged_process(self):
+        for name in ("auditledger-server.exe", "audit-worker.exe", "audit_worker.dll"):
+            (self.root / name).write_bytes(b"MZfixture")
+        path = self.root / "audit_worker.dll"
+        path.write_bytes(b"MZ\x00" + "C:\\Users\\Example Tester\\.cargo-home\\src\\file.rs".encode("utf-16-le"))
+        with mock.patch.object(BUILD.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "audit_worker.dll") as caught:
+                BUILD.check_payload_runtime(self.root)
+            self.assertNotIn("Example Tester", str(caught.exception))
+            run.assert_not_called()
+
+    def test_path_check_covers_non_ascii_paths_mixed_slashes_and_rust_dependencies(self):
+        from installer.build_paths import check_release_paths
+
+        fixture = self.root / "fixture.exe"
+        personal = r"D:\проект\Локальный профиль"
+        shared = [personal, r"C:\Dev\Audit Workspace"]
+        for location in [
+            personal + r"\src\build.rs", "D:/проект/Локальный профиль/windows-agent/src/main.rs",
+            r"C:\Dev\Audit Workspace\local.rs", r"c:\users\another builder\.cargo\registry\test.rs",
+            "C:/Users/Build_User/X/.tooling/cargo/src/x.rs", r"C:\Users\Elsewhere\old\.cargo-home/registry/test.c",
+            "/home/example/.cargo/registry/foo/src/main.rs", r"C:\Users\J\.rustup\toolchains\example",
+            r"C:\Users\Сборщик\.cargo\source.rs", "/home/Пример/.cargo/registry/src.c",
+            r"C:\Users\建置\.rustup\toolchains\src.c", r"D:\проект/Локальный профиль\build.rs",
+        ]:
+            for encoding in ("utf-8", "utf-16-le"):
+                with self.subTest(encoding=encoding, location=location):
+                    fixture.write_bytes(b"MZx" + location.encode(encoding) + b"\0example")
+                    with self.assertRaisesRegex(ValueError, "fixture.exe"):
+                        check_release_paths(fixture, roots=shared)
+        fixture.write_bytes(b"MZ /_/cargo/registry/path.rs C:\\Users\\Public\\desktop.ini")
+        check_release_paths(fixture, roots=shared)
+        fixture.write_bytes(b"MZx" + "C:/Users/Example\0/.cargo/src.rs".encode("utf-16-le"))
+        check_release_paths(fixture, roots=shared)
+
+    def test_release_paths_include_external_build_and_temp_roots(self):
+        from installer.build_paths import check_release_paths
+        import os
+
+        keys = ("AUDITLEDGER_TOOLCHAIN_ROOT", "CARGO_TARGET_DIR", "TMP", "TEMP", "TMPDIR")
+        fixture = self.root / "output.dll"
+        env = {name: str(self.root / name / "hidden") for name in keys}
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("installer.build_paths.Path.home",
+                                                                      return_value=self.root / "home"):
+            for name, path in env.items():
+                for encoding in ("utf-8", "utf-16-le"):
+                    with self.subTest(name=name, encoding=encoding):
+                        fixture.write_bytes(b"MZx" + str(Path(path) / "src" / "file.c").encode(encoding))
+                        with self.assertRaisesRegex(ValueError, "output.dll"):
+                            check_release_paths(fixture)
+
     def test_postgres_runtime_is_independent_of_builder_path(self):
         bindir = self.root / "postgres" / "bin"
         bindir.mkdir(parents=True)

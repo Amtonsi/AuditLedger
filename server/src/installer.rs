@@ -354,6 +354,11 @@ pub(crate) fn prepare(
 }
 
 pub(crate) fn payload_smoke() -> Result<(), String> {
+    // Only the Windows installer distributes the Windows PowerShell collector.
+    // The Linux container ships the standalone binary and its embedded assets.
+    #[cfg(windows)]
+    crate::rpc_inventory::packaged_rpc_script()
+        .map_err(|_| "Missing or mismatched windows_rpc.ps1 in the native payload".to_owned())?;
     let migrations = crate::db::embedded_migration_count();
     if migrations == 0 {
         return Err("Database migrations are not embedded".into());

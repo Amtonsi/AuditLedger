@@ -18,7 +18,8 @@ $env:CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER = Join-Path $targetBin 'x86_64-w6
 $env:CC_x86_64_pc_windows_gnu = Join-Path $winlibs 'gcc.exe'
 $env:CXX_x86_64_pc_windows_gnu = Join-Path $winlibs 'g++.exe'
 $env:AR_x86_64_pc_windows_gnu = Join-Path $winlibs 'ar.exe'
-$env:RUSTFLAGS = (@($env:RUSTFLAGS, '--cfg windows_slim_errors') -join ' ').Trim()
+. (Join-Path $repository 'installer\build-paths.ps1')
+Set-AuditLedgerBuildPaths -Repository $repository -ToolchainRoot $workspace -SlimWindowsErrors
 $env:Path = @($winlibs, (Join-Path $toolchain 'bin'), $targetBin, $env:Path) -join ';'
 & (Join-Path $toolchain 'bin\cargo.exe') @CargoArguments
 exit $LASTEXITCODE
