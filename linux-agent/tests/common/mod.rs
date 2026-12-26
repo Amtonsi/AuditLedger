@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 use serde_json::Value;
 use std::io::{Read, Write};
-use std::net::TcpListener;
+use std::net::{Ipv4Addr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
@@ -65,11 +65,13 @@ impl FakeServer {
         )
     }
     pub fn https(responses: Vec<Vec<u8>>) -> Self {
-        let listener = TcpListener::bind("0.0.0.0:0").unwrap();
-        let endpoint = Endpoint::with_port(
-            "127.0.0.1".parse().unwrap(),
-            listener.local_addr().unwrap().port(),
-        );
+        Self::https_on(Ipv4Addr::LOCALHOST, responses)
+    }
+    pub fn https_on(ip: Ipv4Addr, responses: Vec<Vec<u8>>) -> Self {
+        assert!(ip.is_loopback());
+        let listener = TcpListener::bind((ip, 0)).unwrap();
+        let address = listener.local_addr().unwrap();
+        let endpoint = Endpoint::with_port(address.ip(), address.port());
         let acceptor = Self::acceptor();
         let records = Arc::new(Mutex::new(Vec::new()));
         let captured = records.clone();

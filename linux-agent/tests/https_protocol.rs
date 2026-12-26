@@ -76,12 +76,11 @@ fn https_rejects_wrong_ca_without_accepting_invalid_certificate() {
 
 #[test]
 fn https_rejects_certificate_without_matching_ip_san() {
-    let server = FakeServer::https(vec![http_response(200, r#"{"request":null}"#, "")]);
-    let endpoint = auditledger_linux_agent::config::Endpoint::with_port(
-        "127.0.0.2".parse().unwrap(),
-        server.endpoint.port,
+    let server = FakeServer::https_on(
+        std::net::Ipv4Addr::new(127, 0, 0, 2),
+        vec![http_response(200, r#"{"request":null}"#, "")],
     );
-    let mut transport = HttpsTransport::new(&profile(CA), endpoint).unwrap();
+    let mut transport = HttpsTransport::new(&profile(CA), server.endpoint.clone()).unwrap();
     let error = transport.round_trip(&Request::poll()).unwrap_err();
     assert!(!error.is_temporary());
     server.join();
