@@ -823,12 +823,18 @@ fn check_input_rows(
 
 fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value) {
     let warnings = report["warnings"].as_array().unwrap();
+    let msi_limited = warnings.iter().any(|w| w == "msi_ex_unavailable");
     let failed = warnings.iter().any(|w| w == "software_unavailable");
     let partial = warnings.iter().any(|w| w == "software_truncated" || w == "software_rows_invalid");
     let empty = report["software"].as_array().is_none_or(Vec::is_empty);
     let Some(sources) = report["software_coverage"].as_object_mut() else {
         return;
     };
+    if msi_limited {
+        if let Some(source) = sources.get_mut("msi").filter(|s| s["status"] == "complete") {
+            source["status"] = json!("partial");
+        }
+    }
     if failed || partial {
         for source in sources.values_mut() {
             if failed && empty && matches!(source["status"].as_str(), Some("complete" | "partial")) {
@@ -910,7 +916,7 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
         if matches!(
             warning.as_str(),
             Some("software_unavailable" | "updates_unavailable" | "software_truncated"
-                | "updates_truncated" | "software_rows_invalid" | "updates_rows_invalid")
+                | "updates_truncated" | "software_rows_invalid" | "updates_rows_invalid" | "msi_ex_unavailable")
         ) && !warnings.contains(warning) {
             warnings.push(warning.clone());
         }
@@ -1121,6 +1127,31 @@ pub(crate) fn inventory_receipt(report: &Value, transport: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extended_msi_warning_survives_import_and_restricts_only_msi() {
+        for (before, after) in [
+            ("complete", "partial"),
+            ("partial", "partial"),
+            ("unavailable", "unavailable"),
+        ] {
+            let report = windows_report(&json!({
+                "platform":"windows","os":"Windows 11","software":[],"updates":[],
+                "warnings":["msi_ex_unavailable","PRIVATE_MSI_TEXT","msi_ex_unavailable"],
+                "software_coverage":{
+                    "registry":{"status":"complete","records":0},
+                    "msi":{"status":before,"records":0}
+                }
+            }))
+            .unwrap();
+            assert_eq!(
+                report["warnings"],
+                json!(["msi_ex_unavailable", "windows_software_incomplete"])
+            );
+            assert_eq!(report["software_coverage"]["msi"]["status"], after);
+            assert_eq!(report["software_coverage"]["registry"]["status"], "complete");
+        }
+    }
 
     #[test]
     fn user_scoped_sources_preserve_their_limits_and_typed_diagnostic() {

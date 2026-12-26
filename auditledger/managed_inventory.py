@@ -1057,6 +1057,8 @@ def _limit_software_coverage(coverage, rows, warnings):
         for section in coverage.values():
             if section["status"] in ("complete", "partial"):
                 section["status"] = "unavailable" if unavailable else "partial"
+    if "msi_ex_unavailable" in warnings and coverage["msi"]["status"] == "complete":
+        coverage["msi"]["status"] = "partial"
     scopes = {"appx": "current-user", "msi": "machine/current-user"}
     for row in rows:
         source = row["source"]
@@ -1087,7 +1089,7 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
     warnings = data.get("warnings")
     report["warnings"] = list(dict.fromkeys(warning for warning in warnings if warning in (
         "software_unavailable", "updates_unavailable", "software_truncated", "updates_truncated",
-        "software_rows_invalid", "updates_rows_invalid",
+        "software_rows_invalid", "updates_rows_invalid", "msi_ex_unavailable",
     ))) if isinstance(warnings, list) else []
     updates = sorted(set(_windows_rows(data, "updates", report["warnings"])))
     software = _windows_rows(data, "software", report["warnings"])

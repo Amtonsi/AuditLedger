@@ -670,6 +670,7 @@ if (!$FileWalkOnly) {
         } catch {
             # ProductsEx может вернуть общий E_FAIL при отсутствии доступа к другим профилям.
             $state.errors++
+            $warnings.Add('msi_ex_unavailable')
             $state.failed_operation = 'ProductsEx'
             $state.hresult = $_.Exception.GetBaseException().HResult
             $products = @(Get-InstallerProperty $installer 'ProductsEx' @('', '', 7))

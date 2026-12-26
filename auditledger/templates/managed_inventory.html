@@ -94,6 +94,7 @@
   {% if inventory.warnings %}
     {% set messages = {"software_unavailable": "Часть данных об установленном ПО недоступна.",
                         "updates_unavailable": "Список обновлений недоступен.",
+                        "msi_ex_unavailable": "Не удалось получить список MSI для всех пользователей. Подробности в разделе «Источники ПО».",
                         "windows_software_incomplete": "По одному или нескольким источникам собраны неполные данные.",
                         "windows_audit_incomplete": "Часть дополнительных проверок Windows недоступна.",
                         "windows_bdu_unavailable": "Связи с редакцией БДУ недоступны.",

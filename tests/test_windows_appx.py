@@ -30,8 +30,9 @@ foreach ($scenario in ($env:TEST_SCENARIOS -split ',')) {
     $software = [Collections.Generic.List[object]]::new()
     $output = @{estimatedBytes=0}
     $coverage = @{}
+    $warnings = [Collections.Generic.List[string]]::new()
     & $read
-    $results[$scenario] = @{coverage=$coverage[$env:TEST_SOURCE]; software=$software.ToArray()}
+    $results[$scenario] = @{coverage=$coverage[$env:TEST_SOURCE]; software=$software.ToArray(); warnings=$warnings.ToArray()}
 }
 $results | ConvertTo-Json -Depth 6 -Compress
 """
@@ -138,6 +139,11 @@ function Get-InstallerProperty($Object, $Property, $Arguments) {
         self.assertEqual(output["unavailable"]["coverage"]["status"], "unavailable")
         self.assertEqual(output["unavailable"]["software"], [])
         self.assertNotIn("fallback", output["unavailable"]["coverage"])
+        for key in ("current", "unavailable", "primary", "empty", "partial"):
+            with self.subTest(scenario=key):
+                expected = ["msi_ex_unavailable"] if key in ("current", "unavailable") else []
+                self.assertEqual(output[key]["warnings"], expected)
+
         self.assertEqual(output["primary"]["software"], output["current"]["software"])
         self.assertEqual(len(output["current"]["software"]), 1)
         coverage = output["current"]["coverage"]

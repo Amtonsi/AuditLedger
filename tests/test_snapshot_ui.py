@@ -1,4 +1,5 @@
 """Render real Windows inventory pages using synthetic, local-only observations."""
+import json
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from unittest import TestCase
@@ -223,6 +224,27 @@ class SnapshotUiTests(TestCase):
                 self.assertNotIn("Подтверждено отсутствие", page.summary)
                 self.assertNotIn("Ошибки сбора", page.summary)
                 self.assertNotIn("бита ·", page.summary)
+
+    def test_extended_msi_warning_survives_import_and_restricts_only_msi(self):
+        source = {"platform": "windows", "os": "Windows 11", "software": [], "updates": [],
+                  "warnings": ["msi_ex_unavailable", "PRIVATE_MSI_TEXT", "msi_ex_unavailable"],
+                  "software_coverage": {"registry": {"status": "complete", "records": 0}}}
+        for before, after in (("complete", "partial"), ("partial", "partial"), ("unavailable", "unavailable")):
+            with self.subTest(before=before):
+                source["software_coverage"]["msi"] = {"status": before, "records": 0}
+                report = managed_inventory.windows_report(json.dumps(source).encode())
+                self.assertEqual(report["warnings"].count("msi_ex_unavailable"), 1)
+                self.assertIn("windows_software_incomplete", report["warnings"])
+                self.assertNotIn("PRIVATE_MSI_TEXT", report["warnings"])
+                self.assertEqual(report["software_coverage"]["msi"]["status"], after)
+                self.assertEqual(report["software_coverage"]["registry"]["status"], "complete")
+
+    def test_msi_warning_is_readable_in_the_snapshot_card(self):
+        saved = snapshot()
+        saved["report"]["warnings"] = ["msi_ex_unavailable", "windows_software_incomplete"]
+        page = card(saved)
+        self.assertIn("Не удалось получить список MSI для всех пользователей.", page)
+        self.assertNotIn("msi_ex_unavailable", page)
 
     def test_partial_msi_explains_the_failed_operation_and_limited_fallback(self):
         saved = snapshot()
