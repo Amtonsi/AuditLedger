@@ -202,9 +202,34 @@ class ArchiveReplayTests(TestCase):
             native.side_effect = return_empty
             result = replay.snapshot_outcomes(engine, sample, b"", {}, reference_facts=facts)
             self.assertTrue(result["host_version_architecture_match"])
+            self.assertIsNone(result["summary_system"])
             self.assertFalse(result["same_state_proven"])
             self.assertNotIn("do-not-export", json.dumps(result).lower())
             native.assert_called_once()
+
+    def test_summary_labels_require_known_consistent_workstation_builds(self):
+        baseline = {"role": "workstation", "product_type": 1, "architecture": "x64"}
+        for release, name, expected in [
+            ("6.1.7600", "Microsoft Windows 7", "windows7"),
+            ("6.1.7601", "Microsoft Windows 7 Professional", "windows7"),
+            ("10.0.17763", "Windows 10 Enterprise", "windows10"),
+            ("10.0.19045", "Windows 10 Pro", "windows10"),
+            ("10.0.22000", "Windows 11", None),
+            ("10.0.26100", "Windows 10", None),
+            ("10.0.26100", "Windows Server 2025", None),
+            ("10.0.99999", "Windows 10", None),
+            ("6.1.7601", "Windows Server 2008 R2", None),
+            ("5.1.2600", "Windows XP", None),
+        ]:
+            data = {**baseline, "release": release, "build": release.split(".")[2], "os": name}
+            with self.subTest(release=release, caption=name):
+                self.assertEqual(replay.summary_system(data), expected)
+        valid = {**baseline, "release": "10.0.17763", "build": "17763", "os": "Windows 10"}
+        for changes in ({"role": "server"}, {"role": "domain_controller"}, {"role": None},
+                        {"product_type": True}, {"product_type": 3}, {"installation_type": "Server Core"},
+                        {"build": "19045"}, {"audit": None}, {"os": []}):
+            with self.subTest(changes=changes):
+                self.assertIsNone(replay.summary_system({**valid, **changes}))
 
     def test_refuses_malformed_ambiguous_and_non_windows_inventory(self):
         with TemporaryDirectory() as folder:
@@ -327,8 +352,52 @@ class ArchiveReplayTests(TestCase):
         item = xml.find("supporting_results/result")
         self.assertEqual((item.get("class"), item.get("status"), item.get("instance")), ("inventory", "true", "560"))
 
+    def test_matches_include_every_status_but_only_true_and_false_are_boolean(self):
+        statuses = ("false", "true", "unknown", "not evaluated", "error", "not applicable")
+        expected = {("oval:demo:def:1", "2", str(i)): status for i, status in enumerate(statuses, 1)}
+        expected[("oval:demo:def:1", "3", "1")] = "unknown"
+        actual = dict(reversed(list(expected.items())))
+        expected[("oval:demo:def:2", "1", "1")] = "unknown"
+        actual[("oval:demo:def:2", "1", "1")] = "true"
+        expected[("oval:demo:def:3", "1", "1")] = "true"
+        actual[("oval:demo:def:3", "2", "1")] = "true"
+        summary = replay.summarize(expected, actual)
+        self.assertEqual(summary["matched"], 7)
+        self.assertEqual(summary["matched_boolean"], 2)
+        self.assertEqual(summary["matched_by_result"], {**dict.fromkeys(statuses, 1), "unknown": 2})
+        self.assertEqual(list(summary["matched_by_result"]), sorted(statuses))
+        self.assertEqual(summary["changes"], [{"from": "unknown", "to": "true", "count": 1}])
+        self.assertEqual(summary["different"], 1)
+        self.assertEqual((summary["missing"], summary["extra"]), (1, 1))
+        self.assertNotIn("oval:demo", json.dumps(summary))
+
+    def test_cli_distinguishes_matching_statuses_and_matching_boolean_results(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        reference = {"private-id-1": "unknown", "private-id-2": "true"}
+        same = replay.summarize(reference, reference)
+        other = replay.summarize(reference, {**reference, "private-id-2": "false"})
+        report = {"definitions": 2, "tests": 2, "exact": {"definitions": True, "tests": True},
+                  "comparisons": {"reference_rust": {"definitions": same, "tests": same}},
+                  "independent_snapshot": {"equal_outcomes": False, "definitions": other}}
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()) as stream:
+            command = ["replay", "--facts", "facts", "--definitions", "rules", "--results", "export",
+                       "--native-test", "test", "--snapshot", "agent", "--output", str(Path(folder) / "summary")]
+            with mock.patch.object(replay, "replay", return_value=report), mock.patch("sys.argv", command):
+                self.assertEqual(replay.main(), 1)
+        self.assertNotIn("private-id", stream.getvalue())
+        primary, independent = [json.loads(line) for line in stream.getvalue().splitlines()]
+        for kind in ("definitions", "tests"):
+            summary = primary["reference_rust"][kind]
+            self.assertEqual((summary["matched"], summary["matched_boolean"]), (2, 1))
+            self.assertEqual(summary["matched_by_result"]["unknown"], 1)
+        self.assertEqual(independent["snapshot_definitions"]["matched"], 1)
+        self.assertEqual(independent["snapshot_definitions"]["matched_boolean"], 0)
+
     def test_counts_an_unmatched_instance_in_both_directions(self):
         one = {("oval:demo:tst:7", "2", "1"): "true"}
         two = {("oval:demo:tst:7", "2", "2"): "true"}
         self.assertEqual(replay.summarize(one, two),
-                         {"matched": 0, "different": 0, "missing": 1, "extra": 1, "changes": []})
+                         {"matched": 0, "matched_boolean": 0, "matched_by_result": dict.fromkeys(replay.oval.RESULT_LABELS, 0),
+                          "different": 0, "missing": 1, "extra": 1, "changes": []})

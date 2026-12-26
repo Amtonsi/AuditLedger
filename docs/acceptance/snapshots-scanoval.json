@@ -1,0 +1,495 @@
+{
+  "schema": "auditledger.replay-summary/1",
+  "same_state_proven": false,
+  "by_system": {
+    "windows7": {
+      "same_facts": {
+        "definitions": {
+          "rows": 48089,
+          "matched": 48089,
+          "matched_boolean": 47922,
+          "different": 0,
+          "matched_by_result": {
+            "false": 47584,
+            "true": 338,
+            "unknown": 167,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          }
+        },
+        "tests": {
+          "rows": 45777,
+          "matched": 45776,
+          "matched_boolean": 23769,
+          "different": 1,
+          "matched_by_result": {
+            "false": 15856,
+            "true": 7913,
+            "unknown": 123,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 21884
+          }
+        },
+        "coverage": {
+          "available": 3845,
+          "incomplete": 4832,
+          "missing": 0,
+          "objects": 8677,
+          "confirmed_absent": 3322,
+          "not_applicable": 0,
+          "error": 4827,
+          "not_collected": 5,
+          "partial": 0,
+          "mentions_absence": 3870,
+          "mentions_error": 954
+        },
+        "collection_errors": {
+          "objects": 4827,
+          "linked": 4824,
+          "mentions_both": 0,
+          "other": 3
+        }
+      },
+      "independent_snapshot": {
+        "rows": 48089,
+        "matched": 28649,
+        "matched_boolean": 28621,
+        "different": 19440,
+        "matched_by_result": {
+          "false": 28329,
+          "true": 292,
+          "unknown": 28,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0
+        },
+        "before_different": 28558,
+        "after_different": 19440,
+        "fixed": 9118,
+        "regressed": 0,
+        "opposite": 9,
+        "opposite_by_class": {
+          "inventory": 2,
+          "vulnerability": 7,
+          "compliance": 0,
+          "patch": 0,
+          "miscellaneous": 0,
+          "other": 0
+        },
+        "unchanged_opposite": 9,
+        "matrix": {
+          "false": {
+            "false": 28329,
+            "true": 4,
+            "unknown": 19075,
+            "not evaluated": 176,
+            "not applicable": 0,
+            "error": 0
+          },
+          "true": {
+            "false": 5,
+            "true": 292,
+            "unknown": 39,
+            "not evaluated": 2,
+            "not applicable": 0,
+            "error": 0
+          },
+          "unknown": {
+            "false": 139,
+            "true": 0,
+            "unknown": 28,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          },
+          "not evaluated": {
+            "false": 0,
+            "true": 0,
+            "unknown": 0,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          },
+          "not applicable": {
+            "false": 0,
+            "true": 0,
+            "unknown": 0,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          },
+          "error": {
+            "false": 0,
+            "true": 0,
+            "unknown": 0,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          }
+        },
+        "coverage": {
+          "available": 2089,
+          "incomplete": 0,
+          "missing": 6588,
+          "objects": 8677,
+          "confirmed_absent": 1675,
+          "not_applicable": 6,
+          "error": 0,
+          "not_collected": 0,
+          "partial": 0,
+          "mentions_absence": 0,
+          "mentions_error": 0
+        }
+      },
+      "registry": {
+        "literal_objects": 912,
+        "excluded_registry_objects": 4420,
+        "exact": 907,
+        "representation_differences": 5,
+        "unresolved": 0,
+        "counts": {
+          "absent": 851,
+          "typed_value": 56,
+          "key": 0,
+          "expanded_representation": 3,
+          "absent_default_representation": 2,
+          "missing_reference": 0,
+          "ambiguous_reference": 0,
+          "incomplete_reference": 0,
+          "missing_observation": 0,
+          "unavailable_observation": 0,
+          "presence_difference": 0,
+          "type_or_value_difference": 0
+        }
+      }
+    },
+    "windows10": {
+      "same_facts": {
+        "definitions": {
+          "rows": 48089,
+          "matched": 48089,
+          "matched_boolean": 48089,
+          "different": 0,
+          "matched_by_result": {
+            "false": 47084,
+            "true": 1005,
+            "unknown": 0,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          }
+        },
+        "tests": {
+          "rows": 45777,
+          "matched": 45777,
+          "matched_boolean": 24966,
+          "different": 0,
+          "matched_by_result": {
+            "false": 22969,
+            "true": 1997,
+            "unknown": 0,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 20811
+          }
+        },
+        "coverage": {
+          "available": 3853,
+          "incomplete": 4824,
+          "missing": 0,
+          "objects": 8677,
+          "confirmed_absent": 3211,
+          "not_applicable": 0,
+          "error": 4824,
+          "not_collected": 0,
+          "partial": 0,
+          "mentions_absence": 3867,
+          "mentions_error": 954
+        },
+        "collection_errors": {
+          "objects": 4824,
+          "linked": 4821,
+          "mentions_both": 0,
+          "other": 3
+        }
+      },
+      "independent_snapshot": {
+        "rows": 48089,
+        "matched": 28908,
+        "matched_boolean": 28908,
+        "different": 19181,
+        "matched_by_result": {
+          "false": 27943,
+          "true": 965,
+          "unknown": 0,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0
+        },
+        "before_different": 28308,
+        "after_different": 19181,
+        "fixed": 9127,
+        "regressed": 0,
+        "opposite": 10,
+        "opposite_by_class": {
+          "inventory": 2,
+          "vulnerability": 8,
+          "compliance": 0,
+          "patch": 0,
+          "miscellaneous": 0,
+          "other": 0
+        },
+        "unchanged_opposite": 10,
+        "matrix": {
+          "false": {
+            "false": 27943,
+            "true": 2,
+            "unknown": 18962,
+            "not evaluated": 177,
+            "not applicable": 0,
+            "error": 0
+          },
+          "true": {
+            "false": 8,
+            "true": 965,
+            "unknown": 32,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          },
+          "unknown": {
+            "false": 0,
+            "true": 0,
+            "unknown": 0,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          },
+          "not evaluated": {
+            "false": 0,
+            "true": 0,
+            "unknown": 0,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          },
+          "not applicable": {
+            "false": 0,
+            "true": 0,
+            "unknown": 0,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          },
+          "error": {
+            "false": 0,
+            "true": 0,
+            "unknown": 0,
+            "not evaluated": 0,
+            "not applicable": 0,
+            "error": 0
+          }
+        },
+        "coverage": {
+          "available": 2089,
+          "incomplete": 0,
+          "missing": 6588,
+          "objects": 8677,
+          "confirmed_absent": 1549,
+          "not_applicable": 6,
+          "error": 0,
+          "not_collected": 0,
+          "partial": 0,
+          "mentions_absence": 0,
+          "mentions_error": 0
+        }
+      },
+      "registry": {
+        "literal_objects": 912,
+        "excluded_registry_objects": 4420,
+        "exact": 908,
+        "representation_differences": 4,
+        "unresolved": 0,
+        "counts": {
+          "absent": 855,
+          "typed_value": 53,
+          "key": 0,
+          "expanded_representation": 2,
+          "absent_default_representation": 2,
+          "missing_reference": 0,
+          "ambiguous_reference": 0,
+          "incomplete_reference": 0,
+          "missing_observation": 0,
+          "unavailable_observation": 0,
+          "presence_difference": 0,
+          "type_or_value_difference": 0
+        }
+      }
+    }
+  },
+  "total": {
+    "same_facts": {
+      "definitions": {
+        "rows": 96178,
+        "matched": 96178,
+        "matched_boolean": 96011,
+        "different": 0,
+        "matched_by_result": {
+          "false": 94668,
+          "true": 1343,
+          "unknown": 167,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0
+        }
+      },
+      "tests": {
+        "rows": 91554,
+        "matched": 91553,
+        "matched_boolean": 48735,
+        "different": 1,
+        "matched_by_result": {
+          "false": 38825,
+          "true": 9910,
+          "unknown": 123,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 42695
+        }
+      },
+      "coverage": {
+        "available": 7698,
+        "incomplete": 9656,
+        "missing": 0,
+        "objects": 17354,
+        "confirmed_absent": 6533,
+        "not_applicable": 0,
+        "error": 9651,
+        "not_collected": 5,
+        "partial": 0,
+        "mentions_absence": 7737,
+        "mentions_error": 1908
+      },
+      "collection_errors": {
+        "objects": 9651,
+        "linked": 9645,
+        "mentions_both": 0,
+        "other": 6
+      }
+    },
+    "independent_snapshot": {
+      "rows": 96178,
+      "matched": 57557,
+      "matched_boolean": 57529,
+      "different": 38621,
+      "matched_by_result": {
+        "false": 56272,
+        "true": 1257,
+        "unknown": 28,
+        "not evaluated": 0,
+        "not applicable": 0,
+        "error": 0
+      },
+      "before_different": 56866,
+      "after_different": 38621,
+      "fixed": 18245,
+      "regressed": 0,
+      "opposite": 19,
+      "opposite_by_class": {
+        "inventory": 4,
+        "vulnerability": 15,
+        "compliance": 0,
+        "patch": 0,
+        "miscellaneous": 0,
+        "other": 0
+      },
+      "unchanged_opposite": 19,
+      "matrix": {
+        "false": {
+          "false": 56272,
+          "true": 6,
+          "unknown": 38037,
+          "not evaluated": 353,
+          "not applicable": 0,
+          "error": 0
+        },
+        "true": {
+          "false": 13,
+          "true": 1257,
+          "unknown": 71,
+          "not evaluated": 2,
+          "not applicable": 0,
+          "error": 0
+        },
+        "unknown": {
+          "false": 139,
+          "true": 0,
+          "unknown": 28,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0
+        },
+        "not evaluated": {
+          "false": 0,
+          "true": 0,
+          "unknown": 0,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0
+        },
+        "not applicable": {
+          "false": 0,
+          "true": 0,
+          "unknown": 0,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0
+        },
+        "error": {
+          "false": 0,
+          "true": 0,
+          "unknown": 0,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0
+        }
+      },
+      "coverage": {
+        "available": 4178,
+        "incomplete": 0,
+        "missing": 13176,
+        "objects": 17354,
+        "confirmed_absent": 3224,
+        "not_applicable": 12,
+        "error": 0,
+        "not_collected": 0,
+        "partial": 0,
+        "mentions_absence": 0,
+        "mentions_error": 0
+      }
+    },
+    "registry": {
+      "literal_objects": 1824,
+      "excluded_registry_objects": 8840,
+      "exact": 1815,
+      "representation_differences": 9,
+      "unresolved": 0,
+      "counts": {
+        "absent": 1706,
+        "typed_value": 109,
+        "key": 0,
+        "expanded_representation": 5,
+        "absent_default_representation": 4,
+        "missing_reference": 0,
+        "ambiguous_reference": 0,
+        "incomplete_reference": 0,
+        "missing_observation": 0,
+        "unavailable_observation": 0,
+        "presence_difference": 0,
+        "type_or_value_difference": 0
+      }
+    }
+  }
+}

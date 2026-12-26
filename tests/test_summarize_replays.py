@@ -1,0 +1,223 @@
+"""Test only synthetic counts. No registry values, snapshots or OVAL files are needed."""
+from collections import Counter
+from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from scripts.acceptance import summarize_replays as summary
+
+
+def comparison(expected, actual):
+    pairs = Counter(zip(expected, actual, strict=True))
+    matches = {label: pairs.pop((label, label), 0) for label in summary.RESULTS}
+    return {"matched": sum(matches.values()), "matched_by_result": matches,
+            "matched_boolean": matches["true"] + matches["false"], "different": sum(pairs.values()),
+            "missing": 0, "extra": 0,
+            "changes": [{"from": a, "to": b, "count": n} for (a, b), n in pairs.items()]}
+
+
+def report(system, profile):
+    expected = ["false", "false", "true", "true", "unknown", "not evaluated", "error", "not applicable", "false"]
+    tests = ["true", *expected[1:]]
+    current = ["false", "unknown", "true", "false", *expected[4:8], "true"]
+    reference = {"definitions": comparison(expected, expected), "tests": comparison(expected, tests)}
+    coverage = {"available": 4, "incomplete": 3, "missing": 1, "diagnostics": {
+        "confirmed_absent": 1, "not_applicable": 1, "error": 2, "not_collected": 1, "partial": 0,
+        "mentions_absence": 1, "mentions_error": 1, "gaps": {"file": 2, "registry": 2}}}
+    origin = {"same_state_proven": False, "host_version_architecture_match": True, "summary_system": f"windows{system}"}
+    return {
+        "schema": "auditledger.oval-replay/1", "rules_sha256": str(profile) * 64,
+        "facts_sha256": f"{system + profile:064x}", "reference_sha256": f"{system + profile + 30:064x}",
+        "same_rule_content": True, "same_fact_content": True, "report_round_trip": {"python": True, "rust": True},
+        "definitions": len(expected), "tests": len(tests), "exact": {"definitions": True, "tests": False},
+        "comparisons": {"reference_python": reference, "reference_rust": deepcopy(reference),
+                        "python_rust": {"definitions": comparison(expected, expected),
+                                        "tests": comparison(tests, tests)}},
+        "coverage": coverage, "collection_errors": {"objects": 2, "linked": 1, "mentions_both": 1, "other": 1},
+        "test_differences": {"examples": ["PRIVATE"]},
+        "independent_snapshot": {
+            **origin, "snapshot_sha256": f"{system + 60:064x}", "inventory_sha256": f"{system + 80:064x}",
+            "equal_outcomes": False, "counts": dict(Counter(current)), "coverage": deepcopy(coverage),
+            "definitions": comparison(expected, current),
+            "history": {"archive_sha256": "b" * 64, "profile_index": profile, "rows": len(expected),
+                        "before_different": 3, "after_different": 3, "fixed": 1, "regressed": 1,
+                        "changes": [{"reference": "false", "before": before, "current": after, "count": 1}
+                                    for before, after in [("unknown", "false"), ("false", "unknown"),
+                                                          ("unknown", "true")]],
+                        "opposite": [{"class": "inventory", "reference": "true", "current": "false",
+                                      "unchanged": True, "count": 1},
+                                     {"class": "patch", "reference": "false", "current": "true",
+                                      "unchanged": False, "count": 1}]}},
+        "registry_comparison": {
+            **origin, "snapshot_sha256": f"{system + 100:064x}", "literal_objects": 3, "excluded_registry_objects": 2,
+            "exact": 2, "representation_differences": 1, "unresolved": 0,
+            "counts": {"typed_value": 1, "absent": 1, "expanded_representation": 1}, "node": "PRIVATE"},
+    }
+
+
+class SummaryTests(TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        for system in (7, 10):
+            for profile in (1, 2):
+                path = self.root / f"windows{system}-part{profile}.json"
+                path.write_text(json.dumps(report(system, profile)), encoding="utf-8")
+        self.first = self.root / "windows7-part1.json"
+
+    def test_write_public_counts_and_preserve_differences(self):
+        output = self.root / "public.json"
+        args = ["--input", str(self.root), "--output", str(output)]
+        summary.main(args)
+        text = output.read_text(encoding="utf-8")
+        self.assertNotIn("PRIVATE", text)
+        self.assertNotIn("sha256", text)
+        self.assertNotIn("b" * 64, text)
+        data = json.loads(text)
+        self.assertIs(data["same_state_proven"], False)
+        combined = data["total"]
+        self.assertEqual(data["by_system"]["windows7"]["same_facts"]["tests"]["rows"], 18)
+        self.assertEqual(combined["same_facts"]["tests"]["matched"], 32)
+        self.assertEqual(combined["same_facts"]["tests"]["matched_boolean"], 16)
+        self.assertEqual(combined["same_facts"]["collection_errors"]["linked"], 4)
+        self.assertEqual(combined["registry"]["representation_differences"], 4)
+        saved = combined["independent_snapshot"]
+        self.assertEqual(saved["matrix"]["unknown"]["unknown"], 4)
+        self.assertEqual(saved["matrix"]["false"]["unknown"], 4)
+        self.assertEqual(saved["matrix"]["unknown"]["false"], 0)
+        self.assertEqual(saved["matched_boolean"], 8)
+        self.assertEqual(saved["matched"], 24)
+        self.assertEqual(saved["different"], 12)
+        self.assertEqual((saved["fixed"], saved["regressed"]), (4, 4))
+        self.assertEqual((saved["opposite"], saved["unchanged_opposite"]), (8, 4))
+        with self.assertRaises(FileExistsError):
+            summary.main(args)
+        self.assertEqual(output.read_text(encoding="utf-8"), text)
+
+    def test_bad_counts_incoherent_part_or_mixed_inputs_are_rejected(self):
+        for path, value in [
+            ("schema", "wrong"), ("same_fact_content", 1), ("report_round_trip.rust", 1),
+            ("definitions", 8), ("tests", True), ("exact.tests", True), ("rules_sha256", "e" * 64),
+            ("comparisons.reference_rust.tests.different", True), ("comparisons.reference_rust.tests.extra", 1),
+            ("comparisons.reference_python.tests.missing", 1), ("comparisons.python_rust.tests.matched_boolean", 0),
+            ("comparisons.reference_rust.tests.matched_by_result.unknown", 0), ("coverage.missing", -1),
+            ("coverage.diagnostics.gaps.file", 1), ("collection_errors.mentions_both", False),
+            ("collection_errors.other", 0), ("registry_comparison.literal_objects", 0),
+            ("registry_comparison.counts.absent", 2), ("registry_comparison.counts.PRIVATE", 0),
+            ("registry_comparison.same_state_proven", True), ("registry_comparison.snapshot_sha256", "e" * 64),
+            ("independent_snapshot.summary_system", "windows10"), ("registry_comparison.summary_system", None),
+            ("independent_snapshot.inventory_sha256", "c" * 64),
+            ("independent_snapshot.host_version_architecture_match", False),
+            ("independent_snapshot.counts.unknown", 1), ("independent_snapshot.definitions.changes.0.to", "bad"),
+            ("independent_snapshot.definitions.matched_by_result.error", True),
+            ("independent_snapshot.history.rows", 8), ("independent_snapshot.history.profile_index", 2),
+            ("independent_snapshot.history.profile_index", True),
+            ("independent_snapshot.history.archive_sha256", "d" * 64),
+            ("independent_snapshot.history.fixed", 2), ("independent_snapshot.history.changes", []),
+            ("independent_snapshot.history.changes.0.current", "unknown"),
+            ("independent_snapshot.history.opposite.0.class", "PRIVATE"),
+            ("independent_snapshot.history.opposite.0.unchanged", False),
+        ]:
+            with self.subTest(path=path):
+                doc = report(7, 1)
+                *route, key = path.split(".")
+                target = doc
+                for part in route:
+                    target = target[int(part)] if isinstance(target, list) else target[part]
+                target[key] = value
+                self.first.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    summary.summarize(self.root)
+
+    def test_reject_paired_duplicates_and_wrong_marginals_even_if_each_counter_balances(self):
+        for mode in ("agent", "facts", "reference", "rules", "rows", "history", "engines"):
+            with self.subTest(mode=mode):
+                for index in (1, 2):
+                    doc = report(7, index)
+                    saved = doc["independent_snapshot"]
+                    if mode == "agent":
+                        duplicate = report(10, index)["independent_snapshot"]
+                        saved["snapshot_sha256"] = duplicate["snapshot_sha256"]
+                        saved["inventory_sha256"] = duplicate["inventory_sha256"]
+                    elif mode in ("facts", "reference"):
+                        key = mode + "_sha256"
+                        doc[key] = report(10, index)[key]
+                    elif mode == "rules":
+                        doc["rules_sha256"] = "9" * 64
+                    elif mode == "rows":
+                        saved["counts"]["unknown"] -= 1
+                        saved["counts"]["error"] += 1
+                    elif mode == "history":
+                        saved["history"]["changes"][0]["reference"] = "true"
+                    else:
+                        matches = doc["comparisons"]["python_rust"]["tests"]["matched_by_result"]
+                        matches["true"] -= 1
+                        matches["false"] += 1
+                    path = self.root / f"windows7-part{index}.json"
+                    path.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    summary.summarize(self.root)
+
+    def test_swapping_whole_pairs_between_operating_systems_is_rejected(self):
+        for system in (7, 10):
+            for profile in (1, 2):
+                path = self.root / f"windows{system}-part{profile}.json"
+                other = 10 if system == 7 else 7
+                path.write_text(json.dumps(report(other, profile)), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            summary.summarize(self.root)
+
+    def test_literal_registry_counts_must_fit_the_reference_coverage(self):
+        for mode in ("absent", "present", "missing"):
+            with self.subTest(mode=mode):
+                for profile in (1, 2):
+                    doc = report(7, profile)
+                    facts = doc["coverage"]["diagnostics"]
+                    if mode == "absent":
+                        facts.update(confirmed_absent=0)
+                    elif mode == "present":
+                        facts.update(confirmed_absent=4, not_applicable=0)
+                    else:
+                        # Two requested values lack a reference, but only one object is missing.
+                        doc["registry_comparison"].update(exact=1, representation_differences=0, unresolved=2,
+                                                           counts={"absent": 1, "missing_reference": 2})
+                    path = self.root / f"windows7-part{profile}.json"
+                    path.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    summary.summarize(self.root)
+
+    def test_inconclusive_agreement_does_not_become_a_boolean_match(self):
+        for system in (7, 10):
+            for index in (1, 2):
+                doc = report(system, index)
+                results = ["unknown"] * doc["definitions"]
+                for engine in doc["comparisons"].values():
+                    engine["definitions"] = comparison(results, results)
+                saved = doc["independent_snapshot"]
+                saved.update(counts={"unknown": len(results)}, equal_outcomes=True,
+                             definitions=comparison(results, results))
+                saved["history"].update(before_different=0, after_different=0, fixed=0, regressed=0,
+                                        opposite=[], changes=[])
+                path = self.root / f"windows{system}-part{index}.json"
+                path.write_text(json.dumps(doc), encoding="utf-8")
+        combined = summary.summarize(self.root)["total"]
+        for section in (combined["same_facts"]["definitions"], combined["independent_snapshot"]):
+            self.assertEqual(section["matched"], 36)
+            self.assertEqual(section["matched_boolean"], 0)
+            self.assertEqual(section["different"], 0)
+
+    def test_missing_file_duplicate_json_key_or_legacy_report_is_not_published(self):
+        output = self.root / "not_created.json"
+        raw = report(7, 1)
+        del raw["comparisons"]["reference_rust"]["tests"]["matched_by_result"]
+        for content in (json.dumps(raw), '{"x":1,"x":1}', None):
+            if content:
+                self.first.write_text(content, encoding="utf-8")
+            else:
+                self.first.unlink()
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                summary.main(["--input", str(self.root), "--output", str(output)])
+            self.assertFalse(output.exists())

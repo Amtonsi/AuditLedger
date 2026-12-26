@@ -14,7 +14,7 @@ import tempfile
 
 from defusedxml.ElementTree import iterparse
 
-from auditledger import oval, oval_altex, oval_evaluator
+from auditledger import oval, oval_altex, oval_evaluator, windows_platform
 
 
 R, D, S, C = (f"{{{oval.NS[prefix]}}}" for prefix in "rdsc")
@@ -238,9 +238,12 @@ def report_outcomes(characteristics, definitions):
 
 def summarize(expected, actual):
     common = expected.keys() & actual.keys()
-    transitions = Counter((expected[k], actual[k]) for k in common if expected[k] != actual[k])
+    # Keep exact status equality separate from two conclusive Boolean answers.
+    transitions = Counter((expected[k], actual[k]) for k in common)
+    matches = {status: transitions.pop((status, status), 0) for status in sorted(oval.RESULT_LABELS)}
     changed = sum(transitions.values())
-    return {"matched": len(common) - changed, "different": changed,
+    return {"matched": len(common) - changed, "matched_by_result": matches,
+            "matched_boolean": matches["true"] + matches["false"], "different": changed,
             "missing": len(expected.keys() - actual.keys()), "extra": len(actual.keys() - expected.keys()),
             "changes": [{"from": x, "to": y, "count": count} for (x, y), count in sorted(transitions.items())]}
 
@@ -328,13 +331,38 @@ def saved_inventory(snapshot):
     return sha(raw), inventory
 
 
+def summary_system(source):
+    """Assign a public family label only to a consistent, known workstation build."""
+    product_type = source.get("product_type")
+    if (source.get("role") != "workstation"
+            or product_type is not None and (type(product_type) is not int or product_type != 1)
+            or not isinstance(source.get("os", ""), str)):
+        return None
+    try:
+        profile = windows_platform.from_report(source)
+    except (AttributeError, TypeError):
+        # Optional metadata must not prevent the standalone replay of other inputs.
+        return None
+    if not profile or "server" in profile.installation_type:
+        return None
+    # Do not infer an unknown build from the caption alone.
+    if profile.build[2] not in windows_platform.CLIENT_BUILDS.get(profile.build[:2], {}):
+        return None
+    return {"Windows 7": "windows7", "Windows 10": "windows10"}.get(profile.family)
+
+
 def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=None, history_archive=None):
     """No reference facts are copied into this process or its temporary directory."""
     digest, inventory = saved_inventory(snapshot)
     if reference_facts is not None:
         from .registry_evidence import require_same_system
 
-        require_same_system(reference_facts, json.loads(inventory))
+        source = json.loads(inventory)
+        require_same_system(reference_facts, source)
+        system = summary_system(source)
+        del source
+    else:
+        system = None
     with tempfile.TemporaryDirectory(prefix="oval-inventory-") as path:
         root = Path(path)
         (root / "inventory.json").write_bytes(inventory)
@@ -352,7 +380,7 @@ def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=
             raise ValueError("Invalid snapshot outcome")
         insert(index, index_key("definitions", *row[:3]), row[3])
     comparison = summarize(expected, index)
-    result = {"snapshot_sha256": digest, "inventory_sha256": sha(inventory),
+    result = {"snapshot_sha256": digest, "inventory_sha256": sha(inventory), "summary_system": system,
               "host_version_architecture_match": True if reference_facts is not None else None,
               "same_state_proven": False, "coverage": data["coverage"], "registry_views": data["registry_views"],
               "counts": dict(Counter(index.values())), "definitions": comparison,
@@ -446,7 +474,8 @@ def replay(definitions, facts, results, native_test, snapshot=None, inventory=No
         raw = bounded_read(inventory, 128 * 1024 * 1024)
         source = standalone(json.loads(raw, object_pairs_hook=unique_object), managed_inventory.windows_report)
         report["registry_comparison"] = {
-            "snapshot_sha256": sha(raw), **compare_registry(rules, characteristics, source)
+            "snapshot_sha256": sha(raw), "summary_system": summary_system(source),
+            **compare_registry(rules, characteristics, source)
         }
     return report
 
@@ -471,7 +500,14 @@ def main():
     with args.output.open("x", encoding="utf-8") as output:
         json.dump(report, output, indent=2, ensure_ascii=False)
         output.write("\n")
-    print(json.dumps({key: report[key] for key in ("definitions", "tests", "exact")}))
+    summary = {key: report[key] for key in ("definitions", "tests", "exact")}
+    primary = report.get("comparisons", {}).get("reference_rust")
+    if primary is not None:
+        summary["reference_rust"] = {
+            kind: {key: primary[kind][key] for key in ("matched", "matched_boolean", "matched_by_result")}
+            for kind in ("definitions", "tests")
+        }
+    print(json.dumps(summary))
     # Even a documented disagreement must result in a non-zero strict check.
     independent = report.get("independent_snapshot")
     if independent:
