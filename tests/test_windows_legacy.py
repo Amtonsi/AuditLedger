@@ -32,15 +32,27 @@ class LegacyWindowsTest(unittest.TestCase):
             source["software"] = [{**row, "registry_view": invalid}]
             with self.subTest(invalid=invalid):
                 self.assertNotIn("registry_view", self.capture(source)["software"][0]["evidence"][0])
-        for status in ("partial", "unavailable", "complete"):
+
+    def test_legacy_msi_errors_limit_coverage_even_when_diagnostics_are_invalid(self):
+        # Keep the row count consistent so only the explicit error can limit completeness.
+        source = self.xp_capture()
+        source["software"] = [
+            {"name": f"Example {index}", "version": "2.0", "source": "msi"} for index in range(3)
+        ]
+        for status, errors, expected in (
+            ("partial", 1, "partial"),
+            ("unavailable", 1, "unavailable"),
+            ("complete", 1, "partial"),
+            ("complete", 0, "complete"),
+        ):
             for code in (True, [], -(2**31) - 1, 2**32, "0"):
-                source["software_coverage"]["msi"] = {
-                    "status": status, "records": 3, "errors": 1, "stage": "untrusted", "hresult": code,
+                source["software_coverage"] = {"msi": {
+                    "status": status, "records": 3, "errors": errors, "stage": "untrusted", "hresult": code,
                     "failed_operation": ["Product"], "scope": "unknown", "fallback": "untrusted",
-                }
-                with self.subTest(status=status, code=code):
+                }}
+                with self.subTest(status=status, errors=errors, code=code):
                     self.assertEqual(self.capture(source)["software_coverage"]["msi"],
-                                     {"status": status, "records": 3, "errors": 1})
+                                     {"status": expected, "records": 3, "errors": errors})
 
     def test_normalizes_a_windows_xp_capture_without_claiming_os_assessment(self):
         report = self.capture(self.xp_capture())
