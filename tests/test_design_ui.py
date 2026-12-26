@@ -71,7 +71,7 @@ class DesignUiContractTests(unittest.TestCase):
     def test_motion_toggle_is_global_and_accessible(self):
         self.assertIn('data-motion-toggle', self.base)
         self.assertIn('aria-pressed="false"', self.base)
-        self.assertIn('aria-label="Приостановить симуляцию сети"', self.base)
+        self.assertIn('aria-label="Пауза анимации"', self.base)
         self.assertIn('data-motion-label', self.base)
         self.assertIn("path='/sentinel.js'", self.base)
 

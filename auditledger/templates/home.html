@@ -8,25 +8,35 @@
 {% endblock %}
 {% block workspace_intro %}
 <section class="command-hero portal-hero" aria-labelledby="portal-title">
-  <div class="portal-world" aria-hidden="true"><div class="portal-camera">{% include "_supernova.html" %}</div></div>
-  <div class="command-hero-copy portal-intro">
-    <p class="eyebrow">AUDIT INFRASTRUCTURE / LIVE SYSTEMS</p>
-    <h1 id="portal-title">AuditLedger</h1>
-    <p class="command-hero-summary">Единый контур наблюдения, инвентаризации и проверки защищённости.</p>
-    <nav class="portal-links" aria-label="Рабочая область">
-      <a class="portal-primary" href="#available-projects">Открыть проекты <span aria-hidden="true">↓</span></a>
-      <a href="#latest-runs">Последние обследования</a>
-    </nav>
+  <div class="portal-world" aria-hidden="true">
+    <div class="portal-camera">{% include "_supernova.html" %}{% include "_sentinel.html" %}</div>
   </div>
-  {% include "_sentinel.html" %}
-  <div class="command-hero-status data-row"><span>CONTROL / LOCAL</span><span>{{ projects | length }} PROJECTS</span><span>{{ runs | length }} RECENT RUNS</span></div>
+  <div class="command-hero-copy portal-intro">
+    <h1 id="portal-title">Рабочая область</h1>
+    {% if runs %}
+    <p class="command-hero-summary">Последнее обследование</p>
+    <a class="portal-resume" href="/projects/{{ runs[0].project_id }}/runs/{{ runs[0].id }}">
+      <span>{{ runs[0].label }}</span>
+      <span class="status {{ runs[0].status }}">{{ labels[runs[0].status] }}</span>
+    </a>
+    <p class="portal-origin">{{ runs[0].project_name }}<time datetime="{{ runs[0].created_at.isoformat() }}">{{ runs[0].created_at.strftime('%d.%m.%Y') }}</time></p>
+    {% elif projects %}
+    <p class="command-hero-summary">Выберите проект для инвентаризации узлов и проверки снимков.</p>
+    <a class="portal-resume" href="#available-projects">Открыть проекты</a>
+    {% elif user.server_admin %}
+    <p class="command-hero-summary">Создайте первый проект, чтобы добавить узлы и провести обследование.</p>
+    {% else %}
+    <p class="command-hero-summary">Администратор может назначить вам роль в проекте.</p>
+    {% endif %}
+  </div>
 </section>
 {% if assembly %}<button class="portal-skip secondary" id="welcome-continue" type="button" hidden>Пропустить сборку</button>{% endif %}
 {% endblock %}
 {% block workspace %}
 <div class="workspace-overview portal-directory">
   <section class="panel workspace-projects" aria-labelledby="available-projects">
-    <div class="portal-panel-heading"><h2 id="available-projects" tabindex="-1">Проекты</h2><span>{{ projects | length }}</span></div>
+    <div class="portal-panel-heading">
+      <h2 id="available-projects" tabindex="-1">Проекты <span>{{ projects | length }}</span></h2>
     {% if user.server_admin %}
     <details class="home-project-create" {% if project_error %}open{% endif %}>
       <summary class="secondary">Создать проект</summary>
@@ -39,6 +49,7 @@
       </form>
     </details>
     {% endif %}
+    </div>
     {% if projects %}
     <ul class="workspace-list">
       {% for item in projects %}
@@ -56,7 +67,7 @@
       {% endfor %}
     </ul>
     {% else %}
-    <p class="workspace-empty">Для этой учётной записи пока нет доступных проектов.</p>
+    <p class="workspace-empty">{{ 'Пока нет проектов.' if user.server_admin else 'Для этой учётной записи пока нет доступных проектов.' }}</p>
     {% endif %}
   </section>
   <section id="latest-runs" class="panel workspace-activity" aria-labelledby="recent-title">

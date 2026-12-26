@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
+  {% block navigation_styles %}{% endblock %}
   <title>{% block title %}AuditLedger{% endblock %}</title>
-  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='/icons/shield-check.svg') }}">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='/icons/ledger.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
   {% if user and user.session_seconds_left is defined %}<script src="{{ url_for('static', path='/session.js') }}" defer></script>{% endif %}
   <script src="{{ url_for('static', path='/form-validation.js') }}" defer></script>
@@ -13,16 +14,15 @@
 </head>
 <body{% block body_attributes %}{% endblock %}>
   <a class="skip-link" href="#main-content">Перейти к содержанию</a>
-  <div class="engineering-coordinates" aria-hidden="true"><span>AL / MISSION CONTROL</span><span>GRID 012 · X000 Y000</span><span>SEC / LOCAL</span></div>
   <header class="site"><nav class="wrap">
-    <a class="brand" href="/"><span class="nav-glyph icon-shield-check" aria-hidden="true"></span><span>AuditLedger</span><small>OPS / 01</small></a>
-    <button type="button" class="secondary motion-toggle" data-motion-toggle aria-pressed="false" aria-label="Приостановить симуляцию сети"><span class="motion-toggle-mark" aria-hidden="true"></span><span data-motion-label>Пауза</span></button>
+    <a class="brand" href="/"><img src="{{ url_for('static', path='/icons/ledger.svg') }}" width="28" height="28" alt=""><span>AuditLedger</span></a>
+    <button type="button" class="secondary motion-toggle" data-motion-toggle aria-pressed="false" aria-label="Пауза анимации"><span class="motion-toggle-mark" aria-hidden="true"></span><span data-motion-label>Пауза</span></button>
     {% if user %}
       <form action="/logout" method="post" class="session"{% if user.session_seconds_left is defined %} data-session-seconds="{{ user.session_seconds_left }}"{% endif %}>
         {% if user.server_admin and not user.must_change_password %}
         <a class="server-settings" href="/settings"{% if request.url.path.startswith("/settings") %} aria-current="page"{% endif %}><span class="nav-glyph icon-settings" aria-hidden="true"></span>Настройки сервера</a>
         {% endif %}
-        <a href="/account" aria-label="Настройки учётной записи {{ user.username }}"><span class="nav-glyph icon-user-round" aria-hidden="true"></span>{{ user.username }}</a>
+        <a href="/account"{% if request.url.path == "/account" %} aria-current="page"{% endif %} aria-label="Настройки учётной записи {{ user.username }}"><span class="nav-glyph icon-user-round" aria-hidden="true"></span><span class="session-name">{{ user.username }}</span></a>
         <input type="hidden" name="csrf" value="{{ user.csrf }}">
         <button class="secondary">Выйти</button>
       </form>

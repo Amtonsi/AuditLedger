@@ -249,6 +249,36 @@ test("welcome ignores standalone Shift and Shift+Tab until an explicit skip", as
   assert.deepEqual(fixture.replacements, ["/"]);
 });
 
+test("welcome never eats form input, link activation, or a composition event", async (t) => {
+  const fixture = welcomeFixture(t);
+  await importUi("welcome.js");
+  fixture.document.dispatchEvent(event("DOMContentLoaded"));
+  for (const options of [
+    { key: "Ж", target: { tagName: "INPUT" } },
+    { key: "Enter", target: { tagName: "A" } },
+    { key: " ", target: { tagName: "SUMMARY" } },
+    { key: "Enter", target: { tagName: "BUTTON" } },
+    { key: "Enter", isComposing: true },
+    { key: "ArrowDown" },
+  ]) {
+    const keydown = event("keydown", options);
+    fixture.window.dispatchEvent(keydown);
+    assert.equal(keydown.defaultPrevented, false);
+    assert.equal(fixture.page.classList.contains("assembling"), true);
+  }
+  assert.deepEqual(fixture.replacements, []);
+});
+
+test("welcome skips assembly when pause was saved on the previous page", async (t) => {
+  const fixture = welcomeFixture(t);
+  fixture.window.localStorage = { getItem: key => key === "auditledger.motion.paused" ? "1" : null };
+  await importUi("welcome.js");
+  fixture.document.dispatchEvent(event("DOMContentLoaded"));
+  assert.deepEqual(fixture.replacements, ["/"]);
+  assert.equal(fixture.timers.size, 0);
+  assert.equal(fixture.page.classList.contains("assembling"), false);
+});
+
 test("welcome timer finishes assembly without a keyboard command", async (t) => {
   const fixture = welcomeFixture(t);
   await importUi("welcome.js");

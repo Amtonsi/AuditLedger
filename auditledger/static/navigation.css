@@ -1,0 +1,19 @@
+/* Load before the page theme. Chrome decides on cross-document transitions
+   when the destination can first paint, before deferred scripts run. */
+@media (prefers-reduced-motion: no-preference) and (scripting: enabled) {
+  @view-transition { navigation: auto; }
+  html:not([data-motion="still"]) .site { view-transition-name: site-header; }
+  html:not([data-motion="still"]) .workspace-rail-desktop { view-transition-name: project-navigation; }
+  html:not([data-motion="still"]) .workspace main.wrap { view-transition-name: project-content; }
+  html:not([data-motion="still"]) .workspace-rail-desktop a[aria-current] { view-transition-name: selected-section; }
+  ::view-transition-group(*) { animation-duration: .3s; animation-timing-function: var(--curve); }
+  ::view-transition-group(site-header) { z-index: 20; }
+  ::view-transition-new(project-content) { animation: show-project .22s var(--curve) .08s both; }
+  ::view-transition-old(project-content) { animation: leave-project .14s ease-out both; }
+  ::view-transition-new(project-navigation):only-child,
+  ::view-transition-new(selected-section):only-child { animation: show-project .22s var(--curve) .08s both; }
+  ::view-transition-old(project-navigation):only-child,
+  ::view-transition-old(selected-section):only-child { animation: leave-project .14s ease-out both; }
+  @keyframes show-project { from { transform: translateY(8px); opacity: 0; } }
+  @keyframes leave-project { to { opacity: 0; } }
+}

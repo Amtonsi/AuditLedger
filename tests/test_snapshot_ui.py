@@ -123,6 +123,13 @@ class SnapshotUiTests(TestCase):
                 self.assertEqual(page.sections, int(bool(selected)))
                 self.assertEqual(len(page.downloads), 2 if selected else 0)
 
+    def test_project_mark_keeps_its_layers_without_the_full_portal_bitmap(self):
+        html = card(snapshot())
+        self.assertIn('class="workspace-sky"', html)
+        self.assertIn('class="instrument-deck"', html)
+        self.assertIn('class="portal-canvas"', html)
+        self.assertNotIn('supernova.png', html)
+
     def test_native_links_offer_the_supported_formats_and_keep_encryption(self):
         base = "/projects/example/network/managed-inventory/s1/download?format="
         for encrypted in (False, True):
@@ -160,6 +167,45 @@ class SnapshotUiTests(TestCase):
                     self.assertIn(phrase, page.summary)
         self.assertEqual(len(summaries), 2)
         self.assertEqual(summaries[0], summaries[1])
+
+    def test_outcome_bar_is_status_proportional_and_excludes_other_classes(self):
+        saved = snapshot()
+        assessment = saved["report"]["windows_oval"]
+        assessment["counts"] = {"true": 2, "false": 19, "unknown": 6, "error": 1,
+                                "not evaluated": 2, "not applicable": 4,
+                                "non_vulnerability": 100, "unclassified": 15}
+        html = card(saved)
+        self.assertIn('class="oval-distribution" aria-hidden="true" viewBox="0 0 34 1"', html)
+        for name, position, width in (("matched", 0, 2), ("clear", 2, 19), ("unknown", 21, 6),
+                                      ("errors", 27, 1), ("skipped", 28, 2), ("outside", 30, 4)):
+            with self.subTest(status=name):
+                self.assertIn(f'<rect class="oval-{name}" x="{position}" y="0" width="{width}"', html)
+        export = managed_audit_report.render_html(saved)
+        self.assertEqual(SnapshotPage(html).summary, SnapshotPage(export).summary)
+        self.assertNotIn('class="oval-distribution"', export)
+        assessment["counts"] = {"non_vulnerability": 8}
+        self.assertNotIn('class="oval-distribution"', card(saved))
+        saved["report"].pop("windows_oval")
+        self.assertNotIn('class="oval-distribution"', card(saved))
+
+    def test_snapshot_section_links_have_real_targets_and_selected_row(self):
+        saved = snapshot()
+        report = saved["report"]
+        report["software"] = [{"kind": "application", "name": "Demo"}]
+        report["software_coverage"] = {"registry": {"status": "complete", "records": 1}}
+        html = card(saved, rows=[saved])
+        for name in ("snapshot-oval-heading", "snapshot-coverage", "snapshot-sources", "snapshot-programs"):
+            with self.subTest(target=name):
+                self.assertIn(f'href="#{name}"', html)
+                self.assertEqual(html.count(f'id="{name}"'), 1)
+        self.assertIn('aria-current="page" href="/projects/example/network/managed-inventory?report=s1"', html)
+        for key in ("software_coverage", "audit", "windows_oval", "registry_facts"):
+            report.pop(key)
+        report.update(software=[], warnings=[])
+        html = card(saved, rows=[saved])
+        self.assertNotIn('aria-label="Содержимое снимка"', html)
+        self.assertNotIn('href="#snapshot-oval-heading"', html)
+        self.assertIn('href="#saved-snapshots"', html)
 
     def test_legacy_snapshot_cannot_suggest_that_missing_observations_prove_absence(self):
         saved = snapshot()

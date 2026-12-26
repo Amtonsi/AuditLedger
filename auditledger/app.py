@@ -355,7 +355,7 @@ def health():
 
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
-    return RedirectResponse("/static/icons/shield-check.svg", status_code=308)
+    return RedirectResponse("/static/icons/ledger.svg", status_code=308)
 
 
 @app.get("/readyz")

@@ -5,7 +5,7 @@
   {% if snapshot_export %}
     <h2 id="snapshot-oval-heading">Windows OVAL · данные снимка</h2>
   {% else %}
-    <h3 id="snapshot-oval-heading">Windows OVAL · данные снимка</h3>
+    <h3 id="snapshot-oval-heading" tabindex="-1">Windows OVAL · данные снимка</h3>
   {% endif %}
   {% if 'windows_oval_unavailable' in warnings %}
   <p class="alert">Не удалось выполнить расчёт Windows OVAL. Проверьте редакцию правил и доступность данных снимка.</p>
@@ -27,17 +27,31 @@
     <p>Время расчёта · {{ assessment.evaluation.evaluated_at }}{% if assessment.evaluation.reused_from_snapshot %}. Использован расчёт предыдущего снимка с теми же фактами и правилами{% endif %}.</p>
   {% endif %}
   {% if assessment.evaluation and assessment.evaluation.registry_views %}
-  <ul class="clean">{% for view in assessment.evaluation.registry_views %}
-    <li>Реестр Windows, {% if view.windows_view == '64_bit' %}64{% else %}32{% endif %} бита ·
+  <ul class="clean oval-registry">{% for view in assessment.evaluation.registry_views %}
+    <li><strong>Реестр Windows, {% if view.windows_view == '64_bit' %}64{% else %}32{% endif %} бита</strong> <span class="oval-separator">·</span>
       найдено {{ view.present }}, подтверждено отсутствие {{ view.absent }},
       недоступно или противоречиво {{ view.unavailable }}.</li>
   {% endfor %}</ul>
   {% endif %}
   {% if assessment.counts %}
-  <p>Правила класса «Уязвимость» · условие выполнено {{ assessment.counts.get('true', 0) }} ·
-     не выполнено {{ assessment.counts.get('false', 0) }} · неизвестно {{ assessment.counts.get('unknown', 0) }} ·
-     ошибок {{ assessment.counts.get('error', 0) }} · не вычислено {{ assessment.counts.get('not evaluated', 0) }} ·
-     неприменимо {{ assessment.counts.get('not applicable', 0) }}.</p>
+  {% set outcomes = [('true', 'условие выполнено', 'matched'), ('false', 'не выполнено', 'clear'),
+                      ('unknown', 'неизвестно', 'unknown'), ('error', 'ошибок', 'errors'),
+                      ('not evaluated', 'не вычислено', 'skipped'), ('not applicable', 'неприменимо', 'outside')] %}
+  <p class="oval-summary"><span>Правила класса «Уязвимость»</span>
+    {% for key, label, kind in outcomes %} <span class="oval-separator">·</span> <span class="oval-{{ kind }}">{{ label }} <strong>{{ assessment.counts.get(key, 0) }}</strong>{% if loop.last %}<span class="oval-separator">.</span>{% endif %}</span>{% endfor %}</p>
+  {% if not snapshot_export %}
+    {% set bar = namespace(total=0, left=0) %}
+    {% for key, label, kind in outcomes %}{% set bar.total = bar.total + (assessment.counts.get(key, 0) | int) %}{% endfor %}
+    {% if bar.total > 0 %}
+    <svg class="oval-distribution" aria-hidden="true" viewBox="0 0 {{ bar.total }} 1" preserveAspectRatio="none">
+      {% for key, label, kind in outcomes %}
+        {% set size = assessment.counts.get(key, 0) | int %}
+        {% if size > 0 %}<rect class="oval-{{ kind }}" x="{{ bar.left }}" y="0" width="{{ size }}" height="1"/>{% endif %}
+        {% set bar.left = bar.left + size %}
+      {% endfor %}
+    </svg>
+    {% endif %}
+  {% endif %}
   {% if assessment.counts.get('non_vulnerability') or assessment.counts.get('unclassified') %}
   <p>Другие классы OVAL · {{ assessment.counts.get('non_vulnerability', 0) }}{% if assessment.policy_results %},
      из них исправления и конфигурация · {{ assessment.policy_results | length }}{% endif %}.

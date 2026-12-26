@@ -251,7 +251,7 @@ fn router_with_mode(bind_ip: IpAddr, database: bool) -> Router {
         .route("/readyz", get(move || ready_response(probes.clone())))
         .route(
             "/favicon.ico",
-            get(|| async { Redirect::permanent("/static/icons/shield-check.svg") }),
+            get(|| async { Redirect::permanent("/static/icons/ledger.svg") }),
         )
         .route("/static/{*name}", get(asset))
         .fallback(not_found)
@@ -423,6 +423,34 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn serves_the_workspace_transition_sheet_and_matching_site_icon() {
+        let redirect = request("/favicon.ico", "localhost").await;
+        assert_eq!(redirect.status(), StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(
+            redirect.headers()[header::LOCATION],
+            "/static/icons/ledger.svg"
+        );
+        for (url, mime, expected) in [
+            (
+                "/static/icons/ledger.svg",
+                "image/svg+xml",
+                &include_bytes!("../../auditledger/static/icons/ledger.svg")[..],
+            ),
+            (
+                "/static/navigation.css",
+                "text/css; charset=utf-8",
+                &include_bytes!("../../auditledger/static/navigation.css")[..],
+            ),
+        ] {
+            let response = request(url, "localhost").await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CONTENT_TYPE], mime);
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(&bytes[..], expected);
+        }
     }
 
     #[tokio::test]

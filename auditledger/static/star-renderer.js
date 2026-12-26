@@ -22,10 +22,10 @@ void main() {
   float center = 1.0 - smoothstep(0.012, 0.085, radius);
   float rays = pow(0.5 + 0.5 * cos(angle * 6.0 + time * 0.7), 17.0) * exp(-14.0 * radius);
   vec3 light = pulse * (
-    vec3(0.33, 0.055, 0.62) * haze
-    + vec3(0.96, 0.24, 0.84) * corona
-    + vec3(0.82, 0.77, 1.0) * rays
-    + vec3(1.0, 0.93, 1.0) * center
+    vec3(0.65, 0.39, 0.04) * haze
+    + vec3(1.0, 0.62, 0.08) * corona
+    + vec3(1.0, 0.71, 0.23) * rays
+    + vec3(1.0, 0.93, 0.75) * center
   );
   outColor = vec4(light, min(1.0, max(light.r, max(light.g, light.b))));
 }`;
@@ -57,19 +57,15 @@ void main() {
   float distance = max(0.28, 1.0 - 0.58 * point.z - u_depth);
   float foreground = smoothstep(-0.6, 0.65, point.z);
   gl_Position = vec4(point.xy * 0.85, -point.z * 0.28, distance);
-  gl_PointSize = a_glow.z * u_pixels * u_pose.w * mix(1.21, 1.0, foreground) / distance;
+  gl_PointSize = 0.72 * a_glow.z * u_pixels * u_pose.w * mix(1.21, 1.0, foreground) / distance;
 
   float tint = a_glow.x;
-  vec3 violet = vec3(0.61, 0.23, 1.0);
-  vec3 pink = vec3(1.0, 0.23, 0.68);
-  vec3 cyan = vec3(0.18, 0.86, 1.0);
-  vec3 orange = vec3(1.0, 0.52, 0.21);
-  vec3 plasma = mix(violet, pink, smoothstep(0.0, 0.35, tint));
-  plasma = mix(plasma, cyan, smoothstep(0.42, 0.68, tint));
-  plasma = mix(plasma, orange, smoothstep(0.85, 1.0, tint));
-  vec3 hot = mix(plasma, vec3(1.0, 0.87, 1.0), pow(a_glow.w, 4.0) * 0.65);
-  v_light = mix(hot * vec3(0.72, 0.82, 1.0), hot, foreground);
-  v_opacity = a_glow.y * mix(0.62, 1.23, foreground) * u_energy;
+  vec3 brass = vec3(1.0, 0.57, 0.09);
+  vec3 silver = vec3(0.94, 0.91, 0.82);
+  vec3 metal = mix(brass, silver, smoothstep(0.45, 1.0, tint));
+  v_light = mix(metal, vec3(1.0, 0.94, 0.77), pow(a_glow.w, 4.0) * 0.65);
+  v_opacity = a_glow.y * mix(0.48, 0.91, foreground) * u_energy;
+  v_opacity *= 1.0 - smoothstep(0.65, 0.98, length(gl_Position.xy / distance));
   v_depth = point.z;
 }`;
 

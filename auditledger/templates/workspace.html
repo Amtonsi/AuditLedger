@@ -1,4 +1,8 @@
 {% extends "base.html" %}
+{% block navigation_styles %}
+<link rel="stylesheet" blocking="render" href="{{ url_for('static', path='/navigation.css') }}">
+<link rel="expect" href="#workspace-content" blocking="render">
+{% endblock %}
 {% block styles %}
 <link rel="stylesheet" href="{{ url_for('static', path='/workspace.css') }}">
 {% endblock %}
@@ -53,11 +57,10 @@
   {% if current.startswith(project_root ~ "/runs/") %}{% set section.path = project_root ~ "#project-runs" %}{% endif %}
   {% if current == net ~ "/endpoint-agents" %}{% set section.path = net ~ "/managed-inventory" %}{% set section.label = "Агенты сбора" %}{% endif %}
   <aside class="workspace-rail workspace-rail-desktop">
-    <p class="workspace-rail-label">
-      <span class="workspace-rail-mark nav-glyph icon-boxes" aria-hidden="true"></span>
+    <div class="workspace-rail-label">
+      <div class="workspace-sky" aria-hidden="true">{% include "_supernova.html" %}{% include "_sentinel.html" %}</div>
       <span>{{ project.name }}</span>
-    </p>
-    <div class="workspace-sentinel workspace-sky" aria-hidden="true">{% include "_sentinel.html" %}{% include "_supernova.html" %}</div>
+    </div>
     {{ project_navigation(groups, section.path) }}
   </aside>
   <details class="workspace-rail workspace-rail-mobile">
@@ -65,6 +68,6 @@
     {{ project_navigation(groups, section.path) }}
   </details>
   {% endif %}
-  <div class="workspace-content">{% block workspace %}{% endblock %}</div>
+  <div class="workspace-content" id="workspace-content">{% block workspace %}{% endblock %}</div>
 </div>
 {% endblock %}

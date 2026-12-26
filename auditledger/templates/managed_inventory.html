@@ -27,7 +27,7 @@
   </table></div>
   {% if records | length > limit %}<p class="exchange-note">Первые {{ limit }} записей. Весь список доступен в JSON.</p>{% endif %}
 {% endmacro %}
-<header class="workspace-heading operations-heading">
+<header class="workspace-heading operations-heading inventory-heading">
   <div><h1>Инвентаризация узлов</h1><p>ОС, установленное ПО и сведения об обновлениях.</p></div>
   <div class="operations-actions">
     {% if can_manage_agents %}<a class="secondary" href="{{ root }}/network/endpoint-agents">Агенты сбора</a>{% endif %}
@@ -36,25 +36,26 @@
 </header>
 {% if selected %}
 {% set inventory = selected.report %}
-<section class="panel" aria-labelledby="inventory-host">
+<section class="panel snapshot-card" aria-labelledby="inventory-host">
   <div class="exchange-heading">
-    <h2 id="inventory-host">{{ selected.hostname }}</h2>
-    <div class="operations-actions">
-      {% if selected.operation_kind == "snapshot-folder" %}
-      <a href="{{ root }}/network/snapshot-folder?run={{ selected.operation_id }}#run-{{ selected.operation_id }}">Результат запуска</a>
-      {% else %}
-      <a href="{{ root }}/tasks?operation={{ selected.operation_id }}#task-result">Результат запуска</a>
-      {% endif %}
-      {% set export_formats = ("json", "html") if managed_native_exports is sameas false else ("json", "pdf", "html") %}
-      {% for format in export_formats %}<a href="{{ base }}/{{ selected.id }}/download?format={{ format }}">Скачать {{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}
-      {% if managed_native_exports is not sameas false and report_encryption_available() and not report_encryption_required() %}<a href="{{ base }}/{{ selected.id }}/download?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
-      {% if can_reassess %}
-      <form method="post" action="{{ base }}/{{ selected.id }}/reassess">
-        <input type="hidden" name="csrf" value="{{ user.csrf }}">
-        <button class="secondary">Пересчитать по текущим базам</button>
-      </form>
-      {% endif %}
-    </div>
+    <h2 id="inventory-host"><span class="nav-glyph icon-monitor" aria-hidden="true"></span>{{ selected.hostname }}</h2>
+    <a class="snapshot-list-link" href="#saved-snapshots">{{ 'К истории снимков' if snapshot_history else 'К списку узлов' }}</a>
+  </div>
+  <div class="snapshot-bar operations-actions">
+    {% if selected.operation_kind == "snapshot-folder" %}
+    <a href="{{ root }}/network/snapshot-folder?run={{ selected.operation_id }}#run-{{ selected.operation_id }}">Результат запуска</a>
+    {% else %}
+    <a href="{{ root }}/tasks?operation={{ selected.operation_id }}#task-result">Результат запуска</a>
+    {% endif %}
+    {% set export_formats = ("json", "html") if managed_native_exports is sameas false else ("json", "pdf", "html") %}
+    {% for format in export_formats %}<a href="{{ base }}/{{ selected.id }}/download?format={{ format }}">Скачать {{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}
+    {% if managed_native_exports is not sameas false and report_encryption_available() and not report_encryption_required() %}<a href="{{ base }}/{{ selected.id }}/download?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
+    {% if can_reassess %}
+    <form method="post" action="{{ base }}/{{ selected.id }}/reassess">
+      <input type="hidden" name="csrf" value="{{ user.csrf }}">
+      <button class="secondary">Пересчитать по текущим базам</button>
+    </form>
+    {% endif %}
   </div>
   <dl class="metadata">
     <dt>Адрес</dt><dd><code>{{ selected.address }}</code></dd>
@@ -71,6 +72,15 @@
     <dt>Пересчёт сохранён</dt><dd>{{ selected.captured_at.strftime('%d.%m.%Y %H:%M %Z') }} · <a href="{{ base }}?report={{ selected.origin_snapshot_id }}{% if snapshot_filters %}&amp;{{ snapshot_filters }}{% endif %}">Исходный снимок</a></dd>
     {% endif %}
   </dl>
+  {% set has_oval = selected.platform == "windows" and (inventory.windows_oval or inventory.registry_facts or 'windows_oval_incomplete' in (inventory.warnings or []) or 'windows_oval_unavailable' in (inventory.warnings or [])) %}
+  {% if has_oval or (inventory.audit and inventory.audit.sections) or inventory.software_coverage or inventory.software %}
+  <nav class="snapshot-sections" aria-label="Содержимое снимка">
+    {% if has_oval %}<a href="#snapshot-oval-heading">Windows OVAL</a>{% endif %}
+    {% if inventory.audit and inventory.audit.sections %}<a href="#snapshot-coverage">Покрытие аудита</a>{% endif %}
+    {% if inventory.software_coverage %}<a href="#snapshot-sources">Источники ПО</a>{% endif %}
+    {% if inventory.software %}<a href="#snapshot-programs">Записи ПО <span>{{ inventory.software | length }}</span></a>{% endif %}
+  </nav>
+  {% endif %}
   {% if can_reassess %}<p class="exchange-note">Сервер использует сохранённые факты Windows и активные редакции БДУ и CVE. Подключение к узлу не требуется.</p>{% endif %}
   {% if reassessments %}
   <details>
@@ -143,7 +153,7 @@
     {% if supplement.rejected %}<ul>
       {% for reason, count in supplement.rejected.items() %}<li>{{ snapshot_rejection_labels[reason] }} · {{ count }}</li>{% endfor %}
     </ul>{% endif %}
-    <div class="scroll" role="region" aria-label="Покрытие разделов аудита" tabindex="0"><table>
+    <div class="scroll" id="snapshot-coverage" role="region" aria-label="Покрытие разделов аудита" tabindex="0"><table>
       <thead><tr><th scope="col">Раздел</th><th scope="col">Источники и статусы</th><th scope="col">Результат</th></tr></thead>
       <tbody>{% for row in audit_coverage_rows %}
         <tr><th scope="row">{{ row.label }}</th><td>{{ row.observations | join(' / ') }}</td>
@@ -233,7 +243,7 @@
   {% if inventory.software_coverage %}
   <details open>
     <summary>Источники инвентаризации</summary>
-    <dl class="metadata">
+    <dl class="metadata" id="snapshot-sources" tabindex="-1">
     {% for source, label in software_sources.items() if source in inventory.software_coverage %}
       {% set item = inventory.software_coverage[source] %}
       <dt>{{ label }}</dt><dd>
@@ -271,6 +281,7 @@
     {% endfor %}
   </details>
   {% endif %}
+  {% if inventory.software %}<h3 id="snapshot-programs" tabindex="-1">Установленное ПО</h3>{% endif %}
   {% for kind, title in software_groups.items() %}
     {% set records = inventory.software | selectattr('kind', 'equalto', kind) | list %}
     {% if records %}
@@ -282,41 +293,45 @@
   {% endfor %}
   {% if not inventory.software %}<p class="workspace-empty">В снимке нет записей о ПО.</p>{% endif %}
   {% else %}
-  <h3>Установленное ПО · {{ inventory.get('software', []) | length }}</h3>
+  <h3 id="snapshot-programs" tabindex="-1">Установленное ПО · {{ inventory.get('software', []) | length }}</h3>
   {% if inventory.software %}{{ software_table(inventory.software, "Установленное ПО") }}
   {% else %}<p class="workspace-empty">В снимке нет записей об установленном ПО.</p>{% endif %}
   {% endif %}
 </section>
 {% endif %}
 <section class="panel" id="saved-snapshots" aria-labelledby="saved-snapshots-title">
-  <h2 id="saved-snapshots-title">{{ 'История снимков' if snapshot_history else 'Текущие снимки узлов' }}</h2>
-  <form class="stack" method="get" action="{{ base }}#saved-snapshots">
-    {% if snapshot_history %}<input type="hidden" name="history" value="1">{% endif %}
-    <label for="snapshot-query">Имя узла или IP-адрес</label>
-    <input id="snapshot-query" name="q" type="search" maxlength="253" value="{{ snapshot_query }}">
-    <label for="snapshot-subnet">Подсеть в формате CIDR</label>
-    <input id="snapshot-subnet" name="subnet" type="text" maxlength="64" value="{{ snapshot_subnet }}"
-           placeholder="192.168.152.0/24" spellcheck="false"{% if snapshot_filter_error %} aria-invalid="true" aria-describedby="snapshot-filter-error"{% endif %}>
-    {% if snapshot_filter_error %}<p class="alert" id="snapshot-filter-error" role="alert">{{ snapshot_filter_error }}</p>{% endif %}
-    <label for="snapshot-sort">Сортировка</label>
-    <select id="snapshot-sort" name="sort">
-      <option value="recent"{% if snapshot_sort == 'recent' %} selected{% endif %}>Сначала новые</option>
-      <option value="subnet_asc"{% if snapshot_sort == 'subnet_asc' %} selected{% endif %}>По подсети и IP, по возрастанию</option>
-      <option value="subnet_desc"{% if snapshot_sort == 'subnet_desc' %} selected{% endif %}>По подсети и IP, по убыванию</option>
-    </select>
-    <div class="actions">
-      <button type="submit">Применить</button>
-      {% if snapshot_query or snapshot_subnet or snapshot_sort != 'recent' %}
-      <a href="{{ base }}{% if snapshot_history %}?history=1{% endif %}#saved-snapshots">Сбросить</a>
-      {% endif %}
+  <form method="get" action="{{ base }}#saved-snapshots">
+    <div class="exchange-heading snapshot-section-title">
+      <h2 id="saved-snapshots-title">{{ 'История снимков' if snapshot_history else 'Текущие снимки узлов' }}</h2>
       <a href="{{ base }}{% if snapshot_view_filters %}?{{ snapshot_view_filters }}{% endif %}#saved-snapshots">{{ 'Текущие снимки' if snapshot_history else 'Показать историю' }}</a>
+    </div>
+    <div class="stack snapshot-filters">
+      {% if snapshot_history %}<input type="hidden" name="history" value="1">{% endif %}
+      <label for="snapshot-query">Имя узла или IP-адрес</label>
+      <input id="snapshot-query" name="q" type="search" maxlength="253" value="{{ snapshot_query }}">
+      <label for="snapshot-subnet">Подсеть в формате CIDR</label>
+      <input id="snapshot-subnet" name="subnet" type="text" maxlength="64" value="{{ snapshot_subnet }}"
+             placeholder="192.168.152.0/24" spellcheck="false"{% if snapshot_filter_error %} aria-invalid="true" aria-describedby="snapshot-filter-error"{% endif %}>
+      {% if snapshot_filter_error %}<p class="alert" id="snapshot-filter-error" role="alert">{{ snapshot_filter_error }}</p>{% endif %}
+      <label for="snapshot-sort">Сортировка</label>
+      <select id="snapshot-sort" name="sort">
+        <option value="recent"{% if snapshot_sort == 'recent' %} selected{% endif %}>Сначала новые</option>
+        <option value="subnet_asc"{% if snapshot_sort == 'subnet_asc' %} selected{% endif %}>По подсети и IP, по возрастанию</option>
+        <option value="subnet_desc"{% if snapshot_sort == 'subnet_desc' %} selected{% endif %}>По подсети и IP, по убыванию</option>
+      </select>
+      <div class="actions">
+        <button type="submit">Применить</button>
+        {% if snapshot_query or snapshot_subnet or snapshot_sort != 'recent' %}
+        <a href="{{ base }}{% if snapshot_history %}?history=1{% endif %}#saved-snapshots">Сбросить</a>
+        {% endif %}
+      </div>
     </div>
   </form>
   {% if rows %}
   <div class="scroll" tabindex="0" role="region" aria-labelledby="saved-snapshots-title"><table>
     <thead><tr><th scope="col">Узел</th><th scope="col">Адрес</th><th scope="col">Платформа</th><th scope="col">Сохранён</th></tr></thead>
     <tbody>{% for row in rows %}
-      <tr><td><a href="{{ base }}?report={{ row.id }}{% if snapshot_filters %}&amp;{{ snapshot_filters }}{% endif %}">{{ row.hostname }}</a></td><td><code>{{ row.asset }}</code></td>
+      <tr{% if selected and row.id == selected.id %} class="snapshot-current"{% endif %}><td><a{% if selected and row.id == selected.id %} aria-current="page"{% endif %} href="{{ base }}?report={{ row.id }}{% if snapshot_filters %}&amp;{{ snapshot_filters }}{% endif %}">{{ row.hostname }}</a></td><td><code>{{ row.asset }}</code></td>
         <td>{{ row.platform | capitalize }}</td><td>{{ row.captured_at.strftime('%d.%m.%Y %H:%M %Z') }}{% if row.origin_snapshot_id %} · Пересчёт{% endif %}</td></tr>
     {% endfor %}</tbody>
   </table></div>

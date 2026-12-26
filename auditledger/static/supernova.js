@@ -16,6 +16,7 @@ const scenes = [...document.querySelectorAll("[data-supernova]")].map((star) => 
   elapsed: 0,
   frames: 0,
   paused: false,
+  compact: Boolean(star.closest(".workspace-sky")),
   inView: true,
 }));
 let enginePromise;
@@ -85,7 +86,12 @@ function sync(scene) {
 
 function draw(scene, timestamp) {
   const { star, engine } = scene;
-  const delta = scene.lastFrame === undefined ? 0 : Math.min((timestamp - scene.lastFrame) / 1000, 0.05);
+  const delta = scene.lastFrame === undefined ? 0 : Math.min((timestamp - scene.lastFrame) / 1000, scene.compact ? 0.15 : 0.05);
+  // A small project mark needs few updates and no full-size GPU buffer.
+  if (scene.compact && scene.lastFrame !== undefined && timestamp - scene.lastFrame < 100) {
+    scene.frame = requestAnimationFrame((next) => draw(scene, next));
+    return;
+  }
   scene.elapsed += delta;
   scene.lastFrame = timestamp;
   scene.frames += 1;
@@ -121,8 +127,9 @@ function draw(scene, timestamp) {
 }
 
 export async function collapseStar() {
-  page.classList.add("login-success");
   const scene = scenes[0];
+  if (scene?.paused || reducedMotion.matches) return;
+  page.classList.add("login-success");
   if (!scene?.remnant) return;
   scene.collapse = scene.remnant.getAnimations?.().find((animation) => animation.animationName === "supernova-collapse");
   if (!scene.collapse) return;
@@ -153,7 +160,7 @@ for (const scene of scenes) {
   if (scene.remnant && window.ResizeObserver) {
     new ResizeObserver(() => scene.renderer?.resize()).observe(scene.remnant);
   }
-  if (scene.star.closest(".workspace-sky") && window.IntersectionObserver) {
+  if (scene.compact && window.IntersectionObserver) {
     new IntersectionObserver(([entry]) => {
       scene.inView = entry.isIntersecting;
       sync(scene);

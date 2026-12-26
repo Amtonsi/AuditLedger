@@ -283,9 +283,9 @@ def test_worker_can_retry_a_postgresql_connection_timeout():
     assert readiness.status_code == 503
 
 
-def test_browser_favicon_resolves_to_the_auditledger_shield():
+def test_browser_favicon_matches_the_ledger_mark():
     with TestClient(application, base_url="http://127.0.0.1") as client:
         response = client.get("/favicon.ico")
     assert response.status_code == 200
     assert response.headers["Content-Type"].startswith("image/svg+xml")
-    assert response.url.path == "/static/icons/shield-check.svg"
+    assert response.url.path == "/static/icons/ledger.svg"

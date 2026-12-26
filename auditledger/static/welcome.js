@@ -1,5 +1,7 @@
 const page = document.documentElement;
 const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+let paused = false;
+try { paused = window.localStorage?.getItem("auditledger.motion.paused") === "1"; } catch { /* Optional preference. */ }
 let timer;
 let continueButton;
 
@@ -15,12 +17,14 @@ function finish() {
 }
 
 function skip(event) {
-  if (event.key === "Tab" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  if (event.defaultPrevented || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+  if (!["Enter", " ", "Escape"].includes(event.key)) return;
+  if (![window, document, document.body, page, continueButton].includes(event.target)) return;
   event.preventDefault();
   finish();
 }
 
-if (motion.matches) {
+if (motion.matches || paused) {
   finish();
 } else {
   page.classList.add("assembling");

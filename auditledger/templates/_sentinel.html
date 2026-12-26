@@ -1,63 +1,74 @@
-<div class="sentinel" data-sentinel data-network-state="idle" data-simulation-state="idle">
-  <div class="sentinel-heading" aria-hidden="true"><span>NET.SENTINEL / SNT-01</span><span>ORTHO · 1:24</span></div>
-  <svg class="sentinel-svg" data-sentinel-svg viewBox="0 0 560 400" role="img" aria-labelledby="sentinel-title sentinel-description">
-    <title id="sentinel-title">Механический сетевой sentinel</title>
-    <desc id="sentinel-description">Фронтальная и боковая ортографические проекции с узлами, размерными линиями и состоянием idle.</desc>
-    <g class="sentinel-grid" aria-hidden="true">
-      <path d="M24 40H536M24 100H536M24 160H536M24 220H536M24 280H536M24 340H536M80 24V376M140 24V376M200 24V376M260 24V376M320 24V376M380 24V376M440 24V376M500 24V376"/>
-    </g>
-    <g class="sentinel-dimensions" data-dimension aria-hidden="true">
-      <path d="M116 70H94V326H116M98 70H108M98 326H108M142 354H316M142 348V360M316 348V360"/>
-      <text x="82" y="206" transform="rotate(-90 82 206)">640 MM</text>
-      <text x="208" y="374">412 MM / DATUM A</text>
-      <path d="M330 58H424M330 52V64M424 52V64"/>
-      <text x="340" y="48">186 MM</text>
-    </g>
-    <g class="sentinel-front" data-view="front">
-      <text class="sentinel-label" x="142" y="40">FRONT / SNT-01</text>
-      <g data-node-id="SNT-01" class="sentinel-node">
-        <circle cx="230" cy="82" r="7"/><circle cx="230" cy="82" r="2"/>
-        <path d="M230 75V62M230 89V98"/>
-      </g>
-      <path class="sentinel-shell" d="M174 106L190 92H270L286 106V166L270 182H190L174 166Z"/>
-      <path class="sentinel-panel" d="M188 112H272V158L260 170H200L188 158Z"/>
-      <rect class="sentinel-optic" x="204" y="126" width="52" height="18" rx="2"/>
-      <circle class="sentinel-status-light" cx="264" cy="118" r="3"/>
-      <path d="M198 182V196H262V182M214 196H246V210H214Z"/>
-      <path class="sentinel-shell" d="M172 210L196 196H264L288 210V286L266 306H194L172 286Z"/>
-      <path class="sentinel-panel" d="M194 220H266V268H194ZM204 230H256M204 240H256M204 250H232"/>
-      <path d="M172 222L150 232L134 278L148 284L168 250M288 222L310 232L326 278L312 284L292 250"/>
-      <circle class="sentinel-joint" cx="158" cy="232" r="12"/><circle class="sentinel-joint" cx="302" cy="232" r="12"/>
-      <circle class="sentinel-joint" cx="142" cy="284" r="10"/><circle class="sentinel-joint" cx="318" cy="284" r="10"/>
-      <path d="M196 306L184 342H210L222 306M264 306L276 342H250L238 306"/>
-      <circle class="sentinel-joint" cx="208" cy="310" r="10"/><circle class="sentinel-joint" cx="252" cy="310" r="10"/>
-      <path class="sentinel-panel" d="M174 342H214V352H168ZM246 342H286L292 352H246Z"/>
-      <g data-node-id="ACT-02" class="sentinel-node"><circle cx="230" cy="244" r="5"/><path d="M230 239V244H268"/></g>
-      <path class="sentinel-callout" d="M264 118L330 100H354M266 244L334 262H356"/>
-      <text class="sentinel-label" x="360" y="104">OPT / DUAL</text>
-      <text class="sentinel-label" x="362" y="266">ACT-02 / BUS</text>
-    </g>
-    <g class="sentinel-side" data-view="side">
-      <text class="sentinel-label" x="380" y="140">SIDE / ACT</text>
-      <path class="sentinel-shell" d="M390 158H430L444 174V224L430 238H390L380 224V174Z"/>
-      <path class="sentinel-panel" d="M394 174H428V218H394Z"/>
-      <path d="M404 238V252H426V238M394 252H438L448 272V316L432 330H398L386 316V272Z"/>
-      <path class="sentinel-panel" d="M400 272H434V304H400Z"/>
-      <path d="M386 278L368 296V332M448 278L466 296V332M406 330L396 358H418L424 330M432 330L444 358H466"/>
-      <circle class="sentinel-joint" cx="416" cy="328" r="9"/>
-      <g data-node-id="LNK-03" class="sentinel-node"><circle cx="418" cy="286" r="5"/></g>
-      <path class="sentinel-callout" d="M418 286L484 272H510"/>
-      <text class="sentinel-label" x="452" y="264">LNK-03</text>
-    </g>
-    <g class="sentinel-scan" data-scan-marker aria-hidden="true">
-      <path d="M128 198A112 112 0 0 1 330 146"/><path d="M324 140L334 145L326 154"/>
-      <text x="316" y="128">SCAN / ACTIVE</text>
-    </g>
-    <text class="sentinel-coordinate" x="24" y="390">X:042.120 / Y:018.600</text>
-    <text class="sentinel-coordinate" x="416" y="390">REV / LIVE</text>
-  </svg>
-  <canvas class="sentinel-canvas" data-sentinel-canvas aria-hidden="true"></canvas>
-  <div class="sentinel-readout">
-    <span>SNT-01</span><span data-sentinel-state>idle</span><span data-sentinel-frames>000000</span>
+<div class="sentinel" data-sentinel data-network-state="idle" data-simulation-state="idle" aria-hidden="true">
+  <div class="instrument">
+    <div class="instrument-deck">
+      <svg class="sentinel-svg" viewBox="0 0 320 320" fill="none">
+        <defs>
+          <path id="deck-cut" d="M24 4H296L316 24V296L296 316H24L4 296V24Z"/>
+          <linearGradient id="alloy" x2="1" y2="1">
+            <stop stop-color="#9b9b9b"/><stop offset=".22" stop-color="#272727"/>
+            <stop offset=".56" stop-color="#666"/><stop offset="1" stop-color="#181818"/>
+          </linearGradient>
+          <linearGradient id="lens" x1=".05" x2=".86" y2=".86">
+            <stop stop-color="#fff" stop-opacity=".3"/><stop offset=".33" stop-color="#313131" stop-opacity=".58"/>
+            <stop offset=".66" stop-color="#181818" stop-opacity=".4"/><stop offset="1" stop-color="#fff" stop-opacity=".08"/>
+          </linearGradient>
+          <pattern id="perforation" x="0" y="0" width="16" height="16" patternUnits="userSpaceOnUse">
+            <circle cx="8" cy="8" r="1.4" fill="currentColor"/>
+          </pattern>
+          <g id="deck-port">
+            <circle r="5" fill="#181818" stroke="currentColor" stroke-width="2"/>
+            <path d="M-2 2 2-2" stroke="currentColor"/>
+          </g>
+          <g id="contacts" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M0 0v12m6-12v12m6-12v12m6-12v12m6-12v12m6-12v12m6-12v12m6-12v12m6-12v12m6-12v12m6-12v12m6-12v12m6-12v12"/>
+          </g>
+          <g id="board-traces" stroke="currentColor" stroke-width="1.5" fill="none">
+            <path d="M28 106h54l16 16h30m-100-8h51l16 16h33m-100-8h46l16 16h38M28 148h30l20 20h48M27 156h28l19 20h54M72 32v40l34 34h34M80 32v34l32 32h28"/>
+            <circle cx="28" cy="106" r="2.5"/><circle cx="28" cy="114" r="2.5"/><circle cx="28" cy="122" r="2.5"/>
+            <path d="M39 244h25l22-22h26l24-24m-97 55h28l22-22h26l24-24"/>
+          </g>
+        </defs>
+        <use href="#deck-cut" fill="url(#alloy)" stroke="#9b9b9b" stroke-width="2"/>
+        <rect x="16" y="16" width="288" height="288" rx="12" fill="#181818" stroke="#666"/>
+        <rect x="24" y="24" width="272" height="272" fill="url(#perforation)" opacity=".35"/>
+        <g class="instrument-pins">
+          <use href="#board-traces"/><use href="#board-traces" transform="rotate(180 160 160)"/>
+          <use href="#contacts" x="124" y="22"/><use href="#contacts" x="124" y="286"/>
+        </g>
+        <rect x="106" y="106" width="108" height="108" rx="8" fill="#272727" stroke="currentColor"/>
+        <g><use href="#deck-port" x="32" y="32"/><use href="#deck-port" x="288" y="32"/><use href="#deck-port" x="32" y="288"/><use href="#deck-port" x="288" y="288"/></g>
+      </svg>
+    </div>
+    <div class="instrument-layer instrument-records">
+      <svg viewBox="0 0 320 320" fill="none">
+        <use href="#deck-cut" fill="#131209" fill-opacity=".68" stroke="currentColor" stroke-width="2"/>
+        <rect x="20" y="20" width="280" height="280" rx="8" stroke="currentColor" stroke-opacity=".48"/>
+        <use href="#board-traces" transform="rotate(-90 160 160)"/>
+        <use href="#board-traces" transform="rotate(90 160 160)"/>
+        <g class="record-grid" fill="currentColor">
+          {% for n in range(5) %}<rect x="48" y="{{ 48 + 12 * n }}" width="{{ 68 - 8 * n }}" height="4" rx="2"/>{% endfor %}
+          {% for n in range(5) %}<rect x="{{ 208 + 12 * n }}" y="216" width="4" height="{{ 60 - 8 * n }}" rx="2"/>{% endfor %}
+        </g>
+        <rect x="96" y="96" width="128" height="128" rx="12" stroke="currentColor" fill="#131209"/>
+        <rect x="112" y="112" width="96" height="96" rx="4" fill="url(#perforation)"/>
+        <path d="M32 32h16m224 0h16M32 288h16m224 0h16" stroke="currentColor" stroke-width="4"/>
+      </svg>
+    </div>
+    <div class="instrument-layer instrument-glass">
+      <svg viewBox="0 0 320 320" fill="none">
+        <use href="#deck-cut" stroke="currentColor" stroke-width="2" fill="url(#lens)"/>
+        <path d="M4 112V24L24 4H168M204 316H296L316 296V228" stroke="#fff" stroke-width="3"/>
+        <path d="M24 24h40m-40 0v40m272-40h-40m40 0v40M24 296h40m-40 0v-40m272 40h-40m40 0v-40" stroke="currentColor" stroke-width="2"/>
+        <circle cx="160" cy="160" r="124" stroke="currentColor" stroke-opacity=".46" stroke-dasharray="1 7" stroke-width="8"/>
+        <circle cx="160" cy="160" r="111" stroke="currentColor" stroke-opacity=".4"/>
+        <circle cx="160" cy="160" r="84" fill="#181818" fill-opacity=".9" stroke="url(#alloy)" stroke-width="4"/>
+        <g class="instrument-logo" fill="currentColor">
+          <path d="m160 103 56 30-56 30-56-30z"/>
+          <path d="m104 148 56 30 56-30v14l-56 30-56-30z"/>
+          <path d="m104 177 56 30 56-30v12l-56 30-56-30z" opacity=".64"/>
+        </g>
+        <path d="M160 49a111 111 0 0 1 81 35" stroke="currentColor" stroke-width="4" stroke-linecap="round" class="sentinel-canvas instrument-sweep"/>
+      </svg>
+    </div>
   </div>
 </div>
