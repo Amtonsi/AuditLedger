@@ -18,6 +18,8 @@ from auditledger.sources.base import json_document
 MAX_EXPORT = 256 * 1024 * 1024
 SNAPSHOT_LIMIT = folder_snapshots.MAX_BYTES
 WARNING = "windows_audit_incomplete"
+APPLICATION_FIELDS = ("program_files", "java_home", "thunderbird_home", "firefox_home",
+                      "nodejs_home", "nodejs_packages")
 
 
 def require(valid):
@@ -112,7 +114,16 @@ def _compare(raw, exported):
                 "missing": len(expected - common), "extra": len(right.keys() - expected)}
     counts = {"input": original.total(), "python": evidence(original, local["software"]),
               "server": evidence(original, server["software"])}
+    # Application roots and typed package metadata can be present even when
+    # there are no software or registry rows for a particular product.
+    def applications(report):
+        return {key: report[key] for key in APPLICATION_FIELDS if key in report}
+
     flags = {
+        "node_identity_match": typed(local.get("node_identity")) == typed(server.get("node_identity")),
+        "application_fields_match": typed(applications(local)) == typed(applications(server)),
+        "updates_match": (Counter(map(typed, local["updates"])) == Counter(map(typed, server["updates"]))
+                          and local.get("update_scope") == server.get("update_scope")),
         "host_match": text(source["host"]) == text(local["host"]) == text(server["host"]),
         # Both importers trim the WMI caption. Exported fields must already have their final form.
         "os_match": (text(source["os"]).strip(" ") == text(local["os"]) == text(server["os"])
@@ -130,6 +141,8 @@ def _compare(raw, exported):
              and bool(original) and all(counts[key]["matched"] == original.total() == counts[key]["total"]
                                         for key in ("python", "server")))
     return {**flags, "sections": sections, "registry_observations": observations,
+            "application_fields": {"python": len(applications(local)), "server": len(applications(server))},
+            "updates": {"python": len(local["updates"]), "server": len(server["updates"])},
             "software_rows": {"python": len(local["software"]), "server": len(server["software"])},
             "evidence": counts, "exact": exact}
 

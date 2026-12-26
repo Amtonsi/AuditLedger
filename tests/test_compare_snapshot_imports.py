@@ -33,6 +33,29 @@ def example(version="10.0.19045", caption="Windows 10 Pro", arch="x64"):
 
 
 class CompareImports(TestCase):
+    def test_application_fields_node_identity_and_updates_cannot_be_silently_discarded(self):
+        raw, _ = example()
+        raw["inventory"].update(program_files={"directory": r"C:\PRIVATE"},
+                                java_home=r"C:\PRIVATE_JAVA", updates=["KB1", "KB2"])
+        for field, check in (("program_files", "application_fields_match"), ("java_home", "application_fields_match"),
+                             ("updates", "updates_match"), ("node_identity", "node_identity_match")):
+            with self.subTest(field=field):
+                report = tool.folder_snapshots.parse(encode(raw), "192.0.2.1")
+                export = {"report": report}
+                report["updates"].reverse()
+                matched = tool.compare(encode(raw), encode(export))
+                self.assertTrue(matched["exact"])
+                self.assertEqual(matched["application_fields"], {"python": 2, "server": 2})
+                self.assertEqual(matched["updates"], {"python": 2, "server": 2})
+                if field == "updates":
+                    report[field].append("KB1")
+                else:
+                    del report[field]
+                result = tool.compare(encode(raw), encode(export))
+                self.assertFalse(result[check])
+                self.assertFalse(result["exact"])
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_versions_timezone_and_duplicate_pairs_are_preserved(self):
         with mock.patch("socket.socket", side_effect=AssertionError), \
                 mock.patch.object(tool.folder_snapshots, "read_catalogs", side_effect=AssertionError):
