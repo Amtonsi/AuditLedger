@@ -69,30 +69,37 @@ powershell qa/test-server-postgres.ps1
 
 PostgreSQL-сценарий сначала проверяет создание и удаление временного кластера, затем создаёт новый кластер в уникальном каталоге `%TEMP%`, использует свободный loopback-порт и временные случайные секреты. Тестовая БД, ключи и учётные данные относятся только к этому кластеру. В `finally` сервер останавливается, каталог кластера удаляется, а временные переменные с DSN и паролем очищаются. В отчётах DSN, пароли и токены маскируются. Успешный `cleanup_status` является обязательной частью результата, а не необязательным завершающим шагом.
 
+### Установщик на изолированной базе
+
+Выполните команды в корне репозитория Windows после [сборки сервера и исполнителя](../installer/windows/README.md#сборка-без-путей-профиля). В одной сессии задайте AUDITLEDGER_QA_AGE_DIR с проверенными age.exe и age-keygen.exe и AUDITLEDGER_QA_PG_BIN с комплектом PostgreSQL, у которого рядом с bin есть lib и share. Для тестов нужен тот же набор переменных сборки и компоновщик.
+
+~~~powershell
+cargo test --release --locked --offline --target x86_64-pc-windows-gnu -p auditledger-server --test native_installer -- --test-threads=1
+if ($LASTEXITCODE) { throw 'Installer test failed' }
+cargo test --release --locked --offline --target x86_64-pc-windows-gnu -p auditledger-server --test native_installer_postgres -- --ignored --test-threads=1
+if ($LASTEXITCODE) { throw 'PostgreSQL installer test failed' }
+~~~
+
+Первая команда проверяет в том числе временную копию сервера без файла Windows, с изменённым файлом и с корректной версией. Вторая поднимает сервер и тестовую базу только на локальных адресах. Она проверяет готовность, канал TLS, права приложения и связь с исполнителем. Каталоги содержат по одной искусственной записи. Проверка завершается после остановки процессов и удаления временного каталога. Для комплекта с полными каталогами отдельно используйте scripts/acceptance/staged-package-smoke.py.
+
 ### Windows и Linux agents, PE и UI
 
-Production helper Windows agent запускается из корня проекта; путь `../qa/` ведёт к QA-каталогу рабочего задания:
+Запускайте тесты Windows-агента из корня проекта с настроенным набором инструментов. Обёртка входит в репозиторий и передаёт параметры совместимости зависимостям. [Порядок сборки и проверка путей](../installer/windows/README.md#сборка-без-путей-профиля).
 
-```powershell
-powershell ../qa/cargo-windows-agent.ps1 test --manifest-path windows-agent/Cargo.toml --release --locked --offline --target x86_64-pc-windows-gnu
-```
-
-Эквивалентный запуск из корня рабочего задания:
-
-```powershell
-powershell qa/cargo-windows-agent.ps1 test --manifest-path AuditLedger/windows-agent/Cargo.toml --release --locked --offline --target x86_64-pc-windows-gnu
-```
+~~~powershell
+$env:AUDITLEDGER_TOOLCHAIN_ROOT = 'C:\Build\Tools'
+powershell.exe -NoProfile -File .\installer\agents\cargo-windows-agent.ps1 test --manifest-path windows-agent/Cargo.toml --release --locked --offline --target x86_64-pc-windows-gnu
+~~~
 
 Результат candidate 1.0.0: **180/180 passed** и один ignored synthetic benchmark для Windows agent после lossless-исправления.
 
-После сборки release agent PE-проверка выполняется из корня рабочего задания. Переменная должна указывать именно на проверяемый `auditledger-agent.exe`:
+После сборки запустите из корня репозитория проверку исполняемого файла агента. Для первого запуска uv понадобится доступ к [pefile 2024.8.26](https://pypi.org/project/pefile/2024.8.26/). После заполнения кэша можно добавить параметр --offline перед --script. Сам агент при этой проверке не запускается.
 
-```powershell
-$env:AUDITLEDGER_AGENT_EXE = (Resolve-Path "AuditLedger/windows-agent/target/release/auditledger-agent.exe").Path
-python -X utf8 qa/test_windows7_pe_imports.py
-```
+~~~powershell
+uv run --script scripts/acceptance/check_windows7_agent.py windows-agent/target/release/auditledger-agent.exe
+~~~
 
-Результат текущего цикла: **2/2 passed**. Проверяются отсутствие известных статических импортов, требующих Windows новее Windows 7, архитектура x64 и версия subsystem не выше 6.1. Это статическая проверка PE, а не подтверждение установки или работы службы на Windows 7.
+В выводе есть SHA-256, архитектура, версия подсистемы, количество библиотек и функций. Проверяются x64, подсистема не выше 6.1, обычные и [отложенные импорты PE](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) из перечня известных несовместимостей. Например, [RoGetActivationFactory](https://learn.microsoft.com/en-us/windows/win32/api/roapi/nf-roapi-rogetactivationfactory) требует Windows 8 или более новую клиентскую ОС. Отдельно проверяйте установку и запуск службы на Windows 7.
 
 Для Linux agent используется уже настроенный локальный Rust toolchain и локальный кэш зависимостей. Запуск из каталога `linux-agent/` проекта:
 

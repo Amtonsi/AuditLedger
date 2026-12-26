@@ -14,15 +14,6 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use zip::{ZipWriter, write::SimpleFileOptions};
 
-fn fixture() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("target/native-installer-postgres")
-        .join(format!("acceptance-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).unwrap();
-    root
-}
-
 fn run(install: &Path, arguments: &[&str]) -> Output {
     Command::new(install.join("auditledger-server.exe"))
         .args(arguments)
@@ -150,6 +141,9 @@ fn seed_catalogs(install: &Path) {
 struct ChildGuard(Child);
 impl Drop for ChildGuard {
     fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(Some(_))) {
+            return;
+        }
         #[cfg(windows)]
         let _ = Command::new("taskkill.exe")
             .args(["/PID", &self.0.id().to_string(), "/T", "/F"])
@@ -209,23 +203,30 @@ fn readiness(port: u16) -> Option<Vec<u8>> {
     response.starts_with(b"HTTP/1.1 200").then_some(response)
 }
 
-fn ports() -> (u16, u16) {
+fn ports() -> (u16, u16, std::net::SocketAddr) {
     let database = TcpListener::bind("127.0.0.1:0").unwrap();
     let web = TcpListener::bind("127.0.0.1:0").unwrap();
-    let agents = TcpListener::bind("127.0.0.1:443")
-        .expect("native agent acceptance requires a free local port 443");
+    // Leave the host installation and its TLS listener alone.
+    let agents = (3..20)
+        .find_map(|suffix| TcpListener::bind((std::net::Ipv4Addr::new(127, 0, 0, suffix), 443)).ok())
+        .expect("no available agent loopback endpoint");
     let result = (
         database.local_addr().unwrap().port(),
         web.local_addr().unwrap().port(),
+        agents.local_addr().unwrap(),
     );
     drop((database, web, agents));
     result
 }
 
 #[test]
-#[ignore = "requires AUDITLEDGER_QA_PG_BIN and the release audit-worker executable"]
+#[ignore = "requires AUDITLEDGER_QA_PG_BIN, AUDITLEDGER_QA_AGE_DIR and the release audit-worker"]
 fn native_postgres_clean_installation_boots_and_checks_readiness() {
-    let root = fixture();
+    let directory = tempfile::Builder::new()
+        .prefix("auditledger-native-postgres-")
+        .tempdir()
+        .unwrap();
+    let root = directory.path();
     let install = root.join("install");
     let data = root.join("data");
     let binary = Path::new(env!("CARGO_BIN_EXE_auditledger-server"));
@@ -241,7 +242,9 @@ fn native_postgres_clean_installation_boots_and_checks_readiness() {
     if library.is_file() {
         fs::copy(library, install.join("audit_worker.dll")).unwrap();
     }
-    let age = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/age/bin/age");
+    let age = PathBuf::from(
+        std::env::var_os("AUDITLEDGER_QA_AGE_DIR").expect("set AUDITLEDGER_QA_AGE_DIR"),
+    );
     fs::copy(age.join("age.exe"), install.join("age/age.exe")).unwrap();
     fs::copy(
         age.join("age-keygen.exe"),
@@ -256,7 +259,7 @@ fn native_postgres_clean_installation_boots_and_checks_readiness() {
         copy_tree(&pg_root.join(name), &install.join("postgres").join(name));
     }
     seed_catalogs(&install);
-    let (db_port, web_port) = ports();
+    let (db_port, web_port, agent) = ports();
     // Сетевые настройки являются локальными входными данными процесса; вывод команд никогда не содержит учётных данных.
     let prepared = Command::new(install.join("auditledger-server.exe"))
         .arg("install-prepare")
@@ -267,7 +270,7 @@ fn native_postgres_clean_installation_boots_and_checks_readiness() {
             "--web-port",
             &web_port.to_string(),
         ])
-        .env("AUDIT_INSTALL_AGENT_ADDRESS", "127.0.0.1")
+        .env("AUDIT_INSTALL_AGENT_ADDRESS", agent.ip().to_string())
         .env("AUDIT_INSTALL_AGENT_FALLBACK_PORT", "0")
         .output()
         .unwrap();
@@ -371,10 +374,9 @@ fn native_postgres_clean_installation_boots_and_checks_readiness() {
         .add_root_certificate(ca)
         .build()
         .unwrap();
-    let stream =
-        TcpStream::connect_timeout(&"127.0.0.1:443".parse().unwrap(), Duration::from_secs(3))
-            .unwrap();
-    let _agent_channel = tls.connect("127.0.0.1", stream).unwrap();
+    let stream = TcpStream::connect_timeout(&agent, Duration::from_secs(3)).unwrap();
+    let channel = tls.connect(&agent.ip().to_string(), stream).unwrap();
+    drop(channel);
     children.push(service(
         &install,
         &data,
@@ -414,6 +416,7 @@ fn native_postgres_clean_installation_boots_and_checks_readiness() {
             "a native service exited unexpectedly"
         );
     }
+    drop(database);
     while children.len() > 1 {
         drop(children.pop());
     }
@@ -425,8 +428,6 @@ fn native_postgres_clean_installation_boots_and_checks_readiness() {
         .unwrap();
     assert!(stopped.success());
     drop(children);
-    eprintln!(
-        "Native installer acceptance passed; synthetic database and services stopped. Evidence: {}",
-        root.display()
-    );
+    directory.close().unwrap();
+    eprintln!("Native installer acceptance passed. Temporary database and services removed.");
 }
