@@ -685,6 +685,7 @@ fn audit_setup_error(task: &Value, groups: &serde_json::Map<String, Value>) -> O
     None
 }
 
+#[cfg(test)]
 pub(crate) fn page(
     user: &Session,
     project: &str,

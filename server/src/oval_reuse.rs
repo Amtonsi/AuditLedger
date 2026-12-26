@@ -260,14 +260,17 @@ impl AssessmentCache {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
 
+    #[cfg(test)]
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
 
+    #[cfg(test)]
     pub(crate) fn stats(&self) -> CacheStats {
         self.stats
     }

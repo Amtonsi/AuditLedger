@@ -1591,12 +1591,9 @@ async fn task_report_download(
                AND (result ? 'stages' OR result ? 'managed_inventory' OR result ? 'counts')",
             &[&project, &operation],
         )?.ok_or(AuthError::NotFound("Сводный отчёт запуска не найден."))?;
-        let result = row.get::<_, Option<Value>>(8).ok_or(AuthError::Unavailable)?;
-        let finished = row.get::<_, Option<chrono::DateTime<chrono::Utc>>>(9).ok_or(AuthError::Unavailable)?;
-        let mut saved = crate::server_jobs::Operation {
-            id: row.get(0), kind: row.get(1), project_id: row.get(2), task_id: row.get(3), requested_by: row.get(4),
-            payload: row.get(5), status: row.get(6), worker_slot: row.get(7),
-        };
+        let result = row.get::<_, Option<Value>>("result").ok_or(AuthError::Unavailable)?;
+        let finished = row.get::<_, Option<chrono::DateTime<chrono::Utc>>>("finished_at").ok_or(AuthError::Unavailable)?;
+        let mut saved = crate::server_jobs::operation(row);
         if query.output_format != "xml" {
             if query.template == "standard" || (query.template.is_empty() && result.get("managed_inventory").is_some()) {
                 if let Some(payload) = saved.payload.as_object_mut() { payload.remove("report_template"); }

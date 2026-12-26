@@ -9,6 +9,7 @@ const VERSION_CONSTRAINTS: [&str; 4] = [
     "versionEndExcluding",
 ];
 
+#[cfg(test)]
 fn identity(value: &str) -> bool {
     (1..=64).contains(&value.len())
         && value
@@ -22,6 +23,7 @@ fn identity(value: &str) -> bool {
         })
 }
 
+#[cfg(test)]
 pub(crate) fn normalize(value: impl Into<Value>) -> Option<String> {
     let value = value.into();
     let value = value

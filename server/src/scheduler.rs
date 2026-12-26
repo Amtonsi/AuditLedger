@@ -55,6 +55,7 @@ pub(crate) fn tick() -> Result<usize, AuthError> {
     Ok(recovered)
 }
 
+#[cfg(test)]
 pub(crate) fn process_pending() -> Result<bool, AuthError> {
     let maintenance = server_jobs::process_next_maintenance()?;
     let project = server_jobs::process_next()?;

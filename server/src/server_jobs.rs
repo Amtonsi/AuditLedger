@@ -28,6 +28,7 @@ pub(crate) struct Operation {
     pub task_id: Option<String>,
     pub requested_by: String,
     pub payload: Value,
+    #[cfg(test)]
     pub status: String,
     pub worker_slot: Option<i16>,
 }
@@ -40,6 +41,7 @@ pub(crate) fn operation(row: Row) -> Operation {
         task_id: row.get("task_id"),
         requested_by: row.get("requested_by"),
         payload: row.get("payload"),
+        #[cfg(test)]
         status: row.get("status"),
         worker_slot: row.get("worker_slot"),
     }
@@ -196,6 +198,7 @@ impl ProjectClaim {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn claim_project(database: &mut Client) -> Result<Option<Operation>, AuthError> {
     Ok(try_claim_project(database)?.operation())
 }
@@ -800,12 +803,14 @@ impl ProjectWorker {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn process_next() -> Result<bool, AuthError> {
     let mut database = connect_from_environment()?;
     let claimed = claim_project(&mut database)?;
     process_next_with(&mut database, claimed)
 }
 
+#[cfg(test)]
 fn process_next_with(database: &mut Client, claimed: Option<Operation>) -> Result<bool, AuthError> {
     // The CLI and one-shot callers must never leave a claimed successor behind.
     process_one(database, claimed, &|| true).map(|(processed, _)| processed)
