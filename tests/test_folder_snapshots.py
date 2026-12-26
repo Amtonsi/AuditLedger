@@ -246,6 +246,19 @@ class FolderSnapshotTests(unittest.TestCase):
             with self.subTest(data=data):
                 self.assertEqual(hardware("collected", data), {"status": "partial", "value": data})
 
+    def test_native_snapshot_precision_survives_import_and_fractional_zeroes(self):
+        for supplied, expected in [
+            ("2026-12-02T08:00:00.0000001Z", "2026-12-02T08:00:00.000000100+00:00"),
+            ("2026-12-02T08:00:00.7898512+08:00", "2026-12-02T08:00:00.789851200+08:00"),
+            ("2026-12-02T08:00:00.2939403-03:30", "2026-12-02T08:00:00.293940300-03:30"),
+            ("2026-12-02T08:00:00.123456789Z", "2026-12-02T08:00:00.123456789+00:00"),
+            ("2026-12-02T08:00:00.123456000Z", "2026-12-02T08:00:00.123456+00:00"),
+            ("2026-12-02T08:00:00.000000000Z", "2026-12-02T08:00:00+00:00"),
+        ]:
+            with self.subTest(stamp=supplied):
+                self.document["captured_at"] = supplied
+                self.assertEqual(self.parse()["facts_captured_at"], expected)
+
     def test_rejects_invalid_capture_timestamps(self):
         for timestamp in (False, 0, "", [], {}, "2026-12-02T08:00:00"):
             with self.subTest(timestamp=timestamp):

@@ -646,6 +646,27 @@ def text(value, limit=320):
     return "".join(char if char.isprintable() else " " for char in value).strip()[:limit]
 
 
+def _msi_failure(row):
+    if (isinstance(row, dict) and row.keys() == {"property", "native_status"}
+            and row["property"] in ("InstallState", "InstalledProductName", "VersionString", "Publisher")
+            and type(row["native_status"]) is int and 0 <= row["native_status"] < 2**32):
+        return row.copy()
+    return None
+
+
+def _copy_failures(item, section, validator, limit, maximum):
+    supplied = item.get("failures")
+    overflow = 0
+    if isinstance(supplied, list):
+        section["failures"] = [failure for value in supplied[:limit] if (failure := validator(value)) is not None]
+        overflow = max(0, len(supplied) - limit)
+    dropped = item.get("failures_dropped")
+    if type(dropped) is int and 0 <= dropped <= maximum:
+        section["failures_dropped"] = min(maximum, dropped + overflow)
+    elif overflow:
+        section["failures_dropped"] = min(maximum, overflow)
+
+
 def windows_coverage(raw, platform=None):
     if not isinstance(raw, dict):
         raw = {}
@@ -684,18 +705,13 @@ def windows_coverage(raw, platform=None):
             hr = item.get("hresult")
             if type(hr) is int and -(2**31) <= hr < 2**32:
                 section["hresult"] = hr
+        if source == "msi":
+            _copy_failures(item, section, _msi_failure, 32, 2**32 - 1)
         if source == "files":
-            overflow = 0
-            if isinstance(item.get("failures"), list):
-                supplied = item["failures"]
-                section["failures"] = [failure for value in supplied[:64]
-                                       if (failure := file_inventory.validated_failure(value)) is not None]
-                overflow = max(0, len(supplied) - 64)
-            dropped = item.get("failures_dropped")
-            if type(dropped) is int and 0 <= dropped <= 2**63 - 1:
-                section["failures_dropped"] = min(2**63 - 1, dropped + overflow)
-            elif overflow:
-                section["failures_dropped"] = overflow
+            _copy_failures(item, section, file_inventory.validated_failure, 64, 2**63 - 1)
+        capabilities = item.get("capabilities")
+        if source == "registry" and isinstance(capabilities, list) and "install_location" in capabilities:
+            section["capabilities"] = ["install_location"]
         if source == "files" and isinstance(item.get("roots"), list):
             section["roots"] = [path for value in item["roots"][:26] if (path := text(value, 235))]
             if item.get("scope") == "drive_roots":
@@ -722,7 +738,7 @@ def windows_coverage(raw, platform=None):
     return coverage
 
 
-def windows_software(rows, with_sources):
+def windows_software(rows, with_sources, *, install_location_capability=False):
     software = []
     by_identity = {}
     for item in rows:
@@ -740,6 +756,16 @@ def windows_software(rows, with_sources):
         view = item.get("registry_view")
         if source in ("registry", "user_registry") and type(view) is int and view in (32, 64):
             evidence["registry_view"] = view
+        for field in ("value", "install_home"):
+            if observed := text(item.get(field), 384):
+                evidence[field] = observed
+        if source == "registry" and install_location_capability:
+            if location := text(item.get("install_location"), 384):
+                evidence["install_location"] = location
+        if source == "files":
+            for field in ("product_version", "file_version"):
+                if version := text(item.get(field), 160):
+                    evidence[field] = version
         architecture = text(item.get("architecture"), 12).lower()
         if source in ("appx", "files") and architecture in windows_audit.APPLICATION_ARCHITECTURES:
             evidence["architecture"] = architecture
@@ -867,10 +893,16 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
     if rpc and data.get("update_scope") == "wmi_qfe":
         report["update_scope"] = "wmi_qfe"
     with_sources = "software_coverage" in data
-    report["software"] = windows_software(data.get("software", []), with_sources)
+    coverage = {}
     if with_sources:
         platform = windows_platform.from_report(report)
-        report["software_coverage"] = windows_coverage(data["software_coverage"], platform)
+        coverage = windows_coverage(data["software_coverage"], platform)
+        report["software_coverage"] = coverage
+    report["software"] = windows_software(
+        data.get("software", []), with_sources,
+        install_location_capability="install_location" in coverage.get("registry", {}).get("capabilities", ()),
+    )
+    if with_sources:
         if file_walk_scope is not None:
             file_inventory.apply_pass(report, data.get("file_walk_progress"), file_walk_previous, file_walk_scope)
         if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):

@@ -20,6 +20,22 @@ MAX_BATCH = 32
 _LEGACY_SYSTEM_FILES = [r"System32\netapi32.dll", r"System32\drivers\mrxsmb.sys"]
 
 
+def _capture_time(timestamp):
+    captured = datetime.fromisoformat(timestamp)
+    if captured.tzinfo is None:
+        raise ValueError("Timezone required")
+    # Windows can emit 100 ns ticks. datetime validates the date and offset, but
+    # silently truncates the fractional seconds at six decimal places.
+    stamp = captured.isoformat(timespec="seconds")
+    precision = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}"
+                             r"\.([0-9]{7,})(?:Z|[+-][0-9]{2}:[0-9]{2})", timestamp)
+    if precision:
+        fraction = precision[1].rstrip("0")
+        if len(fraction) > 6:
+            return stamp[:19] + "." + fraction.ljust(9, "0") + stamp[19:]
+    return captured.isoformat()
+
+
 def _sample_with_missing(section, value, expected, missing):
     known = len(expected) - len(missing)
     status = "unavailable" if not known else "partial" if missing else "collected"
@@ -198,12 +214,9 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
         report["collector"] = COLLECTOR
         if (timestamp := doc.get("captured_at")) is not None:
             try:
-                captured = datetime.fromisoformat(timestamp)
-                if captured.tzinfo is None:
-                    raise ValueError("Timezone required")
+                report["facts_captured_at"] = _capture_time(timestamp)
             except (TypeError, ValueError) as exc:
                 raise CatalogError("Дата сбора в снимке Windows указана неверно.") from exc
-            report["facts_captured_at"] = captured.isoformat()
     else:
         raise CatalogError("Версия формата снимка Windows не поддерживается.")
     host = report["host"]
