@@ -197,6 +197,8 @@ pub(crate) fn claim_project(database: &mut Client) -> Result<Option<Operation>, 
 }
 
 fn try_claim_project(database: &mut Client) -> Result<ProjectClaim, AuthError> {
+    // A blocked queue or occupied slots tell us nothing about pending work.
+    // Reserve Empty for a completed search with no eligible job.
     if !database
         .query_one(
             "SELECT pg_try_advisory_lock_shared($1)",
@@ -204,7 +206,7 @@ fn try_claim_project(database: &mut Client) -> Result<ProjectClaim, AuthError> {
         )?
         .get::<_, bool>(0)
     {
-        return Ok(ProjectClaim::Empty);
+        return Ok(ProjectClaim::Busy);
     }
     let mut acquired = None;
     for slot in PROJECT_SLOTS {
@@ -220,7 +222,7 @@ fn try_claim_project(database: &mut Client) -> Result<ProjectClaim, AuthError> {
         }
     }
     let Some(slot) = acquired else {
-        return Ok(ProjectClaim::Empty);
+        return Ok(ProjectClaim::Busy);
     };
     // A concurrent claim is brief. Avoid sending a worker through the full idle
     // sleep when the other slot is accepting a job. Never sleep inside a transaction.
@@ -715,7 +717,7 @@ mod tests {
         worker.run_next().unwrap();
         let pid = session_pid(&mut worker);
         let mut observer = crate::db::connect_from_environment().unwrap();
-        let locks = |observer: &mut postgres::Client| -> i64 {
+        fn locks(observer: &mut impl postgres::GenericClient, pid: i32) -> i64 {
             observer
                 .query_one(
                     "SELECT count(*) FROM pg_locks WHERE pid=$1 AND locktype='advisory'",
@@ -723,24 +725,43 @@ mod tests {
                 )
                 .unwrap()
                 .get(0)
-        };
-        assert_eq!(locks(&mut observer), 0);
-        let mut holder = observer.transaction().unwrap();
-        holder
-            .query_one(
-                "SELECT pg_advisory_xact_lock($1)",
-                &[&super::PROJECT_CLAIM_LOCK],
-            )
-            .unwrap();
-        assert!(!worker.run_next().unwrap());
-        assert!(worker.claim_busy());
-        assert_eq!(session_pid(&mut worker), pid);
-        holder.rollback().unwrap();
-        assert_eq!(locks(&mut observer), 0);
-        worker.run_next().unwrap();
-        assert!(!worker.claim_busy());
-        assert_eq!(session_pid(&mut worker), pid);
-        assert_eq!(locks(&mut observer), 0);
+        }
+        assert_eq!(locks(&mut observer, pid), 0);
+        for (reason, key) in [
+            ("queue gate", Some(super::PROJECT_QUEUE_LOCK)),
+            ("worker slots", None),
+            ("claim lock", Some(super::PROJECT_CLAIM_LOCK)),
+        ] {
+            let mut holder = observer.transaction().unwrap();
+            if let Some(key) = key {
+                let acquired: bool = holder
+                    .query_one("SELECT pg_try_advisory_xact_lock($1)", &[&key])
+                    .unwrap()
+                    .get(0);
+                assert!(acquired, "failed to hold {reason}");
+            } else {
+                for slot in super::PROJECT_SLOTS {
+                    let acquired: bool = holder
+                        .query_one(
+                            "SELECT pg_try_advisory_xact_lock($1, $2)",
+                            &[&super::WORKER_SLOT_NAMESPACE, &slot],
+                        )
+                        .unwrap()
+                        .get(0);
+                    assert!(acquired, "failed to hold worker slot {slot}");
+                }
+            }
+            assert!(!worker.run_next().unwrap(), "{reason}");
+            assert!(worker.claim_busy(), "{reason}");
+            assert_eq!(session_pid(&mut worker), pid);
+            // Check the worker PID while the blocking transaction is still live.
+            assert_eq!(locks(&mut holder, pid), 0, "{reason}");
+            holder.rollback().unwrap();
+            worker.run_next().unwrap();
+            assert!(!worker.claim_busy(), "stale busy state after {reason}");
+            assert_eq!(session_pid(&mut worker), pid);
+            assert_eq!(locks(&mut observer, pid), 0, "after {reason}");
+        }
         // Simulate a broken session without terminating any other backend.
         let broken = worker.connection.as_mut().unwrap();
         assert!(broken.batch_execute("BEGIN; SELECT 1 / 0").is_err());
