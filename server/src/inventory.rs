@@ -851,11 +851,10 @@ fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value) {
     let Some(sources) = report["software_coverage"].as_object_mut() else {
         return;
     };
-    // Counts refer to input observations. Grouping software rows can merge multiple records.
-    if let (Some(rows), Some(input)) = (
-        data.get("software").and_then(Value::as_array),
-        data.get("software_coverage"),
-    ) {
+    // Count before grouping. An omitted list supplies no rows to support
+    // a positive count. Older sources may omit the count itself.
+    let rows = data.get("software").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    if let Some(input) = data.get("software_coverage") {
         let mut counts = std::collections::BTreeMap::new();
         for row in rows {
             if let Some(source) = row["source"].as_str().filter(|s| supported_software_source(s)) {
@@ -887,7 +886,7 @@ fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value) {
             }
         }
     }
-    for item in data.get("software").and_then(Value::as_array).into_iter().flatten() {
+    for item in rows {
         let (key, scope) = match item["source"].as_str() {
             Some("appx") => ("appx", "current-user"),
             Some("msi") => ("msi", "machine/current-user"),
@@ -1204,21 +1203,57 @@ mod tests {
     fn source_record_count_precedes_grouping_and_allows_missing_optional_fields() {
         let mut data = json!({
             "platform":"windows","os":"Windows 11",
-            "software_coverage":{"registry":{"status":"complete","records":2}},
+            "software":[
+                {"name":"Same","source":"registry","reference":"First"},
+                {"name":"Same","source":"registry","reference":"Second"}
+            ],
+            "software_coverage":{"registry":{"status":"complete"}},
         });
-        for rows in [None, Some(json!([
-            {"name":"Same","source":"registry","reference":"First"},
-            {"name":"Same","source":"registry","reference":"Second"}
-        ]))] {
-            if let Some(rows) = rows {
-                data["software"] = rows;
+        for (count, expected) in [(None, "complete"), (Some(2), "complete"), (Some(1), "partial")] {
+            if let Some(value) = count {
+                data["software_coverage"]["registry"]["records"] = json!(value);
             }
             let report = windows_report(&data).unwrap();
-            assert_eq!(report["software_coverage"]["registry"]["status"], "complete");
+            assert_eq!(report["software_coverage"]["registry"]["status"], expected);
+            assert_eq!(report["software"].as_array().unwrap().len(), 1);
+            assert_eq!(report["software"][0]["evidence"].as_array().unwrap().len(), 2);
         }
-        data["software_coverage"]["registry"] = json!({"status":"complete"});
+    }
+
+    #[test]
+    fn omitted_software_limits_only_sources_claiming_positive_counts() {
+        let data = json!({
+            "platform":"windows","os":"Windows 11",
+            "software_coverage":{
+                "registry":{"status":"complete","records":0},
+                "user_registry":{"status":"complete"},
+                "appx":{"status":"complete","records":1},
+                "msi":{"status":"partial","records":2},
+                "services":{"status":"unavailable","records":3},
+                "files":{"status":"not_configured"}
+            }
+        });
         let report = windows_report(&data).unwrap();
-        assert_eq!(report["software_coverage"]["registry"]["status"], "complete");
+        let coverage = &report["software_coverage"];
+        assert_eq!(report["software"], json!([]));
+        assert_eq!(coverage["appx"]["status"], "partial");
+        assert_eq!(coverage["appx"]["records"], 1);
+        for key in ["registry", "user_registry", "msi", "services", "files"] {
+            assert_eq!(coverage[key]["status"], data["software_coverage"][key]["status"]);
+        }
+        assert_eq!(report["warnings"], json!(["windows_software_incomplete"]));
+    }
+
+    #[test]
+    fn omitted_software_only_warns_when_counts_conflict() {
+        let mut data = json!({"platform":"windows","os":"Windows 11","software_coverage":{}});
+        for key in ["registry", "user_registry", "msi", "appx", "services", "files"] {
+            data["software_coverage"][key] = json!({"status":"complete","records":0});
+        }
+        for (count, expected) in [(0, json!([])), (1, json!(["windows_software_incomplete"]))] {
+            data["software_coverage"]["appx"]["records"] = json!(count);
+            assert_eq!(windows_report(&data).unwrap()["warnings"], expected);
+        }
     }
 
     #[test]

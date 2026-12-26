@@ -284,22 +284,51 @@ class WindowsImportValidationTests(TestCase):
     def test_record_check_counts_input_observations_and_allows_omitted_count(self):
         row = {"name": "Repeated", "source": "registry", "version": "1"}
         self.inventory["software"] = [dict(row, reference="First"), dict(row, reference="Second")]
-        for extra in ({}, {"records": 2}):
+        for extra, expected in (({}, "complete"), ({"records": 2}, "complete"), ({"records": 1}, "partial")):
             self.inventory["software_coverage"] = {"registry": {"status": "complete", **extra}}
             for parse in (self.offline, self.rpc):
-                with self.subTest(supplied=bool(extra), parser=parse.__name__):
+                with self.subTest(records=extra.get("records"), parser=parse.__name__):
                     report = parse()
-                    self.assertEqual(report["software_coverage"]["registry"]["status"], "complete")
-                    self.assertEqual(sum(len(row["evidence"]) for row in report["software"]), 2)
+                    self.assertEqual(report["software_coverage"]["registry"]["status"], expected)
+                    self.assertEqual(len(report["software"]), 1)
+                    self.assertEqual(len(report["software"][0]["evidence"]), 2)
+
+    def test_omitted_software_limits_only_sources_claiming_positive_counts(self):
+        self.inventory.pop("software")
+        self.inventory["software_coverage"] = {
+            "registry": {"status": "complete", "records": 0},
+            "user_registry": {"status": "complete"},
+            "appx": {"status": "complete", "records": 1},
+            "msi": {"status": "partial", "records": 2},
+            "services": {"status": "unavailable", "records": 3},
+            "files": {"status": "not_configured"},
+        }
+        for parse in (self.offline, self.rpc):
+            with self.subTest(parser=parse.__name__):
+                report = parse()
+                coverage = report["software_coverage"]
+                self.assertEqual(report["software"], [])
+                self.assertEqual(coverage["appx"]["status"], "partial")
+                self.assertEqual(coverage["appx"]["records"], 1)
+                for source in ("registry", "user_registry", "msi", "services", "files"):
+                    self.assertEqual(coverage[source]["status"], self.inventory["software_coverage"][source]["status"])
+                self.assertEqual(report["warnings"].count("windows_software_incomplete"), 1)
+                self.assertNotIn("software_unavailable", report["warnings"])
 
     def test_optional_lists_and_repeated_warnings_do_not_create_duplicate_counts(self):
         for key in ("updates", "software"):
             self.inventory.pop(key)
-        for parse in (self.offline, self.rpc):
-            with self.subTest(parser=parse.__name__):
-                report = parse()
-                self.assertEqual(report["warnings"], ["windows_software_incomplete", "windows_audit_incomplete"])
-                self.assertEqual(report["software_coverage"]["registry"]["status"], "complete")
+        self.inventory["warnings"] = []
+        self.inventory["software_coverage"] = {
+            source: {"status": "complete", "records": 0} for source in managed_inventory.WINDOWS_SOURCES
+        }
+        for count, expected in ((0, []), (1, ["windows_software_incomplete"])):
+            self.inventory["software_coverage"]["appx"]["records"] = count
+            for parse in (self.offline, self.rpc):
+                with self.subTest(parser=parse.__name__, count=count):
+                    report = parse()
+                    self.assertEqual(report["warnings"], [*expected, "windows_audit_incomplete"])
+                    self.assertEqual(report["software_coverage"]["registry"]["status"], "complete")
         self.inventory.update(updates=[None], software=[False],
                               warnings=["updates_unavailable", "software_unavailable"] * 2)
         for parse in (self.offline, self.rpc):

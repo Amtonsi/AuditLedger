@@ -146,24 +146,27 @@ fn identity(row: &Value) -> (String, String, String) {
 }
 
 fn keep_previous_files(report: &mut Value, previous: &Value, started_at: &str) -> bool {
-    let mut paths: BTreeSet<String> = report["software"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| row["kind"] == "file")
-        .flat_map(|row| row["evidence"].as_array().into_iter().flatten())
-        .filter_map(|item| item["reference"].as_str())
-        .map(normcase)
-        .collect();
-    let mut count = paths.len();
-    let mut rows: BTreeMap<(String, String, String), usize> = report["software"]
+    // Only the new pass supersedes a path. Distinct observations at an
+    // untouched path must survive together, even across multiple passes.
+    let mut current_paths = BTreeSet::new();
+    let mut carried = BTreeSet::new();
+    let mut count = 0;
+    let mut rows = BTreeMap::new();
+    for (index, row) in report["software"]
         .as_array()
         .into_iter()
         .flatten()
         .enumerate()
         .filter(|(_, row)| row["kind"] == "file")
-        .map(|(index, row)| (identity(row), index))
-        .collect();
+    {
+        rows.insert(identity(row), index);
+        for item in row["evidence"].as_array().into_iter().flatten() {
+            count += 1;
+            if let Some(path) = item["reference"].as_str() {
+                current_paths.insert(normcase(path));
+            }
+        }
+    }
     for old in previous
         .get("software")
         .and_then(Value::as_array)
@@ -171,6 +174,12 @@ fn keep_previous_files(report: &mut Value, previous: &Value, started_at: &str) -
         .flatten()
         .filter(|row| row["kind"] == "file")
     {
+        let key = identity(old);
+        // Create a new row only after at least one observation survives.
+        let (index, mut pending_key) = match rows.get(&key).copied() {
+            Some(index) => (index, None),
+            None => (report["software"].as_array().map_or(0, Vec::len), Some(key)),
+        };
         for item in old
             .get("evidence")
             .and_then(Value::as_array)
@@ -184,17 +193,22 @@ fn keep_previous_files(report: &mut Value, previous: &Value, started_at: &str) -
             else {
                 continue;
             };
-            if paths.contains(&normcase(path)) {
+            let path = normcase(path);
+            if current_paths.contains(&path) {
+                continue;
+            }
+            let mut detail = item.clone();
+            let fields = detail.as_object_mut().expect("file evidence with reference");
+            for field in ["reference", "observed_at", "previous_pass"] {
+                fields.remove(field);
+            }
+            if !carried.insert((index, path, crate::canonical::encode(&detail))) {
                 continue;
             }
             if count >= MAX_FILE_EVIDENCE {
                 return true;
             }
-            let key = identity(old);
-            let index = if let Some(index) = rows.get(&key).copied() {
-                index
-            } else {
-                let index = report["software"].as_array().map_or(0, Vec::len);
+            if let Some(key) = pending_key.take() {
                 let mut target = old.clone();
                 target["evidence"] = json!([]);
                 report["software"]
@@ -202,8 +216,7 @@ fn keep_previous_files(report: &mut Value, previous: &Value, started_at: &str) -
                     .expect("software list")
                     .push(target);
                 rows.insert(key, index);
-                index
-            };
+            }
             let mut item = item.clone();
             if item
                 .get("observed_at")
@@ -218,7 +231,6 @@ fn keep_previous_files(report: &mut Value, previous: &Value, started_at: &str) -
                 .as_array_mut()
                 .expect("evidence list")
                 .push(item);
-            paths.insert(normcase(path));
             count += 1;
         }
     }
@@ -714,6 +726,46 @@ mod tests {
         assert_eq!(second["file_walk"]["cursor"], serde_json::Value::Null);
     }
 
+    #[test]
+    fn continuation_preserves_distinct_observations_until_the_path_is_revisited() {
+        let old = json!({"software":[
+            {"kind":"file","name":"Example","version":"1","evidence":[
+                {"source":"files","reference":r"C:\Apps\old.exe","file_version":"4.2 Build 3","observed_at":"first"},
+                {"source":"files","reference":r"C:\Apps\old.exe","file_version":"4.2 Build 4"},
+                {"source":"files","reference":r"c:\apps\OLD.exe","file_version":"4.2 Build 3","previous_pass":true}
+            ]},
+            {"kind":"file","name":"Example","version":"2","evidence":[
+                {"source":"files","reference":r"C:\Apps\old.exe","file_version":"4.2 Build 3"}
+            ]}
+        ]});
+        let mut current = json!({"software":[
+            {"kind":"file","name":"Example","version":"1","evidence":[
+                {"source":"files","reference":r"C:\Apps\new.exe"}
+            ]}
+        ]});
+        assert!(!super::keep_previous_files(&mut current, &old, "start"));
+        let rows = current["software"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        let one = rows[0]["evidence"].as_array().unwrap();
+        assert_eq!(one.len(), 3);
+        assert_eq!(one[1]["file_version"], "4.2 Build 3");
+        assert_eq!(one[1]["observed_at"], "first");
+        assert_eq!(one[2]["file_version"], "4.2 Build 4");
+        assert_eq!(one[2]["observed_at"], "start");
+        assert_eq!(rows[1]["version"], "2");
+        assert_eq!(rows[1]["evidence"][0]["previous_pass"], true);
+        let mut next = json!({"software":[
+            {"kind":"file","name":"Changed","version":"3","evidence":[
+                {"source":"files","reference":r"c:\apps\OLD.exe"}
+            ]}
+        ]});
+        assert!(!super::keep_previous_files(&mut next, &current, "start"));
+        let rows = next["software"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["evidence"].as_array().unwrap().len(), 1);
+        assert_eq!(rows[1]["evidence"][0]["reference"], r"C:\Apps\new.exe");
+    }
+
     fn resumed_evidence(count: usize) -> serde_json::Value {
         let stamp = "b".repeat(64);
         let evidence = (0..count)
@@ -772,7 +824,7 @@ mod tests {
 
     #[test]
     fn continuation_file_evidence_cap_remains_fail_closed() {
-        let report = resumed_evidence(32_769);
+        let mut report = resumed_evidence(32_769);
         let files = &report["software_coverage"]["files"];
         assert_eq!(files["records"], 32_768);
         assert_eq!(files["status"], "partial");
@@ -785,5 +837,14 @@ mod tests {
                 .len(),
             32_768
         );
+        // A second observation at the same path still occupies a slot.
+        let evidence = report["software"][0]["evidence"].as_array_mut().unwrap();
+        evidence[1]["reference"] = evidence[0]["reference"].clone();
+        evidence[1]["file_version"] = json!("2");
+        let old = json!({"software":[{"kind":"file","name":"Other","evidence":[
+            {"source":"files","reference":r"C:\Apps\extra.exe"}
+        ]}]});
+        assert!(super::keep_previous_files(&mut report, &old, "start"));
+        assert_eq!(report["software"].as_array().unwrap().len(), 1);
     }
 }

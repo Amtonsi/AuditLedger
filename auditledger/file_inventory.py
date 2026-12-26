@@ -5,6 +5,7 @@ from ntpath import basename, dirname, normcase, splitdrive
 import re
 
 from . import snapshot_storage
+from .model import canonical
 from .sources.base import CatalogError
 
 
@@ -111,27 +112,39 @@ def file_identity(row):
 
 
 def keep_previous_files(software, previous, started_at):
-    current_paths = {normcase(item["reference"]) for row in software if row["kind"] == "file"
-                     for item in row["evidence"]}
-    evidence_count = len(current_paths)
-    rows = {file_identity(row): row for row in software if row["kind"] == "file"}
+    # Only the new pass supersedes a path. Distinct observations at an
+    # untouched path must survive together, even across multiple passes.
+    current_paths, carried = set(), set()
+    evidence_count = 0
+    rows = {}
+    for row in software:
+        if row["kind"] == "file":
+            rows[file_identity(row)] = row
+            evidence_count += len(row["evidence"])
+            current_paths.update(normcase(item["reference"]) for item in row["evidence"])
     for old in previous.get("software", []):
         if old.get("kind") != "file":
             continue
+        identity = file_identity(old)
         for item in old["evidence"]:
             path = item["reference"]
             if not local_path(path) or normcase(path) in current_paths:
                 continue
+            detail = {key: value for key, value in item.items()
+                      if key not in ("reference", "observed_at", "previous_pass")}
+            signature = (identity, normcase(path), canonical(detail))
+            if signature in carried:
+                continue
             if evidence_count >= MAX_FILE_EVIDENCE:
                 return True
-            target = rows.get(file_identity(old))
+            carried.add(signature)
+            target = rows.get(identity)
             if target is None:
                 target = {**old, "evidence": []}
-                rows[file_identity(old)] = target
+                rows[identity] = target
                 software.append(target)
             target["evidence"].append({**item, "observed_at": item.get("observed_at") or started_at,
                                        "previous_pass": True})
-            current_paths.add(normcase(path))
             evidence_count += 1
     return False
 

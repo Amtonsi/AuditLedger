@@ -130,6 +130,46 @@ class FileInventoryResumeTests(unittest.TestCase):
                                   now=NOW.replace(hour=23))
         self.assertEqual([row["name"] for row in current["software"]], ["Changed"])
 
+    def test_distinct_metadata_at_the_same_path_survives_until_that_path_is_revisited(self):
+        prior = report("Example", r"C:\Apps\old.exe")
+        first = prior["software"][0]
+        fact = dict(first["evidence"][0], file_version="4.2 Build 3", product_version="4.2")
+        first["evidence"] = [fact, dict(fact, file_version="4.2 Build 4"), dict(fact, reference=r"c:\apps\OLD.exe")]
+        prior["software"].append(dict(first, version="2", evidence=[dict(fact)]))
+        file_inventory.apply_pass(prior, {"next": cursor(), "stamp": STAMP}, None, STAMP, now=NOW)
+        first["evidence"][2].update(observed_at="2026-11-30T21:00:00+00:00", previous_pass=True)
+        current = report("Example", r"C:\Apps\new.exe")
+        file_inventory.apply_pass(current, {"next": cursor(), "resumed": True, "stamp": STAMP},
+                                  prior, STAMP, now=NOW + timedelta(minutes=5))
+        self.assertEqual(current["software_coverage"]["files"]["records"], 4)
+        previous = [(row["version"], item) for row in current["software"] for item in row["evidence"]
+                    if item.get("previous_pass")]
+        self.assertEqual([(version, item["file_version"]) for version, item in previous],
+                         [("1", "4.2 Build 3"), ("1", "4.2 Build 4"), ("2", "4.2 Build 3")])
+        self.assertTrue(all(item["observed_at"] == NOW.isoformat() for _, item in previous))
+        self.assertTrue(all(item["product_version"] == "4.2" for _, item in previous))
+        replacement = report("Changed", r"c:\apps\OLD.exe")
+        file_inventory.apply_pass(replacement, {"next": None, "resumed": True, "stamp": STAMP},
+                                  current, STAMP, now=NOW + timedelta(minutes=10))
+        self.assertEqual(replacement["software_coverage"]["files"]["records"], 2)
+        self.assertEqual(evidence_references(replacement), {r"c:\apps\OLD.exe", r"C:\Apps\new.exe"})
+
+    @patch.object(file_inventory, "MAX_FILE_EVIDENCE", 3)
+    def test_limit_counts_distinct_evidence_even_when_paths_repeat(self):
+        for overflow in (False, True):
+            prior = report("Old", r"C:\Apps\old.exe")
+            old = prior["software"][0]["evidence"]
+            old.append(dict(old[0]))
+            if overflow:
+                old.append(dict(old[0], product_version="2"))
+            current = report("New", r"C:\Apps\new.exe")
+            new = current["software"][0]["evidence"]
+            new.append(dict(new[0], file_version="1"))
+            with self.subTest(overflow=overflow):
+                limited = file_inventory.keep_previous_files(current["software"], prior, NOW.isoformat())
+                self.assertEqual(limited, overflow)
+                self.assertEqual(sum(len(row["evidence"]) for row in current["software"]), 3)
+
     def test_denials_survive_resume_without_becoming_a_collection_limit(self):
         prior = report("Previous", r"C:\Apps\old.exe")
         prior["software_coverage"]["files"].update(errors=1, access_denied=1)

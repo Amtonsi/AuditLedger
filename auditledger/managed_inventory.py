@@ -1069,9 +1069,10 @@ def _windows_rows(data, name, warnings):
 
 
 def _limit_software_coverage(coverage, rows, warnings, data):
-    # Counts refer to observations before grouping. Older inputs can omit either field.
+    # Count observations before grouping. An omitted list supplies no rows
+    # to support a positive count. Older sources may omit the count itself.
     raw = data.get("software_coverage")
-    if isinstance(data.get("software"), list) and isinstance(raw, dict):
+    if isinstance(raw, dict):
         counts = Counter(row["source"] for row in rows)
         for source, section in coverage.items():
             if section["status"] != "complete":
