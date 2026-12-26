@@ -9,10 +9,10 @@ import json
 from pathlib import Path
 import sys
 
-from auditledger import folder_snapshots, windows_platform
+from auditledger import folder_snapshots, managed_inventory, windows_platform
 from scripts.acceptance.compare_snapshot_imports import (
     APPLICATION_FIELDS, MSI_WARNING, Parser, SNAPSHOT_LIMIT, SOFTWARE_WARNINGS, UPDATE_WARNINGS,
-    document, read, require, text, typed,
+    application_paths, document, read, require, text, typed,
 )
 
 
@@ -129,6 +129,10 @@ def _compare(snapshot, collector):
                       else "equal" if typed(a[key]) == typed(b[key]) else "different")
                 for key in APPLICATION_FIELDS if key in a or key in b}
     metadata_matches = all(value == "equal" for value in metadata.values())
+    paths_preserved = {
+        side: application_paths(data) == application_paths(managed_inventory._application_facts(data))
+        for side, data in inputs.items()
+    }
     return {
         "schema": "auditledger.windows-software-comparison/1",
         "sources": by_source, "total": total, "service_state_only": states, "updates": updates,
@@ -141,8 +145,9 @@ def _compare(snapshot, collector):
         "application_states": {side: {key: application_state(source, key) for key in APPLICATION_FIELDS}
                                for side, source in inputs.items()},
         "application_metadata": metadata,
+        "application_paths_preserved": paths_preserved,
         "software_and_updates_match": software_matches,
-        "exact_observations": software_matches and metadata_matches and same_warnings,
+        "exact_observations": software_matches and metadata_matches and same_warnings and all(paths_preserved.values()),
     }
 
 

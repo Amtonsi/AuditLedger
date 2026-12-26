@@ -971,17 +971,21 @@ def _installation_root(root, hive, *, nodejs):
             or root["hive"] != hive or not isinstance(root["key"], str) or not isinstance(root["value"], str)):
         return None
     key, path = root["key"], root["value"]
+    # Bound the original UTF-8 value, including the optional Node.js separator.
+    if not _installation_path(path):
+        return None
     if nodejs:
         if not key.isascii() or key.lower() != r"software\node.js":
             return None
         key = r"SOFTWARE\Node.js"
-        path = path.rstrip("\\")
+        path = path.removesuffix("\\")
     else:
         software = key.partition("\\")[2] if hive == "HKEY_USERS" else key
         if (len(key) > 384 or not key.isascii() or re.search(r"[\x00-\x1f\x7f]", key)
                 or not re.fullmatch(r"Software\\Mozilla\\Mozilla Firefox\\[^\\/]+", software)):
             return None
-    if (not path.isascii() or len(path) > 384 or not re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f\x7f]+", path)
+    if (not re.fullmatch(r'[A-Za-z]:\\[^:/*?"<>|]+', path)
+            or any(not ch.isascii() and (ord(ch) > 0xffff or not ch.isalnum()) for ch in path)
             or any(not part or part.endswith((".", " ")) for part in path.split("\\")[1:])):
         return None
     return {"hive": hive, "key": key, "value": root["value"]}

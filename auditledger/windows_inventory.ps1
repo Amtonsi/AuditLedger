@@ -165,7 +165,9 @@ function Test-NodePackageScopeEmpty($NodeHome, $ProgramFiles) {
         if ($null -eq $registration) { continue }
         if ($registration.hive -cne 'HKEY_LOCAL_MACHINE' -or $registration.key -cne 'SOFTWARE\Node.js') { return $false }
         $registered = $registration.value
-        if ($registered -isnot [string] -or $registered.EndsWith('\\')) { return $false }
+        # Preserving Unicode installation metadata must not widen directory enumeration.
+        if ($registered -isnot [string] -or $registered.EndsWith('\\') -or
+            $registered -cmatch '[^\x20-\x7e]') { return $false }
         $approved = $null
         foreach ($folder in $allowed) {
             if (!$folder -or $folder -cnotmatch '^[A-Za-z]:\\' -or
@@ -244,9 +246,10 @@ function Get-InventoryApplicationMetadata([string]$View, $Budget, [bool]$FileWal
     }
 
     function New-ApplicationRoot([string]$Hive, [string]$Key, [string]$Value, [switch]$Node) {
-        $directory = if ($Node) { $Value.TrimEnd('\') } else { $Value }
+        # Read-ApplicationPath already checked the UTF-8 size of the original value.
+        $directory = if ($Node -and $Value.EndsWith('\')) { $Value.Substring(0, $Value.Length - 1) } else { $Value }
         if ($Key.Length -gt 384 -or $Key -match '[^\x20-\x7e]' -or
-            $directory -cnotmatch '^[A-Za-z]:\\[\x20-\x7e]+\z' -or
+            $directory -cnotmatch '^[A-Za-z]:\\[\x20-\x7e\p{L}\p{N}]+\z' -or
             $directory.Substring(3) -match '[:/*?"<>|]') { throw 'Invalid application root' }
         foreach ($part in $directory.Substring(3).Split('\')) {
             if (!$part -or $part.EndsWith('.') -or $part.EndsWith(' ')) { throw 'Invalid application root' }

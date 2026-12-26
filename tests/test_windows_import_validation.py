@@ -50,6 +50,31 @@ class WindowsImportValidationTests(TestCase):
                 self.assertEqual({key: report.get(key) for key in facts}, facts)
                 self.assertNotIn("textfilecontent54", report)
 
+    def test_nested_unicode_paths_are_byte_bounded_and_do_not_allow_traversal(self):
+        browser = {"hive": "HKEY_LOCAL_MACHINE", "key": r"Software\Mozilla\Mozilla Firefox\1.0",
+                   "value": r"C:\Программы\Браузер"}
+        node = {"hive": "HKEY_LOCAL_MACHINE", "key": r"SOFTWARE\Node.js", "value": "D:\\Программы\\Node\\"}
+        user = {**browser, "hive": "HKEY_USERS", "key": "Example\\" + browser["key"],
+                "value": r"D:\Профили\Мария\Браузер"}
+        limit = "D:\\" + "я" * 190 + "x"
+        homes = {
+            "firefox_home": {"status": "complete", "native": browser, "wow64": {**browser, "value": limit},
+                             "users": [user]},
+            "nodejs_home": {"status": "complete", "native": node, "wow64": {**node, "value": limit}},
+        }
+        self.inventory.update(deepcopy(homes))
+        for parse in (self.offline, self.rpc):
+            report = parse()
+            self.assertEqual({key: report[key] for key in homes}, homes)
+        for invalid in (limit + "x", limit + "\\", r"D:\Мои\..\Node", r"D:\Мои/../Node", r"D:\Мои\Node:ads",
+                        "D:\\Мои\\\x85Node", "D:\\Мои\\\u202eNode", "D:\\Мои\\N\x00ode",
+                        r"\\host\Мои\Node", "D:\\Мои\\\\Node", "D:\\Мои\\Node\\\\", "D:\\Мои\\Node."):
+            with self.subTest(invalid=repr(invalid[-10:])):
+                self.inventory["firefox_home"]["users"][0]["value"] = invalid
+                self.inventory["nodejs_home"]["wow64"]["value"] = invalid
+                for parse in (self.offline, self.rpc):
+                    self.assertFalse(homes.keys() & parse().keys())
+
     def test_invalid_metadata_is_ignored_without_losing_valid_inventory(self):
         node = {"hive": "HKEY_LOCAL_MACHINE", "key": r"SOFTWARE\Node.js", "value": r"C:\Apps\..\Other"}
         malformed = {

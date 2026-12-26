@@ -36,6 +36,21 @@ def pair():
 
 
 class SoftwareParityTests(unittest.TestCase):
+    def test_equal_raw_paths_still_require_lossless_normalization(self):
+        a, b = pair()
+        node = {"hive": "HKEY_LOCAL_MACHINE", "key": r"Software\Node.js", "value": "D:\\Программы\\PRIVATE\\"}
+        for source in (a["inventory"], b):
+            source["nodejs_home"] = {"status": "complete", "native": node, "wow64": None}
+        result = tool.compare(encode(a), encode(b))
+        self.assertTrue(result["exact_observations"])
+        self.assertEqual(result["application_paths_preserved"], {"agent": True, "agentless": True})
+        node["value"] = r"D:\Программы\..\PRIVATE"
+        result = tool.compare(encode(a), encode(b))
+        self.assertEqual(result["application_metadata"]["nodejs_home"], "equal")
+        self.assertEqual(result["application_paths_preserved"], {"agent": False, "agentless": False})
+        self.assertFalse(result["exact_observations"])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_msi_fallback_does_not_invent_a_warning_on_the_other_side(self):
         a, b = pair()
         a["inventory"]["warnings"] = ["msi_ex_unavailable"]

@@ -384,13 +384,40 @@ fn local_windows_path(value: &Value) -> bool {
     })
 }
 
+// The PowerShell metadata reader accepts printable ASCII and BMP letters and
+// numbers. The byte limit includes the optional trailing Node.js separator.
+fn application_directory(value: &str, nodejs: bool) -> bool {
+    if !(4..=384).contains(&value.len()) {
+        return false;
+    }
+    let path = if nodejs {
+        value.strip_suffix('\\').unwrap_or(value)
+    } else {
+        value
+    };
+    let bytes = path.as_bytes();
+    bytes.len() >= 4
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+        && path[3..].split('\\').all(|part| {
+            !part.is_empty()
+                && !part.ends_with(['.', ' '])
+                && part.chars().all(|ch| match ch {
+                    ':' | '/' | '*' | '?' | '"' | '<' | '>' | '|' => false,
+                    ' '..='~' => true,
+                    _ => ch <= '\u{ffff}' && ch.is_alphanumeric(),
+                })
+        })
+}
+
 fn firefox_registry_root(value: &Value, hive: &str) -> Option<Value> {
     let root = value.as_object()?;
-    if root.len() != 3 || root["hive"] != hive {
+    if root.len() != 3 || root.get("hive")? != hive {
         return None;
     }
-    let key = root["key"].as_str()?;
-    let path = root["value"].as_str()?;
+    let key = root.get("key")?.as_str()?;
+    let path = root.get("value")?.as_str()?;
     let suffix = if hive == "HKEY_LOCAL_MACHINE" {
         key.strip_prefix(r"Software\Mozilla\Mozilla Firefox\")?
     } else {
@@ -403,15 +430,7 @@ fn firefox_registry_root(value: &Value, hive: &str) -> Option<Value> {
         || suffix.is_empty()
         || suffix.contains(['\\', '/'])
         || key.chars().any(char::is_control)
-        || path.len() > 384
-        || !path.is_ascii()
-        || !local_windows_path(&json!(path))
-        || path.split('\\').skip(1).any(|part| {
-            part.is_empty()
-                || matches!(part, "." | "..")
-                || part.ends_with(['.', ' '])
-                || part.bytes().any(|byte| byte <= 0x1f || byte == 0x7f)
-        })
+        || !application_directory(path, false)
     {
         return None;
     }
@@ -421,24 +440,14 @@ fn firefox_registry_root(value: &Value, hive: &str) -> Option<Value> {
 fn nodejs_registry_root(value: &Value) -> Option<Value> {
     let root = value.as_object()?;
     if root.len() != 3
-        || root["hive"] != "HKEY_LOCAL_MACHINE"
-        || !root["key"]
+        || root.get("hive")? != "HKEY_LOCAL_MACHINE"
+        || !root.get("key")?
             .as_str()
             .is_some_and(|key| key.eq_ignore_ascii_case(r"SOFTWARE\Node.js"))
     {
         return None;
     }
-    let path = root["value"].as_str()?.trim_end_matches('\\');
-    if !(4..=384).contains(&path.len())
-        || !path.is_ascii()
-        || !local_windows_path(&json!(path))
-        || !path.split('\\').skip(1).all(|part| {
-            !part.is_empty()
-                && !matches!(part, "." | "..")
-                && !part.ends_with(['.', ' '])
-                && part.bytes().all(|byte| byte > 0x1f && byte != 0x7f)
-        })
-    {
+    if !application_directory(root.get("value")?.as_str()?, true) {
         return None;
     }
     Some(json!({"hive":"HKEY_LOCAL_MACHINE", "key":r"SOFTWARE\Node.js", "value":root["value"]}))
@@ -448,7 +457,7 @@ fn nodejs_home_facts(value: Option<&Value>) -> Option<Value> {
     let fact = value?.as_object()?;
     if fact.len() != 3
         || !matches!(
-            fact["status"].as_str(),
+            fact.get("status")?.as_str(),
             Some("complete" | "partial" | "error" | "unavailable")
         )
     {
@@ -456,7 +465,7 @@ fn nodejs_home_facts(value: Option<&Value>) -> Option<Value> {
     }
     let mut normalized = Map::new();
     for field in ["native", "wow64"] {
-        let value = &fact[field];
+        let value = fact.get(field)?;
         normalized.insert(
             field.into(),
             if value.is_null() {
@@ -474,7 +483,7 @@ fn nodejs_package_facts(value: Option<&Value>) -> Option<Value> {
     let fact = value?.as_object()?;
     (fact.len() == 1
         && matches!(
-            fact["status"].as_str(),
+            fact.get("status")?.as_str(),
             Some("complete" | "partial" | "error" | "unavailable")
         ))
     .then(|| json!({"status":fact["status"]}))
@@ -535,12 +544,12 @@ pub(crate) fn registry_facts(value: Option<&Value>) -> Option<Value> {
 
 fn firefox_home_facts(value: Option<&Value>) -> Option<Value> {
     let fact = value?.as_object()?;
-    if fact.len() != 4 || fact["status"] != "complete" {
+    if fact.len() != 4 || fact.get("status")? != "complete" {
         return None;
     }
     let mut normalized = Map::new();
     for field in ["native", "wow64"] {
-        let value = &fact[field];
+        let value = fact.get(field)?;
         normalized.insert(
             field.into(),
             if value.is_null() {
@@ -550,7 +559,7 @@ fn firefox_home_facts(value: Option<&Value>) -> Option<Value> {
             },
         );
     }
-    let users = fact["users"].as_array()?;
+    let users = fact.get("users")?.as_array()?;
     if users.len() > 32 {
         return None;
     }
@@ -1328,6 +1337,76 @@ mod tests {
                 report["nodejs_home"]["wow64"]["value"].as_str(),
                 (home_status == "complete").then_some(r"D:\Nodejs32\")
             );
+        }
+    }
+
+    #[test]
+    fn application_metadata_requires_matching_keys_not_just_the_field_count() {
+        let mut source = json!({
+            "platform":"windows","os":"Windows 11","software":[],"updates":[],
+            "nodejs_packages":{"other":"complete"},
+            "nodejs_home":{"status":"complete","native":null,"other":null},
+            "firefox_home":{"status":"complete","native":null,"wow64":null,"other":[]}
+        });
+        for broken in [
+            json!({"other":"HKEY_LOCAL_MACHINE","key":r"SOFTWARE\Node.js","value":r"C:\Example"}),
+            json!({"hive":"HKEY_LOCAL_MACHINE","other":r"SOFTWARE\Node.js","value":r"C:\Example"}),
+            json!({"hive":"HKEY_LOCAL_MACHINE","key":r"SOFTWARE\Node.js","other":r"C:\Example"}),
+        ] {
+            let report = windows_report(&source).unwrap();
+            for key in ["nodejs_packages","nodejs_home","firefox_home"] {
+                assert!(report.get(key).is_none());
+            }
+            assert!(nodejs_registry_root(&broken).is_none());
+            assert!(firefox_registry_root(&broken, "HKEY_LOCAL_MACHINE").is_none());
+            source["nodejs_home"] = json!({"status":"complete","native":broken,"wow64":null});
+            source["firefox_home"] = json!({"status":"complete","native":broken,"wow64":null,"users":[]});
+        }
+    }
+
+    #[test]
+    fn unicode_application_paths_survive_without_accepting_unsafe_components() {
+        let boundary = format!("D:\\{}x", "я".repeat(190));
+        assert_eq!(boundary.len(), 384);
+        let user = json!({
+            "hive": "HKEY_USERS", "key": r"Example\Software\Mozilla\Mozilla Firefox\1.0",
+            "value": r"D:\Профили\Алиса\Браузер"
+        });
+        let firefox = json!({
+            "status": "complete",
+            "native": {"hive":"HKEY_LOCAL_MACHINE", "key":r"Software\Mozilla\Mozilla Firefox\1.0",
+                       "value":r"C:\Программы\Браузер"},
+            "wow64": {"hive":"HKEY_LOCAL_MACHINE", "key":r"Software\Mozilla\Mozilla Firefox\1.0",
+                      "value":boundary},
+            "users": [user]
+        });
+        let node = json!({
+            "status": "complete",
+            "native": {"hive":"HKEY_LOCAL_MACHINE", "key":r"SOFTWARE\Node.js", "value":"D:\\Программы\\Node\\"},
+            "wow64": {"hive":"HKEY_LOCAL_MACHINE", "key":r"SOFTWARE\Node.js", "value":boundary}
+        });
+        assert_eq!(firefox_home_facts(Some(&firefox)), Some(firefox.clone()));
+        assert_eq!(nodejs_home_facts(Some(&node)), Some(node.clone()));
+        let too_long = format!("{boundary}\\");
+        for path in [
+            too_long.as_str(),
+            r"C:\Мои\..\Node",
+            r"C:\Мои/../Node",
+            r"C:\Мои\Node:ads",
+            r"\\host\Мои\Node",
+            r"C:\Мои\\Node",
+            r"C:\Мои\Node\\",
+            "D:\\Мои\\\u{85}Node",
+            "D:\\Мои\\\u{202e}Node",
+            "D:\\Мои\\N\0ode",
+            "D:\\Мои\\Node.",
+        ] {
+            let mut invalid = firefox.clone();
+            invalid["users"][0]["value"] = json!(path);
+            assert!(firefox_home_facts(Some(&invalid)).is_none());
+            let mut invalid = node.clone();
+            invalid["wow64"]["value"] = json!(path);
+            assert!(nodejs_home_facts(Some(&invalid)).is_none());
         }
     }
 

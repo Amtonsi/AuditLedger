@@ -100,6 +100,34 @@ def registry(report):
     return typed(fields)
 
 
+def application_paths(report):
+    """Compare nonempty paths in their original views without publishing them."""
+    paths = {}
+
+    def keep(slot, value):
+        if isinstance(value, str) and value:
+            paths[slot] = value
+
+    for key in ("java_home", "thunderbird_home"):
+        keep(key, report.get(key))
+    folders = report.get("program_files")
+    if isinstance(folders, dict):
+        for key in ("directory", "directory_x86"):
+            keep(("program_files", key), folders.get(key))
+    for key in ("firefox_home", "nodejs_home"):
+        home = report.get(key)
+        if not isinstance(home, dict):
+            continue
+        for view in ("native", "wow64"):
+            if isinstance(home.get(view), dict):
+                keep((key, view), home[view].get("value"))
+        if key == "firefox_home" and isinstance(home.get("users"), list):
+            for index, row in enumerate(home["users"]):
+                if isinstance(row, dict):
+                    keep((key, "users", index), row.get("value"))
+    return paths
+
+
 def _compare(raw, exported):
     doc = document(raw, SNAPSHOT_LIMIT)
     server = document(exported, MAX_EXPORT)["report"]
@@ -130,6 +158,7 @@ def _compare(raw, exported):
     flags = {
         "node_identity_match": typed(local.get("node_identity")) == typed(server.get("node_identity")),
         "application_fields_match": typed(applications(local)) == typed(applications(server)),
+        "application_paths_match": application_paths(source) == application_paths(local) == application_paths(server),
         "updates_match": (Counter(map(typed, local["updates"])) == Counter(map(typed, server["updates"]))
                           and local.get("update_scope") == server.get("update_scope")
                           and (local_warnings & UPDATE_WARNINGS) == (server_warnings & UPDATE_WARNINGS)),

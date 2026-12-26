@@ -33,6 +33,36 @@ def example(version="10.0.19045", caption="Windows 10 Pro", arch="x64"):
 
 
 class CompareImports(TestCase):
+    def test_shared_loss_of_a_nested_installation_path_is_visible_without_disclosing_it(self):
+        doc, _ = example()
+        user = {"hive": "HKEY_USERS", "key": r"Example\Software\Mozilla\Mozilla Firefox\1.0",
+                "value": r"D:\Программы\PRIVATE"}
+        node = {"hive": "HKEY_LOCAL_MACHINE", "key": r"Software\Node.js", "value": "C:\\Программы\\Node\\"}
+        doc["inventory"].update(
+            firefox_home={"status": "complete", "native": None, "wow64": None, "users": [user]},
+            nodejs_home={"status": "complete", "native": None, "wow64": node},
+            program_files={"directory": r"C:\Программы", "directory_x86": None}, java_home=None,
+        )
+        raw = encode(doc)
+        parsed = tool.folder_snapshots.parse(raw, "192.0.2.1")
+        good = tool.compare(raw, encode({"report": parsed}))
+        self.assertTrue(good["exact"])
+        self.assertEqual(good["application_fields"]["python"], 3)
+        for key in ("firefox_home", "nodejs_home", "program_files"):
+            with self.subTest(key=key):
+                altered = json.loads(encode(parsed))
+                if key == "firefox_home":
+                    altered[key]["users"] = []
+                elif key == "nodejs_home":
+                    altered[key]["wow64"]["value"] = r"C:\Other"
+                else:
+                    del altered[key]
+                with mock.patch.object(tool.folder_snapshots, "parse", return_value=altered):
+                    result = tool.compare(raw, encode({"report": altered}))
+                self.assertFalse(result["application_paths_match"])
+                self.assertFalse(result["exact"])
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_msi_warning_in_offline_snapshot_reaches_the_import_comparison(self):
         raw, export = example()
         source = raw["inventory"]

@@ -24,7 +24,7 @@ foreach ($functionName in 'Get-InventoryApplicationMetadata','Test-NodePackageSc
         $n.Name -eq $functionName}, $true)
     . ([scriptblock]::Create($fn.Extent.Text))
 }
-function Get-NodeProgramFolders { 'C:\Example'; 'C:\Example (x86)' }
+function Get-NodeProgramFolders { 'C:\Example'; 'C:\Example (x86)'; 'D:\Программы' }
 function Open-NodeDirectoryCursor($Path, $Pattern) {
     $script:checks++
     $children = @()
@@ -88,7 +88,7 @@ $thunderbirdPath = 'Software\Mozilla\Mozilla Thunderbird'
 $javaPath = 'SYSTEM\ControlSet001\Control\Session Manager\Environment'
 $nodePath = 'SOFTWARE\Node.js'
 $reports = @{}
-foreach ($scenario in 'valid','empty','wow-only','denied','wow-denied','two-browsers','many-versions',
+foreach ($scenario in 'valid','unicode','unicode-invalid','empty','wow-only','denied','wow-denied','two-browsers','many-versions',
         'many-users','boundary','malformed','empty-node','wrong-type','no-value','walk','no-budget',
         'missing-root','clean','link','listing-failed','many-entries','many-dirs','manifest','mixed','duplicate') {
     $script:calls=0
@@ -108,6 +108,18 @@ foreach ($scenario in 'valid','empty','wow-only','denied','wow-denied','two-brow
         $nativeRoot.Nodes[$nodePath].Fields.InstallPath='C:\Example\nodejs\'
     }
     switch ($scenario) {
+        'unicode' {
+            $env:ProgramFiles='D:\Программы'
+            $nativeRoot.Nodes[$nodePath].Fields.InstallPath='D:\Программы\nodejs\'
+            $root32.Nodes[$nodePath]=New-MetadataKey @{InstallPath='D:\Программы\nodejs'}
+            $nativeRoot.Nodes[$firefoxPath]=New-MozillaBranch 'C:\Программы\Браузер'
+            $root32.Nodes[$firefoxPath]=New-MozillaBranch 'D:\Программы (x86)\Ёж'
+            $userRoot.Nodes['Example\' + $firefoxPath]=New-MozillaBranch 'D:\Профили\Алиса\Браузер'
+        }
+        'unicode-invalid' {
+            $nativeRoot.Nodes[$nodePath].Fields.InstallPath='D:\Программы\..\Node'
+            $nativeRoot.Nodes[$firefoxPath]=New-MozillaBranch ('D:\Программы\' + [char]0x202e + 'Browser')
+        }
         'mixed' { $root32.Nodes[$nodePath]=New-MetadataKey @{InstallPath='C:\Example\Other'} }
         'duplicate' { $root32.Nodes[$nodePath]=New-MetadataKey @{InstallPath='c:\EXAMPLE\NODEJS'} }
         'empty' {
@@ -131,6 +143,8 @@ foreach ($scenario in 'valid','empty','wow-only','denied','wow-denied','two-brow
         'boundary' {
             $env:ProgramFiles='X:\' + 'a' * 381
             $nativeRoot.Nodes[$javaPath].Fields.JAVA_HOME='D:\' + 'я' * 190 + 'a'
+            $nativeRoot.Nodes[$nodePath].Fields.InstallPath='D:\' + 'я' * 190 + '\'
+            $nativeRoot.Nodes[$firefoxPath].Nodes['1.0'].Fields['Install Directory']='D:\' + 'я' * 190 + 'a'
             $userRoot.Names=@(1..32 | ForEach-Object { "User$_" })
             $nativeRoot.Nodes[$firefoxPath].Names=@('1.0') + @(1..30 | ForEach-Object { "v$_" })
         }
@@ -189,6 +203,19 @@ foreach ($scenario in 'valid','empty','wow-only','denied','wow-denied','two-brow
         self.assertEqual(facts["nodejs_home"]["native"]["value"], "D:\\Node\\")
         self.assertEqual(facts, managed_inventory._application_facts(facts))
         self.assertGreater(self.reports["valid"]["bytes"], 0)
+
+    def test_unicode_paths_survive_the_two_views_and_user_list_without_new_directory_reads(self):
+        facts = self.facts("unicode")
+        self.assertEqual(facts["firefox_home"]["native"]["value"], r"C:\Программы\Браузер")
+        self.assertEqual(facts["firefox_home"]["wow64"]["value"], r"D:\Программы (x86)\Ёж")
+        self.assertEqual(facts["firefox_home"]["users"][0]["value"], r"D:\Профили\Алиса\Браузер")
+        self.assertEqual(facts["nodejs_home"]["native"]["value"], "D:\\Программы\\nodejs\\")
+        self.assertEqual(facts["nodejs_home"]["wow64"]["value"], r"D:\Программы\nodejs")
+        self.assertEqual(facts, managed_inventory._application_facts(facts))
+        self.assertEqual(self.reports["unicode"]["checks"], 0)
+        self.assertEqual(facts["nodejs_packages"]["status"], "unavailable")
+        for key in ("firefox_home", "nodejs_home"):
+            self.assertEqual(self.facts("unicode-invalid")[key]["status"], "unavailable")
 
     def test_unregistered_and_unapproved_node_paths(self):
         self.assertEqual(self.facts("empty")["nodejs_home"], {"status": "complete", "native": None, "wow64": None})
@@ -270,6 +297,8 @@ $answers | ConvertTo-Json -Compress
                 self.assertEqual(self.facts(case)["firefox_home"],
                                  {"status": "unavailable", "native": None, "wow64": None, "users": None})
         self.assertEqual(self.facts("boundary")["firefox_home"]["status"], "complete")
+        for key in ("firefox_home", "nodejs_home"):
+            self.assertEqual(len(self.facts("boundary")[key]["native"]["value"].encode("utf-8")), 384)
         self.assertEqual(len(self.facts("boundary")["program_files"]["directory"]), 384)
         self.assertEqual(len(self.facts("boundary")["java_home"].encode("utf-8")), 384)
         self.assertIsNone(self.facts("malformed")["program_files"]["directory"])
