@@ -77,6 +77,175 @@ class FolderSnapshotTests(unittest.TestCase):
                     node_sources.read_verified_export(source, 4096)
                 unpack.assert_not_called()
 
+    def legacy_sections(self, *, services=None, accounts=None):
+        self.document = {
+            "format": "auditledger-windows-legacy/1", "platform": "windows", "host": "test-xp",
+            "role": "workstation", "architecture": "x86", "os": "Windows XP Professional",
+            "release": "5.1.2600", "build": "2600", "service_pack": 3, "software": [], "updates": [],
+            "services": services or [], "local_accounts": accounts or [],
+            "coverage": {"registry32": "collected", "updates": "collected",
+                         "services": "partial", "local_accounts": "partial"},
+        }
+        return self.parse()["audit"]["sections"]
+
+    def test_legacy_service_preserves_observations_without_inventing_a_pid(self):
+        service = {"name": "sample", "display_name": "Пример", "state": "Stopped", "start_mode": "Auto",
+                   "pid": 0, "identity": "Служба", "binary": r"C:\Пример\служба.exe"}
+        invalid = (None, False, True, -1, 2**32, 1.0, "0")
+        services = [service, {**service, "pid": 2**32 - 1}] + [
+            {**service, "pid": pid, "binary": [], "identity": 7} for pid in invalid]
+        section = self.legacy_sections(services=services)["services"]
+        self.assertEqual(section["status"], "partial")
+        rows = section["value"]["entries"]
+        self.assertEqual(len(rows), len(services))
+        self.assertEqual(rows[0], {"name": "sample", "display": "Пример", "state": "Stopped",
+                                   "startup": "Auto", "pid": 0, "identity": "Служба", "binary": service["binary"]})
+        self.assertIs(type(rows[0]["pid"]), int)
+        self.assertEqual(rows[1]["pid"], 2**32 - 1)
+        for row in rows[2:]:
+            self.assertIsNone(row["pid"])
+            self.assertIsNone(row["binary"])
+            self.assertIsNone(row["identity"])
+
+    def test_legacy_account_flags_and_rid_require_typed_evidence(self):
+        base = {"name": "Пример", "sid": "S-1-5-21-1-2-3-501", "disabled": False, "locked": False,
+                "password_required": True, "password_expires": False, "password_expires_flag": True,
+                "builtin_rid": 500}
+        maximum = 2**32 - 1
+        invalid = (None, 501, "s-1-5-21-1-2-3-501", "S-1-5-21-1-2-501", "S-1-5-21-1-2-3-4-501",
+                   "S-1-5-21-1-2-3-501\n", " S-1-5-21-1-2-3-501", "S-1-5-21-1-2-3-+501",
+                   "S-1-5-21-1-2-3-٥٠١", "S-1-5-21-1-2-3-00000000501",
+                   "S-1-5-21-4294967296-2-3-501", "S-1-5-21-1-2-3-4294967296")
+        accounts = [base, {**base, "sid": "S-1-5-21-0-0-0-0", "password_expires": None},
+                    {"name": "Другой", "sid": f"S-1-5-21-{maximum}-2-3-{maximum}",
+                     "password_expires_flag": False}] + [
+            {**base, "sid": sid, "password_expires": 1, "password_expires_flag": 0,
+             "locked": 0, "password_required": "false"} for sid in invalid]
+        section = self.legacy_sections(accounts=accounts)["local_accounts"]
+        self.assertEqual(section["status"], "partial")
+        rows = section["value"]["accounts"]
+        self.assertEqual(len(rows), len(accounts))
+        self.assertIs(type(rows[1]["builtin_rid"]), int)
+        self.assertEqual([r["builtin_rid"] for r in rows[:3]], [501, 0, maximum])
+        self.assertIs(rows[0]["enabled"], True)
+        self.assertIs(rows[0]["locked"], False)
+        self.assertIs(rows[0]["password_required"], True)
+        self.assertIs(rows[0]["password_expires_flag"], False)
+        self.assertIs(rows[1]["password_expires_flag"], True)
+        self.assertIs(rows[2]["password_expires_flag"], False)
+        for row in rows[3:]:
+            for key in ("builtin_rid", "password_expires_flag", "locked", "password_required"):
+                self.assertIsNone(row[key])
+
+    def test_process_paths_and_pid_coverage_are_recalculated_for_saved_inventory(self):
+        def processes(value, status="collected"):
+            self.document["sections"]["processes"] = {"status": status, "value": value}
+            return self.parse()["audit"]["sections"]["processes"]
+
+        rows = [{"pid": 0}, {"pid": 4, "path": None}, {"pid": 100, "path": "  ", "path_status": "collected"},
+                {"pid": 101, "path": "service.exe", "path_status": "unavailable"}]
+        result = processes({"total": 4, "entries": rows, "missing_executable_path": [101]})
+        self.assertEqual(result["status"], "partial")
+        value = result["value"]
+        self.assertEqual(value["enumeration"], "complete")
+        self.assertEqual(value["executable_path_not_applicable"], [0, 4])
+        self.assertEqual(value["missing_executable_path"], [100])
+        self.assertEqual([r["path_status"] for r in value["entries"]],
+                         ["not_applicable", "not_applicable", "unavailable", "collected"])
+        self.assertEqual(processes(value), result)
+        self.assertEqual(processes({"total": 2, "entries": rows[:2]}, "partial")["status"], "collected")
+        self.assertEqual(processes(value, "unavailable"), {"status": "unavailable"})
+        self.assertEqual(processes({"entries": rows})["value"], {"entries": rows})
+
+        for row in (None, {"path": "ok.exe"}, *({"pid": pid, "path": "ok.exe"}
+                                               for pid in (None, True, -1, 2**32, "4"))):
+            with self.subTest(row=row):
+                result = processes({"total": 2, "entries": [row, rows[1]]})
+                self.assertEqual(result["status"], "partial")
+                self.assertEqual(result["value"]["enumeration"], "partial")
+                self.assertEqual(result["value"]["executable_path_not_applicable"], [4])
+        for value in ({"total": 0}, {"total": 0, "entries": None}, {"total": 1, "entries": []},
+                      {"total": 0, "entries": [], "enumeration": "partial"}):
+            with self.subTest(value=value):
+                self.assertEqual(processes(value)["status"], "partial")
+
+    def test_xp_sample_and_boolean_fields_have_the_same_coverage_in_both_formats(self):
+        paths = [r"System32\netapi32.dll", r"System32\drivers\mrxsmb.sys"]
+        files = [{"relative_path": name, "path": "C:\\Windows\\" + name, "version": "5.1.2600.2180"}
+                 for name in paths]
+        smb = {"server_sign": False, "client_sign": True}
+        rdp = {"enabled": False, "nla": None}
+
+        def check():
+            sections = self.parse()["audit"]["sections"]
+            for key in ("system_files", "smb", "remote_desktop"):
+                self.assertEqual(sections[key]["status"], "collected", key)
+                self.assertEqual(sections[key]["value"]["missing"], [])
+            self.assertEqual(sections["remote_desktop"]["value"]["nla"], "not_applicable")
+            self.assertIs(sections["remote_desktop"]["value"]["enabled"], False)
+            self.assertEqual(sections["system_files"]["value"]["files"], files)
+
+        self.document["inventory"].update(os="Microsoft Windows XP Professional", release="5.1.2600",
+                                          build="2600", architecture="x86", service_pack=3)
+        self.document["sections"] = {
+            "system_files": {"status": "partial", "value": {
+                "expected": paths, "scope": "system_sample", "files": files}},
+            "smb": {"status": "partial", "value": smb},
+            "remote_desktop": {"status": "partial", "value": rdp},
+        }
+        check()
+        self.legacy_sections()
+        self.document.update(system_files=files, configuration={"smb": smb, "remote_desktop": rdp})
+        check()
+        files[0]["version"] = " "
+        smb["client_sign"] = 1
+        sections = self.parse()["audit"]["sections"]
+        self.assertEqual(sections["system_files"]["value"]["missing"], paths[:1])
+        self.assertEqual(sections["smb"]["value"]["missing"], ["client_sign"])
+        self.assertEqual(sections["system_files"]["status"], "partial")
+        self.assertEqual(sections["smb"]["status"], "partial")
+        self.document["system_files"] = []
+        self.assertEqual(self.parse()["audit"]["sections"]["system_files"], {"status": "unavailable"})
+
+    def test_other_samples_and_modern_registry_controls_keep_their_scope(self):
+        files = {"expected": ["other.dll"], "scope": "system_sample", "files": []}
+        self.document["sections"] = {
+            "system_files": {"status": "partial", "value": files},
+            "remote_desktop": {"status": "collected", "value": {"enabled": True, "nla": "false"}},
+            "smb": {"status": "collected", "value": {"server_sign": 0, "client_sign": "true"}},
+        }
+        sections = self.parse()["audit"]["sections"]
+        self.assertEqual(sections["system_files"], self.document["sections"]["system_files"])
+        self.assertEqual(sections["remote_desktop"]["value"]["missing"], ["nla"])
+        self.assertEqual(sections["remote_desktop"]["status"], "partial")
+        self.assertEqual(sections["smb"], {"status": "unavailable"})
+
+    def test_hardware_status_never_promotes_incomplete_or_unavailable_evidence(self):
+        maximum = 2**64 - 1
+        nic = {"dhcp": False, "addresses": ["192.0.2.5", "2001:db8::5"]}
+        full = {"memory": maximum, "processors": [{"name": "CPU"}],
+                "disks": [{"size": 1}, {"size": maximum}], "interfaces": [nic]}
+
+        def hardware(status, data):
+            self.document["sections"]["hardware"] = {"status": status, "value": data}
+            return self.parse()["audit"]["sections"]["hardware"]
+
+        for status in ("collected", "partial", "unavailable"):
+            with self.subTest(status=status):
+                self.assertEqual(hardware(status, full)["status"], status)
+        self.assertEqual(hardware("collected", {**full, "disks": [], "interfaces": []})["status"], "collected")
+        bad = [{"processors": []}, {"processors": [None]}, {"processors": {}}, {"disks": {}}, {"disks": [None]},
+               {"interfaces": {}}, {"interfaces": [None]}, {"interfaces": [{"addresses": []}]},
+               {"interfaces": [{**nic, "dhcp": 0}]}, {"interfaces": [{"dhcp": False}]},
+               {"interfaces": [{**nic, "addresses": "192.0.2.5"}]}, {"interfaces": [{**nic, "addresses": [1]}]}]
+        for value in (None, 0, True, False, -1, 1.0, "2", maximum + 1):
+            bad.extend([{"memory": value}, {"disks": [{"size": 1}, {"size": value}]}])
+        rows = [{**full, **override} for override in bad]
+        rows.extend({k: v for k, v in full.items() if k != field} for field in full)
+        for data in rows:
+            with self.subTest(data=data):
+                self.assertEqual(hardware("collected", data), {"status": "partial", "value": data})
+
     def test_rejects_invalid_capture_timestamps(self):
         for timestamp in (False, 0, "", [], {}, "2026-12-02T08:00:00"):
             with self.subTest(timestamp=timestamp):

@@ -19,6 +19,14 @@ from auditledger import endpoint_agent_linux, oval_evaluator, topology, windows_
 from auditledger import smb_file_search
 
 
+def rpc_sections(*, empty_hardware=False):
+    sections = {name: {"status": "collected", "value": {}} for name in windows_audit.SECTIONS}
+    if not empty_hardware:
+        sections["hardware"]["value"] = {"memory": 1073741824, "processors": [{"name": "CPU"}],
+                                         "disks": [], "interfaces": []}
+    return sections
+
+
 class ManagedExtensionsTests(unittest.TestCase):
     def test_linux_tls_response_shares_one_deadline(self):
         context = MagicMock()
@@ -254,8 +262,7 @@ class ManagedExtensionsTests(unittest.TestCase):
                           "source": "files", "reference": rf"C:\Apps\{index:05}.exe"}
                          for index in range(count)],
             "software_coverage": coverage,
-            "rpc_sections": {name: {"status": "collected", "value": {}}
-                             for name in windows_audit.SECTIONS},
+            "rpc_sections": rpc_sections(),
         }).encode()
         candidate = {"asset": address, "hostname": computer, "computer": computer,
                      "addresses": [address]}
@@ -368,14 +375,19 @@ class ManagedExtensionsTests(unittest.TestCase):
                 self.assertIn("windows_audit_incomplete", report["warnings"])
 
     @staticmethod
-    def rpc_secure_boot_report(secure_boot):
-        sections = {name: {"status": "collected", "value": {}} for name in windows_audit.SECTIONS}
+    def rpc_secure_boot_report(secure_boot, *, empty_hardware=False):
+        sections = rpc_sections(empty_hardware=empty_hardware)
         sections["secure_boot"] = secure_boot
         return managed_inventory.windows_report(json.dumps({
             "platform": "windows", "host": "lab", "os": "Microsoft Windows 10 Pro",
             "release": "10.0.19045", "build": "19045", "architecture": "x64", "role": "workstation",
             "product_type": 1, "rpc_sections": sections,
         }).encode(), rpc=True)
+
+    def test_rpc_empty_hardware_is_partial_even_with_inapplicable_secure_boot(self):
+        report = self.rpc_secure_boot_report({"status": "not_applicable"}, empty_hardware=True)
+        self.assertEqual(report["audit"]["sections"]["hardware"]["status"], "partial")
+        self.assertIn("windows_audit_incomplete", report["warnings"])
 
     def test_rpc_preserves_confirmed_secure_boot_not_applicable_without_warning(self):
         report = self.rpc_secure_boot_report({"status": "not_applicable"})

@@ -89,19 +89,25 @@ fn normalize_processes(section: &mut Value) {
         return;
     };
     let Some(total) = value.get("total").and_then(Value::as_u64) else {
+        // Some sources use a different section format with no process count.
         return;
     };
-    let mut entries = value
-        .get("entries")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let Some(mut entries) = value.get("entries").and_then(Value::as_array).cloned() else {
+        section["status"] = json!("partial");
+        return;
+    };
+    let mut listed = total == entries.len() as u64
+        && value.get("enumeration").is_none_or(|state| state == "complete");
     let mut missing = Vec::new();
     let mut not_applicable = Vec::new();
     for row in &mut entries {
         let Some(process) = row.as_object_mut() else {
+            listed = false;
             continue;
         };
+        let pid = process.get("pid").and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok());
+        listed &= pid.is_some();
         let has_path = process
             .get("path")
             .and_then(Value::as_str)
@@ -110,16 +116,15 @@ fn normalize_processes(section: &mut Value) {
             process.insert("path_status".into(), json!("collected"));
             continue;
         }
-        let pid = process.get("pid").cloned().unwrap_or(Value::Null);
-        if matches!(pid.as_u64(), Some(0 | 4)) {
+        if matches!(pid, Some(0 | 4)) {
             process.insert("path_status".into(), json!("not_applicable"));
-            not_applicable.push(pid);
+            not_applicable.push(json!(pid));
         } else {
             process.insert("path_status".into(), json!("unavailable"));
-            missing.push(pid);
+            missing.push(json!(pid));
         }
     }
-    let enumeration = if total == entries.len() as u64 {
+    let enumeration = if listed {
         "complete"
     } else {
         "partial"
@@ -138,19 +143,6 @@ fn normalize_processes(section: &mut Value) {
 
 fn normalize_offline_sections(document: Value, xp: bool) -> Value {
     let mut sections = document.as_object().cloned().unwrap_or_default();
-    if let Some(section) = sections.get_mut("hardware") {
-        let complete = section
-            .get("value")
-            .and_then(Value::as_object)
-            .is_some_and(|value| {
-                ["processors", "disks", "interfaces"]
-                    .iter()
-                    .all(|name| value.get(*name).is_some_and(Value::is_array))
-            });
-        if complete {
-            section["status"] = json!("collected");
-        }
-    }
     if let Some(section) = sections.get_mut("system_files") {
         normalize_system_files(section);
     }
@@ -170,7 +162,9 @@ fn normalize_offline_sections(document: Value, xp: bool) -> Value {
         }
     }
     if let Some(section) = sections.get_mut("processes") {
-        normalize_processes(section);
+        if matches!(section["status"].as_str(), Some("collected" | "partial")) {
+            normalize_processes(section);
+        }
     }
     Value::Object(sections)
 }
@@ -409,6 +403,19 @@ fn modern(
     Ok(report)
 }
 
+fn local_account_rid(sid: &Value) -> Option<u32> {
+    let mut parts = sid.as_str()?.strip_prefix("S-1-5-21-")?.split('-');
+    let mut rid = None;
+    for _ in 0..4 {
+        let part = parts.next()?;
+        if part.len() > 10 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        rid = Some(part.parse::<u32>().ok()?);
+    }
+    if parts.next().is_some() { None } else { rid }
+}
+
 fn legacy(document: &Value) -> Result<Value, AuthError> {
     for field in ["release", "build", "architecture", "host", "os", "role"] {
         if text(document.get(field)).is_empty() {
@@ -538,7 +545,9 @@ fn legacy(document: &Value) -> Result<Value, AuthError> {
         "value": {"files": files, "scope": "system_sample", "expected": LEGACY_SYSTEM_FILES}
     });
     let services = document["services"].as_array().unwrap().iter().filter(|row| row.is_object()).map(|row| json!({
-        "name": row.get("name"), "display": row.get("display_name"), "state": row.get("state"), "startup": row.get("start_mode")
+        "name": row.get("name"), "display": row.get("display_name"), "state": row.get("state"), "startup": row.get("start_mode"),
+        "identity": row["identity"].as_str(), "binary": row["binary"].as_str(),
+        "pid": row["pid"].as_u64().and_then(|n| u32::try_from(n).ok())
     })).filter(|row| row["name"].as_str().is_some_and(|name| !name.is_empty())).collect::<Vec<_>>();
     sections["services"] = json!({"status": coverage["services"], "value": {"entries": services}});
     let accounts = document["local_accounts"]
@@ -547,7 +556,13 @@ fn legacy(document: &Value) -> Result<Value, AuthError> {
         .iter()
         .filter(|row| row.is_object())
         .map(|row| {
+            // WSH uses a Boolean here. Newer reports use this name for a date.
+            let expires = row["password_expires"].as_bool()
+                .or_else(|| row["password_expires_flag"].as_bool());
+            let rid = local_account_rid(&row["sid"]);
             let mut row = row.as_object().cloned().unwrap_or_default();
+            row.insert("password_expires_flag".into(), json!(expires));
+            row.insert("builtin_rid".into(), json!(rid));
             row.insert(
                 "enabled".into(),
                 row.get("disabled")
@@ -1331,6 +1346,94 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_hardware_and_process_ids_stay_partial_in_a_snapshot() {
+        let mut doc = modern_xp_statuses();
+        let valid = json!({
+            "memory": 2147483648_u64, "processors": [{"name": "CPU"}],
+            "disks": [{"size": 1024}], "interfaces": [{"dhcp": false, "addresses": []}]
+        });
+        let parse = |doc: &Value| -> Value {
+            super::parse(&serde_json::to_vec(doc).unwrap(), "192.0.2.14", None, None, None)
+                .unwrap()["audit"]["sections"].clone()
+        };
+        for expected in ["partial", "unavailable", "collected"] {
+            doc["sections"]["hardware"] = json!({"status": expected, "value": valid});
+            assert_eq!(parse(&doc)["hardware"]["status"], expected);
+        }
+        for (path, replacement) in [
+            ("/memory", Value::Null),
+            ("/memory", json!(0)),
+            ("/processors", json!([])),
+            ("/processors", json!([null])),
+            ("/disks/0/size", json!(false)),
+            ("/disks/0/size", Value::Null),
+            ("/interfaces/0/dhcp", Value::Null),
+            ("/interfaces/0/addresses", json!([42])),
+        ] {
+            let mut value = valid.clone();
+            *value.pointer_mut(path).unwrap() = replacement;
+            doc["sections"]["hardware"] = json!({"status": "collected", "value": value});
+            let section = &parse(&doc)["hardware"];
+            assert_eq!(section["status"], "partial", "{path}");
+            assert_eq!(section["value"], value);
+        }
+        for row in [
+            Value::Null, json!({"pid": null, "path": "app.exe"}),
+            json!({"pid": 4294967296_i64, "path": "app.exe"}),
+        ] {
+            doc["sections"]["processes"] = json!({"status": "collected", "value": {
+                "total": 2, "entries": [row, {"pid": 4, "path": ""}]
+            }});
+            let process = &parse(&doc)["processes"];
+            assert_eq!(process["status"], "partial");
+            assert_eq!(process["value"]["enumeration"], "partial");
+            assert_eq!(process["value"]["executable_path_not_applicable"], json!([4]));
+        }
+        for value in [json!({"total": 0}), json!({"total": 0, "entries": null}),
+                      json!({"total": 0, "entries": [], "enumeration": "partial"})] {
+            doc["sections"]["processes"] = json!({"status": "collected", "value": value});
+            assert_eq!(parse(&doc)["processes"]["status"], "partial");
+        }
+    }
+
+    #[test]
+    fn legacy_service_and_account_values_survive_without_invented_defaults() {
+        let mut doc = xp();
+        doc["coverage"]["services"] = json!("collected");
+        doc["services"] = json!([
+            {"name":"svc", "identity":"User", "binary":"C:\\Тест\\svc.exe", "pid":0},
+            {"name":"other", "identity":false, "binary":{}, "pid":4294967296_u64}
+        ]);
+        doc["local_accounts"] = json!([
+            {"name":"a", "sid":"S-1-5-21-101-102-103-501", "disabled":false, "locked":false,
+             "password_required":true, "password_expires":false, "builtin_rid":500},
+            {"name":"b", "sid":"wrong-500", "builtin_rid":500, "password_expires_flag":true},
+            {"name":"c", "sid":"S-1-5-21-1-2-3-4294967296"},
+            {"name":"d", "sid":"S-1-5-21-1-2-+3-500"},
+            {"name":"e", "sid":"S-1-5-21-1-2-3-4-500"}
+        ]);
+        let report = super::parse(&serde_json::to_vec(&doc).unwrap(), "192.0.2.14", None, None, None).unwrap();
+        let sections = &report["audit"]["sections"];
+        let services = &sections["services"]["value"]["entries"];
+        assert_eq!(services[0]["identity"], "User");
+        assert_eq!(services[0]["binary"], "C:\\Тест\\svc.exe");
+        assert_eq!(services[0]["pid"], 0);
+        for field in ["identity", "binary", "pid"] {
+            assert_eq!(services[1][field], Value::Null);
+        }
+        let accounts = &sections["local_accounts"]["value"]["accounts"];
+        assert_eq!(accounts[0]["builtin_rid"], 501);
+        assert_eq!(accounts[0]["enabled"], true);
+        assert_eq!(accounts[0]["locked"], false);
+        assert_eq!(accounts[0]["password_required"], true);
+        assert_eq!(accounts[0]["password_expires_flag"], false);
+        assert_eq!(accounts[1]["password_expires_flag"], true);
+        for row in &accounts.as_array().unwrap()[1..] {
+            assert_eq!(row["builtin_rid"], Value::Null);
+        }
+    }
+
+    #[test]
     fn normalizes_modern_xp_statuses_without_hiding_missing_paths_or_audit_gaps() {
         let document = modern_xp_statuses();
         let report = super::parse(
@@ -1342,7 +1445,7 @@ mod tests {
         )
         .unwrap();
         let sections = &report["audit"]["sections"];
-        assert_eq!(sections["hardware"]["status"], "collected");
+        assert_eq!(sections["hardware"]["status"], "partial");
         assert_eq!(sections["system_files"]["status"], "collected");
         assert_eq!(sections["system_files"]["value"]["missing"], json!([]));
         assert_eq!(sections["smb"]["status"], "collected");

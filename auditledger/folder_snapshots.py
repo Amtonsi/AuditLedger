@@ -1,5 +1,6 @@
 """Нормализует локально собранные факты о Windows для серверного механизма оценки."""
 
+import re
 from datetime import datetime
 from types import SimpleNamespace
 
@@ -16,6 +17,107 @@ MAX_BYTES = 32 * 1024 * 1024
 MAX_BATCH = 32
 
 
+_LEGACY_SYSTEM_FILES = [r"System32\netapi32.dll", r"System32\drivers\mrxsmb.sys"]
+
+
+def _sample_with_missing(section, value, expected, missing):
+    known = len(expected) - len(missing)
+    status = "unavailable" if not known else "partial" if missing else "collected"
+    return {**section, "status": status, "value": {**value, "missing": missing}}
+
+
+def _process_sample(section, value):
+    total = value.get("total")
+    if type(total) is not int or not 0 <= total < 2**64:
+        return section  # Other collectors may use a format without a process count.
+    rows = value.get("entries")
+    if not isinstance(rows, list):
+        return {**section, "status": "partial"}
+    listed = len(rows) == total and value.get("enumeration", "complete") == "complete"
+    entries, missing, inapplicable = [], [], []
+    for row in rows:
+        if not isinstance(row, dict):
+            listed = False
+            entries.append(row)
+            continue
+        pid, path = row.get("pid"), row.get("path")
+        if type(pid) is not int or not 0 <= pid < 2**32:
+            listed, pid = False, None
+        if isinstance(path, str) and path.strip():
+            status = "collected"
+        elif pid in (0, 4):
+            status = "not_applicable"
+            inapplicable.append(pid)
+        else:
+            status = "unavailable"
+            missing.append(pid)
+        entries.append({**row, "path_status": status})
+    return {**section, "status": "collected" if listed and not missing else "partial", "value": {
+        **value, "entries": entries, "enumeration": "complete" if listed else "partial",
+        "missing_executable_path": missing, "executable_path_not_applicable": inapplicable,
+    }}
+
+
+def _offline_sections(sections, *, xp):
+    # Mirror the native snapshot importer. Never edit sections inherited from a previous walk.
+    normalized = dict(sections)
+    for name in ("processes", "smb", "remote_desktop", "system_files"):
+        section = sections.get(name)
+        value = section.get("value") if isinstance(section, dict) else None
+        if not isinstance(value, dict):
+            continue
+        if name == "processes":
+            if section.get("status") in ("collected", "partial"):
+                normalized[name] = _process_sample(section, value)
+            continue
+        if name == "system_files":
+            expected = _LEGACY_SYSTEM_FILES
+            if value.get("scope") != "system_sample" or value.get("expected") != expected:
+                continue
+            rows = value.get("files")
+            rows = rows if isinstance(rows, list) else []
+            missing = [path for path in expected if not any(
+                isinstance(row, dict) and row.get("relative_path") == path
+                and isinstance(row.get("version"), str) and row["version"].strip() for row in rows)]
+        else:
+            if name == "smb":
+                expected = ("server_sign", "client_sign")
+            elif xp:
+                value = {**value, "nla": "not_applicable"}
+                expected = ("enabled",)
+            else:
+                expected = ("enabled", "nla")
+            missing = [field for field in expected if type(value.get(field)) is not bool]
+        normalized[name] = _sample_with_missing(section, value, expected, missing)
+    return normalized
+
+
+def _legacy_service(row):
+    pid = row.get("pid")
+    return {
+        "name": row["name"], "display": row.get("display_name"),
+        "state": row.get("state"), "startup": row.get("start_mode"),
+        "identity": row.get("identity") if isinstance(row.get("identity"), str) else None,
+        "binary": row.get("binary") if isinstance(row.get("binary"), str) else None,
+        "pid": pid if type(pid) is int and 0 <= pid < 2**32 else None,
+    }
+
+
+def _legacy_account(row):
+    sid = row.get("sid")
+    rid = None
+    if isinstance(sid, str) and re.fullmatch(r"S-1-5-21-(?:[0-9]{1,10}-){3}[0-9]{1,10}", sid):
+        parts = [int(value) for value in sid.split("-")[4:]]
+        if all(value < 2**32 for value in parts):
+            rid = parts[-1]
+    # WSH stores a flag where the newer schema stores a timestamp.
+    expires = row.get("password_expires")
+    if type(expires) is not bool:
+        expires = row.get("password_expires_flag")
+    return {**row, "enabled": not row["disabled"] if type(row.get("disabled")) is bool else None,
+            "password_expires_flag": expires if type(expires) is bool else None, "builtin_rid": rid}
+
+
 def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk_previous=None):
     # Входные данные устаревшего WSH и современного PowerShell различаются по структуре. Сохранять их фактическое
     # покрытие перед передачей обоих отчётов одному модулю оценки Windows.
@@ -29,13 +131,13 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
         coverage = legacy["coverage"]
         sections = {"build": {"status": "partial", "value": {
             "version": report["release"], "build": report["build"], "service_pack": report["service_pack"]}},
-            "system_files": {"status": "partial", "value": {"files": [
-                row for row in doc.get("system_files", []) if isinstance(row, dict) and isinstance(row.get("path"), str)
-            ]}}}
-        services = [{"name": row["name"], "display": row.get("display_name"),
-                     "state": row.get("state"), "startup": row.get("start_mode")}
+            "system_files": {"status": "unavailable", "value": {
+                "scope": "system_sample", "expected": list(_LEGACY_SYSTEM_FILES),
+                "files": [row for row in doc.get("system_files", [])
+                          if isinstance(row, dict) and isinstance(row.get("path"), str)]}}}
+        services = [_legacy_service(row)
                     for row in legacy["services"] if isinstance(row.get("name"), str) and row["name"]]
-        accounts = [{**row, "enabled": not row["disabled"] if type(row.get("disabled")) is bool else None}
+        accounts = [_legacy_account(row)
                     for row in legacy["local_accounts"] if isinstance(row.get("name"), str) and row["name"]]
         sections["services"] = {"status": coverage["services"], "value": {"entries": services}}
         sections["local_accounts"] = {"status": coverage["local_accounts"], "value": {"accounts": accounts}}
@@ -115,10 +217,12 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
         if expected not in observed:
             raise CatalogError("Имя Windows в снимке не соответствует источнику.")
     report["node_identity"] = identity
+    platform = windows_platform.from_report(report)
+    sections = _offline_sections(sections, xp=bool(platform and platform.build[0] < 6))
     sections = windows_audit.normalize_sections(sections, role=role)
     # Отсутствующие свидетельства остаются недоступными. Чтение автономного экспорта никогда не должно обращаться по его адресу.
     sections = {key: sections.get(key, {"status": "unavailable"}) for key in windows_audit.SECTIONS}
-    windows_audit.mark_inapplicable_sections(sections, windows_platform.from_report(report))
+    windows_audit.mark_inapplicable_sections(sections, platform)
     if any(entry["status"] in ("partial", "unavailable") for entry in sections.values()):
         report["warnings"].append("windows_audit_incomplete")
     report["audit"] = {"sections": sections, "ports": windows_audit.describe_ports(sections, asset, probe=False),

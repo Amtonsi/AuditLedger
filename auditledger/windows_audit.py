@@ -301,6 +301,23 @@ def collect(profile, candidate, host):
     return collect_sections(reader, candidate["asset"], host)
 
 
+def _complete_hardware(value):
+    def size(number):
+        return type(number) is int and 0 < number < 2**64
+
+    processors, disks, interfaces = (value.get(key) for key in ("processors", "disks", "interfaces"))
+    if (not size(value.get("memory")) or not isinstance(processors, list) or not processors
+            or not all(isinstance(cpu, dict) for cpu in processors)):
+        return False
+    if not isinstance(disks, list) or not all(isinstance(d, dict) and size(d.get("size")) for d in disks):
+        return False
+    return isinstance(interfaces, list) and all(
+        isinstance(nic, dict) and type(nic.get("dhcp")) is bool
+        and isinstance(nic.get("addresses"), list) and all(isinstance(ip, str) for ip in nic["addresses"])
+        for nic in interfaces
+    )
+
+
 def normalize_sections(document, *, role=None):
     sections = {}
     for key in SECTIONS.keys() & document.keys():
@@ -310,6 +327,8 @@ def normalize_sections(document, *, role=None):
         status, value = _sample_fields(key, entry)
         reason = entry.get("reason")
         if status in ("collected", "partial") and isinstance(value, dict):
+            if key == "hardware" and status == "collected" and not _complete_hardware(value):
+                status = "partial"
             sections[key] = {"status": status, "value": normalize_accounts(value) if key == "local_accounts" else value}
         elif status == "unavailable":
             sections[key] = {"status": "unavailable"}

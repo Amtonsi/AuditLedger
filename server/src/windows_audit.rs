@@ -102,6 +102,24 @@ fn normalize_accounts(value: &Map<String, Value>) -> Value {
     Value::Object(value)
 }
 
+// A collector can complete a WMI query while individual measurements
+// remain unavailable. Keep the measurements, including explicit nulls.
+fn complete_hardware(value: &Map<String, Value>) -> bool {
+    let size = |field: Option<&Value>| field.and_then(Value::as_u64).is_some_and(|n| n > 0);
+    size(value.get("memory"))
+        && value.get("processors").and_then(Value::as_array)
+            .is_some_and(|rows| !rows.is_empty() && rows.iter().all(Value::is_object))
+        && value.get("disks").and_then(Value::as_array)
+            .is_some_and(|rows| rows.iter().all(|row| size(row.get("size"))))
+        && value.get("interfaces").and_then(Value::as_array).is_some_and(|rows| {
+            rows.iter().all(|row| {
+                row.get("dhcp").is_some_and(Value::is_boolean)
+                    && row.get("addresses").and_then(Value::as_array)
+                        .is_some_and(|addresses| addresses.iter().all(Value::is_string))
+            })
+        })
+}
+
 pub(crate) fn normalize(document: &Value, role: &str) -> Value {
     let mut sections = Map::new();
     for name in SECTIONS {
@@ -115,6 +133,7 @@ pub(crate) fn normalize(document: &Value, role: &str) -> Value {
                 let (status, value) = match legacy_file_sample(name, value) {
                     Some(("partial", inner)) => ("partial", inner),
                     Some((_, inner)) => (status, inner),
+                    None if name == "hardware" && !complete_hardware(value) => ("partial", value),
                     None => (status, value),
                 };
                 json!({"status": status, "value": if name == "local_accounts" { normalize_accounts(value) } else { Value::Object(value.clone()) }})
@@ -590,6 +609,10 @@ mod tests {
                 json!({"status": "collected", "value": {}}),
             );
         }
+        // Keep hardware complete so warnings come from the section under test.
+        sections.insert("hardware".into(), json!({"status": "collected", "value": {
+            "memory": 1073741824, "processors": [{"name": "CPU"}], "disks": [], "interfaces": []
+        }}));
         sections.insert(name.into(), section);
         let document = json!({
             "protocol": "auditledger-inventory/1", "platform": "windows", "host": "WORKSTATION",
@@ -620,6 +643,13 @@ mod tests {
                 .unwrap()
                 .contains(&json!("windows_audit_incomplete"))
         );
+    }
+
+    #[test]
+    fn empty_rpc_hardware_is_not_complete_even_if_the_provider_says_so() {
+        let report = rpc_section_report("hardware", json!({"status": "collected", "value": {}}));
+        assert_eq!(report["audit"]["sections"]["hardware"]["status"], "partial");
+        assert!(report["warnings"].as_array().unwrap().contains(&json!("windows_audit_incomplete")));
     }
 
     #[test]
