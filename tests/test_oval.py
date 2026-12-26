@@ -43,6 +43,38 @@ OVAL_XML = b"""<?xml version="1.0" encoding="UTF-8"?>
 
 
 class OvalTests(unittest.TestCase):
+    def test_unknown_explanations_preserve_the_underlying_xml_reason(self):
+        from datetime import datetime, timezone
+
+        from jinja2 import Environment, FileSystemLoader
+
+        from auditledger import oval_export
+
+        criteria = [{"id": f"oval:fixture:tst:{i}", "result": result, "reason": reason}
+                    for i, (result, reason) in enumerate((
+                        ("unknown", "comparison"), ("unknown", "object_missing"),
+                        ("unknown", "collection"), ("false", "comparison")), 1)]
+        report = oval_export.report_context({
+            "id": "r", "asset": "example", "platform": "windows", "source_name": "Fixture",
+            "created_at": datetime(2026, 1, 1, tzinfo=timezone.utc), "input_sha256": "a" * 64,
+            "report": {"total": 1, "counts": {"unknown": 1}, "results": [{
+                "id": "oval:fixture:def:1", "class": "vulnerability", "version": "1",
+                "instance": "1", "result": "unknown", "title": "Example", "references": [], "tests": criteria,
+            }]},
+        })
+        env = Environment(loader=FileSystemLoader(Path(oval.__file__).parent / "templates"), autoescape=True)
+        html = env.get_template("node_report_export.html").render(**report)
+        with patch.object(oval_export, "pdf_font", return_value="Helvetica"):
+            pdf_text = " ".join(p.getPlainText() for p in oval_export.pdf_story(report)
+                                if hasattr(p, "getPlainText"))
+        for text in (html, pdf_text):
+            for phrase in ("Для сравнения не хватило данных.", "Отсутствие объекта на узле не подтверждено.",
+                           "Статус сбора не позволяет сделать вывод.", "Сравнение со значением из снимка"):
+                self.assertEqual(text.count(phrase), 1, phrase)
+        xml = oval_export.render_xml(report)
+        self.assertIn(b'reason="comparison"', xml)
+        self.assertNotIn(b'unknown.comparison', xml)
+
     def test_comparison_does_not_mark_a_fix_when_definitions_changed(self):
         before = oval.parse(OVAL_XML)
         after = oval.parse(OVAL_XML.replace(b'version="3" result="true"', b'version="3" result="false"'))

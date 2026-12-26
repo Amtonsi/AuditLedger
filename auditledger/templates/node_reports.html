@@ -205,6 +205,14 @@
       {% endif %}
     {% endfor %}
   </div>
+  {% if selected.report.counts.get("unknown") %}
+  <details class="exchange-note">
+    <summary>Почему данных может не хватить</summary>
+    <p>При результате <code>unknown</code> вопрос остаётся открытым. Например, в снимке есть путь к файлу, но нет числовой версии. Этого достаточно для проверки наличия файла. Для сравнения версий нужны дополнительные данные.</p>
+    <p>Раскройте «Критерии из отчёта» у нужной строки. Если отчёт содержит причины, они указаны рядом с результатами отдельных проверок. Повторный расчёт по тем же данным сам по себе не добавляет пропущенные сведения.</p>
+  </details>
+  {% endif %}
+  {% set reasons = evaluation_reasons %}
   {% if selected.report.counts.get("unclassified") %}<p>Результатов без указанного класса {{ selected.report.counts.unclassified }}.</p>{% endif %}
   {% if selected.report.counts.get("non_vulnerability") %}<p>Результатов других классов {{ selected.report.counts.non_vulnerability }}.</p>{% endif %}
   {% if rows %}
@@ -224,12 +232,7 @@
         {% for ref in row.references %}<code>{{ ref }}</code>{% if not loop.last %}, {% endif %}{% endfor %}
         {% if row.tests %}
         <details><summary>Критерии из отчёта</summary>
-          <ul class="clean">{% for test in row.tests %}<li><code>{{ test.id }}</code> · {{ test.result }}{% if test.reason %} · {{ evaluation_reasons.get(test.reason, test.reason) }}{% endif %}
-          {% set counts = test.get('items') %}
-          {% if counts %}<br>Найдено {{ counts.existing }}, отсутствует {{ counts.absent }}.
-            <code>{{ counts.check_existence }}</code> · <code>{{ counts.check }}</code>.
-            {% if test.reason == 'comparison' %}Состояние проверено только для найденных элементов.{% endif %}
-          {% endif %}</li>{% endfor %}</ul>
+          <ul class="clean">{% for test in row.tests %}<li>{% include "_oval_test_evidence.html" %}</li>{% endfor %}</ul>
         </details>
         {% elif not row.references %}<span>Дополнительных сведений в отчёте нет.</span>{% endif %}
       </td>

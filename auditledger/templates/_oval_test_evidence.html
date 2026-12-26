@@ -1,0 +1,11 @@
+<code>{{ test.id }}</code> · {{ test.result }}
+{% if test.reason %}
+  {% set label = reasons.get(test.reason, test.reason) %}
+  · {{ reasons.get("unknown." ~ test.reason, label) if test.result == "unknown" else label }}
+{% endif %}
+{% set counts = test.get('items') %}
+{% if counts %}
+  <br>Найдено {{ counts.existing }}, отсутствует {{ counts.absent }}.
+  <code>{{ counts.check_existence }}</code> · <code>{{ counts.check }}</code>.
+  {% if test.reason == 'comparison' and test.result in ('true', 'false') %}Состояние проверено только для найденных элементов.{% endif %}
+{% endif %}

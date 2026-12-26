@@ -591,7 +591,12 @@ fn pdf_story(report: &Value) -> Vec<(PdfStyle, String)> {
         }
         for test in row["tests"].as_array().into_iter().flatten() {
             let reason = test["reason"].as_str().unwrap_or("");
-            let explanation = report["reasons"][reason].as_str().unwrap_or("");
+            let plain = report["reasons"][reason].as_str().unwrap_or("");
+            let explanation = if test["result"] == "unknown" {
+                report["reasons"][format!("unknown.{reason}")].as_str().unwrap_or(plain)
+            } else {
+                plain
+            };
             story.push((
                 PdfStyle::Detail,
                 format!(
@@ -942,6 +947,33 @@ mod tests {
         let story = pdf_story(&report);
         assert!(story.iter().any(|(_, line)| line.contains("560 · inventory · true")));
         assert!(!story.iter().any(|(_, line)| line.contains("Условие уязвимости выполнено")));
+    }
+
+    #[test]
+    fn unresolved_tests_explain_missing_data_without_rewriting_the_result() {
+        let mut saved = saved();
+        saved["report"]["counts"] = json!({"unknown":1});
+        let row = &mut saved["report"]["results"][0];
+        row["result"] = json!("unknown");
+        row["tests"] = json!([
+            {"id":"oval:test:tst:1", "result":"unknown", "reason":"comparison"},
+            {"id":"oval:test:tst:2", "result":"unknown", "reason":"object_missing"},
+            {"id":"oval:test:tst:3", "result":"unknown", "reason":"collection"},
+            {"id":"oval:test:tst:4", "result":"false", "reason":"comparison"}
+        ]);
+        let report = report_context(&saved).unwrap();
+        let html = String::from_utf8(render_html(&report).unwrap()).unwrap();
+        let lines = pdf_story(&report);
+        for phrase in [
+            "Для сравнения не хватило данных.", "Отсутствие объекта на узле не подтверждено.",
+            "Статус сбора не позволяет сделать вывод.", "Сравнение со значением из снимка",
+        ] {
+            assert_eq!(html.matches(phrase).count(), 1);
+            assert_eq!(lines.iter().filter(|(_, text)| text.contains(phrase)).count(), 1);
+        }
+        let xml = String::from_utf8(render_xml(&report).unwrap()).unwrap();
+        assert!(xml.contains(r#"reason="comparison""#));
+        assert!(!xml.contains("unknown.comparison"));
     }
 
     #[test]

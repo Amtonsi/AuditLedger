@@ -190,7 +190,10 @@ def pdf_story(report):
             if row.get(key):
                 story.append(Paragraph(escape(f"{label} · {row[key]}"), detail))
         for test in row["tests"]:
-            description = report["reasons"].get(test.get("reason"), "")
+            reason = test.get("reason") or ""
+            description = report["reasons"].get(reason, "")
+            if test["result"] == "unknown":
+                description = report["reasons"].get("unknown." + reason, description)
             criterion = f"{test['id']} · {test['result']}"
             if description:
                 criterion += f" · {description}"
