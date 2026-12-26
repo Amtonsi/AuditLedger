@@ -42,6 +42,15 @@
          tabindex="0" aria-label="Наблюдавшиеся связи">
       {{ diagram(graph.groups[0], "Крупнейшая группа наблюдавшихся связей", root ~ "/topology", source_labels, device_labels, compact_map) }}
     </div>
+    <ul class="workspace-node-list" aria-label="Узлы крупнейшей группы">
+      {% for node in graph.groups[0].nodes %}
+      <li><a href="{{ root }}/topology#{{ node.id }}">
+        <code>{{ node.address }}</code>
+        <span class="device-role role-{{ node.role }}">{{ "AuditLedger" if node.collector else device_labels[node.role] }}</span>
+        {% if node.new %}<small>Новый узел</small>{% endif %}
+      </a></li>
+      {% endfor %}
+    </ul>
     {% if graph.groups | length > 1 %}<p class="workspace-map-note">Показана крупнейшая связанная группа.</p>{% endif %}
     {% elif graph.groups %}
     <p class="workspace-map-note">Полная схема доступна в топологии.</p>

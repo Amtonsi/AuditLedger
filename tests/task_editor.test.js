@@ -9,7 +9,9 @@ const source = fs.readFileSync(path.join(root, "static/form-validation.js"), "ut
 
 test("the browser can focus invalid fields inside nested details on all pages", () => {
   const base = fs.readFileSync(path.join(root, "templates/base.html"), "utf8");
-  assert.match(base, /<script src="{{ url_for\('static', path='\/form-validation\.js'\) }}" defer><\/script>/);
+  const style = base.indexOf("{% block navigation_styles %}");
+  const script = base.indexOf(`<script src="{{ url_for('static', path='/form-validation.js') }}"></script>`);
+  assert.ok(style >= 0 && script > style && script < base.indexOf("/app.css"));
   const handlers = {};
   const document = {
     addEventListener(name, fn, capture) { handlers[name] = {fn, capture}; },

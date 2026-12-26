@@ -81,6 +81,14 @@ def render_pages(destination: Path) -> dict[str, bytes]:
     destination.mkdir(parents=True, exist_ok=True)
     row = ns({"id": "qa-report", "hostname": "qa-node", "asset": "192.0.2.10",
               "platform": "windows", "captured_at": run.created_at})
+    nodes = [
+        ns({"id": f"node-{i}", "x": x, "y": 60, "degree": 1, "new": False, "collector": False,
+            "address": f"192.0.2.{i}", "role": "server"})
+        for i, x in ((1, 168), (2, 392))
+    ]
+    edge = ns({"a": "node-1", "b": "node-2", "path": "M186 60H374", "observations": []})
+    group = ns({"nodes": nodes, "edges": [edge], "width": 560, "height": 150, "zones": []})
+    graph = ns({"nodes": nodes, "edges": [edge], "groups": [group]})
     pages = {}
     for path, template in (("/welcome.html", "home"), ("/", "home"), (PROJECT, "project"), (INVENTORY, "managed_inventory")):
         welcome = path == "/welcome.html"
@@ -88,7 +96,8 @@ def render_pages(destination: Path) -> dict[str, bytes]:
             request=ns({"url": {"path": "/welcome" if welcome else path}}), user=user, assembly=welcome,
             project=None if template == "home" else project, projects=[project], runs=[run], project_error="",
             role=project.role, role_names={"administrator": "Администратор"}, labels={"running": "Выполняется"},
-            graph=ns({"nodes": [], "edges": [], "groups": []}), counters=ns({"active": 1, "deadlines": 0, "imported": 0}),
+            graph=graph, source_labels={}, device_labels={"server": "Сервер"},
+            counters=ns({"active": 1, "deadlines": 0, "imported": 0}),
             assets=[], sources=[], rows=[row], selected=None, snapshot_sort="recent",
         ).encode("utf-8")
         destination.joinpath("welcome.html" if welcome else template + ".html").write_bytes(data)
@@ -148,6 +157,9 @@ addEventListener("pagereveal", ({viewTransition: vt}) => {
   if (!vt) { probe.finished=true; return; }
   vt.ready.then(() => {
     probe.ready=true;
+    // A root snapshot includes the scrollbar. Only named surfaces should move.
+    probe.overflow = Math.max(0, document.documentElement.scrollWidth-document.documentElement.clientWidth);
+    probe.root = getComputedStyle(document.documentElement).viewTransitionName;
     probe.parts=document.getAnimations().filter(a => a.effect?.pseudoElement && a.effect.getComputedTiming().duration > 0)
       .map(a => a.effect.pseudoElement).filter(p => p.includes("project-content"));
   }, e => { probe.skipped=e.name; });
@@ -189,6 +201,48 @@ def scriptless_state(cdp: CDP) -> dict:
         toggleHidden: document.querySelector('[data-motion-toggle]').getClientRects().length === 0,
         animations: ['.instrument-sweep', '.portal-plasma'].map(s => getComputedStyle(document.querySelector(s)).animationName)
     })""")
+
+
+def check_compact_layout(cdp: CDP, mode: str, checks: dict) -> None:
+    width = 390 if mode == "normal" else 320
+    metrics = {"width": width, "height": 844, "deviceScaleFactor": 1, "mobile": False}
+    cdp.call("Emulation.setDeviceMetricsOverride", metrics)
+    try:
+        visible = "s => document.querySelector(s)?.getClientRects().length > 0"
+        compact = cdp.evaluate(f"""(() => {{
+          const shown = {visible};
+          return {{
+            query: shown('#snapshot-query'), more: shown('#snapshot-filter-toggle'),
+            subnet: shown('#snapshot-subnet'), order: shown('#snapshot-sort'),
+            rowBottom: document.querySelector('#saved-snapshots tbody tr')?.getBoundingClientRect().bottom,
+            wide: document.documentElement.scrollWidth > document.documentElement.clientWidth
+          }};
+        }})()""")
+        base = compact["query"] and not compact["wide"]
+        if mode == "no_js":
+            checks["scriptless_mobile_filters"] = base and not compact["more"] and compact["subnet"] and compact["order"]
+        else:
+            checks["mobile_first_row_visible"] = (
+                base and compact["more"] and not compact["subnet"] and not compact["order"]
+                and 0 < compact["rowBottom"] <= metrics["height"]
+            )
+            cdp.evaluate("document.querySelector('#snapshot-filter-toggle').focus()")
+            cdp.key("Enter", "Enter", 13)
+            cdp.key("Tab", "Tab", 9)
+            checks["mobile_filter_keyboard"] = cdp.evaluate("""(
+                document.activeElement.id === 'snapshot-subnet' &&
+                document.querySelector('#snapshot-filter-toggle').getAttribute('aria-expanded') === 'true' &&
+                document.querySelector('#snapshot-sort').getClientRects().length > 0
+            )""")
+            cdp.click("#snapshot-filter-toggle")
+            checks["mobile_filter_collapse"] = cdp.evaluate("!document.querySelector('#snapshot-options input').getClientRects().length")
+    finally:
+        cdp.call("Emulation.setDeviceMetricsOverride", dict(metrics, width=1440, height=1000))
+    checks[mode + "_desktop_filters"] = cdp.evaluate("""(
+        !document.querySelector('#snapshot-filter-toggle').getClientRects().length &&
+        document.querySelector('#snapshot-subnet').getClientRects().length > 0 &&
+        document.querySelector('#snapshot-sort').getClientRects().length > 0
+    )""")
 
 
 def check_workspace(cdp: CDP, base: str, checks: dict, diagnostics: dict, phases: dict) -> None:
@@ -258,9 +312,12 @@ def check_workspace(cdp: CDP, base: str, checks: dict, diagnostics: dict, phases
                 if mode == "normal":
                     expected = {"::view-transition-new(project-content)", "::view-transition-old(project-content)"}
                     correct = source.get("offered") and probe["ready"] and expected.issubset(probe["parts"])
+                    checks[key + "_viewport"] = probe.get("overflow") == 0 and probe.get("root") == "none"
                 else:
                     correct = probe["motion"] == "still" and not probe["ready"] and not probe["parts"]
                 checks[key] = source.get("path") == previous and bool(correct)
+            if mode in ("normal", "no_js") and path == INVENTORY:
+                check_compact_layout(cdp, mode, checks)
             previous = path
         if mode == "paused":
             cdp.click("[data-motion-toggle]")

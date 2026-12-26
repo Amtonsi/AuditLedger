@@ -5,6 +5,17 @@
 {% endblock %}
 {% block styles %}
 <link rel="stylesheet" href="{{ url_for('static', path='/workspace.css') }}">
+{% if project %}
+  {# CSS masks fetch in anonymous CORS mode. Match it to reuse the first request. #}
+  {% set overview = request.url.path == "/projects/" ~ project.id %}
+  {% set glyphs = ["activity", "list-checks", "layers", "layout-grid", "arrow-left", "boxes", "database"] %}
+  {% if not project.training or request.url.path.startswith("/projects/" ~ project.id ~ "/network") %}
+    {% set glyphs = glyphs + ["network", "radar", "monitor", "scan-line", "file-text"] %}
+  {% endif %}
+  {% for glyph in glyphs %}
+  <link rel="preload" href="{{ url_for('static', path='/icons/' ~ glyph ~ '.svg') }}" as="image" type="image/svg+xml" crossorigin="anonymous"{% if not overview or glyph not in ("activity", "list-checks", "layers") %} media="(width > 50rem)"{% endif %}>
+  {% endfor %}
+{% endif %}
 {% endblock %}
 {% block body_attributes %} class="workspace"{% endblock %}
 {% set role_names = {"administrator": "Администратор", "operator": "Оператор", "analyst": "Аналитик", "observer": "Наблюдатель"} %}
