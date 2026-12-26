@@ -1,0 +1,1139 @@
+{
+  "schema": "auditledger.unknown-evidence/2",
+  "same_state_proven": false,
+  "by_profile": {
+    "windows7-part1": {
+      "true": {
+        "rows": 5,
+        "traced": 5,
+        "untraced": 0,
+        "distinct_unknown_tests": 7,
+        "most_reused_test_rows": 2,
+        "distinct_referenced_objects": 7,
+        "most_reused_object_rows": 2,
+        "by": {
+          "class": {
+            "inventory": 4,
+            "vulnerability": 1
+          },
+          "kind": {
+            "mixed": 1,
+            "registry": 4
+          },
+          "shape": {
+            "direct": 4,
+            "mixed": 1
+          },
+          "reason": {
+            "object_missing": 5
+          },
+          "reference_test": {
+            "true": 5
+          },
+          "reference_flag": {
+            "complete": 5
+          },
+          "snapshot_flag": {
+            "missing": 5
+          },
+          "unknown_tests": {
+            "1": 2,
+            "2": 3
+          },
+          "reference_support": {
+            "only_unknown": 5
+          },
+          "other_branch_kind": {
+            "none": 5
+          },
+          "other_branch_status": {
+            "none": 5
+          }
+        },
+        "involves": {
+          "kind": {
+            "file": 1,
+            "registry": 5
+          },
+          "reason": {
+            "object_missing": 5
+          },
+          "shape": {
+            "direct": 5,
+            "variable": 1
+          },
+          "reference_test": {
+            "true": 5
+          },
+          "reference_flag": {
+            "complete": 5
+          },
+          "snapshot_flag": {
+            "missing": 5
+          }
+        },
+        "comparison_by_kind": {},
+        "later_registry_coverage": {
+          "all": 4,
+          "some": 1,
+          "none": 0,
+          "untraced": 0
+        }
+      },
+      "false": {
+        "rows": 5725,
+        "traced": 5725,
+        "untraced": 0,
+        "distinct_unknown_tests": 3111,
+        "most_reused_test_rows": 2186,
+        "distinct_referenced_objects": 392,
+        "most_reused_object_rows": 2186,
+        "by": {
+          "class": {
+            "inventory": 208,
+            "vulnerability": 5517
+          },
+          "kind": {
+            "mixed": 3928,
+            "registry": 1757,
+            "textfilecontent54": 1,
+            "variable": 37,
+            "wmi57": 2
+          },
+          "shape": {
+            "direct": 255,
+            "mixed": 3966,
+            "pattern": 35,
+            "set": 886,
+            "variable": 583
+          },
+          "reason": {
+            "object_missing": 5725
+          },
+          "reference_test": {
+            "error": 53,
+            "false": 1509,
+            "mixed": 4163
+          },
+          "reference_flag": {
+            "complete": 10,
+            "does not exist": 1504,
+            "error": 53,
+            "mixed": 4158
+          },
+          "snapshot_flag": {
+            "missing": 5725
+          },
+          "unknown_tests": {
+            "1": 126,
+            "2": 961,
+            "3": 603,
+            "4": 624,
+            "5+": 3411
+          },
+          "reference_support": {
+            "only_unknown": 5653,
+            "overlap": 19,
+            "separate": 53
+          },
+          "other_branch_kind": {
+            "file": 56,
+            "none": 5653,
+            "registry": 16
+          },
+          "other_branch_status": {
+            "none": 5653,
+            "not evaluated": 72
+          }
+        },
+        "involves": {
+          "kind": {
+            "file": 3635,
+            "registry": 5683,
+            "service": 2,
+            "textfilecontent54": 219,
+            "variable": 351,
+            "wmi57": 2,
+            "xmlfilecontent": 38
+          },
+          "reason": {
+            "object_missing": 5725
+          },
+          "shape": {
+            "direct": 3401,
+            "pattern": 307,
+            "set": 2142,
+            "variable": 4235
+          },
+          "reference_test": {
+            "error": 4211,
+            "false": 5672,
+            "true": 5
+          },
+          "reference_flag": {
+            "complete": 50,
+            "does not exist": 5622,
+            "error": 4211
+          },
+          "snapshot_flag": {
+            "missing": 5725
+          }
+        },
+        "comparison_by_kind": {},
+        "later_registry_coverage": {
+          "all": 159,
+          "some": 2910,
+          "none": 2656,
+          "untraced": 0
+        }
+      }
+    },
+    "windows7-part2": {
+      "true": {
+        "rows": 34,
+        "traced": 34,
+        "untraced": 0,
+        "distinct_unknown_tests": 45,
+        "most_reused_test_rows": 14,
+        "distinct_referenced_objects": 19,
+        "most_reused_object_rows": 14,
+        "by": {
+          "class": {
+            "inventory": 11,
+            "vulnerability": 23
+          },
+          "kind": {
+            "file": 7,
+            "mixed": 7,
+            "registry": 20
+          },
+          "shape": {
+            "direct": 16,
+            "mixed": 7,
+            "set": 4,
+            "variable": 7
+          },
+          "reason": {
+            "object_missing": 34
+          },
+          "reference_test": {
+            "mixed": 3,
+            "true": 31
+          },
+          "reference_flag": {
+            "complete": 31,
+            "does not exist": 1,
+            "mixed": 2
+          },
+          "snapshot_flag": {
+            "missing": 34
+          },
+          "unknown_tests": {
+            "1": 9,
+            "2": 17,
+            "3": 6,
+            "4": 1,
+            "5+": 1
+          },
+          "reference_support": {
+            "only_unknown": 33,
+            "separate": 1
+          },
+          "other_branch_kind": {
+            "none": 33,
+            "registry": 1
+          },
+          "other_branch_status": {
+            "false": 1,
+            "none": 33
+          }
+        },
+        "involves": {
+          "kind": {
+            "file": 13,
+            "registry": 27,
+            "variable": 1
+          },
+          "reason": {
+            "object_missing": 34
+          },
+          "shape": {
+            "direct": 23,
+            "set": 5,
+            "variable": 13
+          },
+          "reference_test": {
+            "error": 1,
+            "false": 3,
+            "true": 33
+          },
+          "reference_flag": {
+            "complete": 32,
+            "does not exist": 3,
+            "error": 1
+          },
+          "snapshot_flag": {
+            "missing": 34
+          }
+        },
+        "comparison_by_kind": {},
+        "later_registry_coverage": {
+          "all": 16,
+          "some": 6,
+          "none": 12,
+          "untraced": 0
+        }
+      },
+      "false": {
+        "rows": 13350,
+        "traced": 13350,
+        "untraced": 0,
+        "distinct_unknown_tests": 8591,
+        "most_reused_test_rows": 3095,
+        "distinct_referenced_objects": 983,
+        "most_reused_object_rows": 3095,
+        "by": {
+          "class": {
+            "inventory": 524,
+            "vulnerability": 12826
+          },
+          "kind": {
+            "file": 51,
+            "mixed": 9292,
+            "registry": 3878,
+            "textfilecontent54": 72,
+            "variable": 53,
+            "wmi57": 4
+          },
+          "shape": {
+            "direct": 716,
+            "mixed": 9804,
+            "pattern": 123,
+            "set": 2290,
+            "variable": 417
+          },
+          "reason": {
+            "comparison": 14,
+            "object_missing": 13336
+          },
+          "reference_test": {
+            "error": 180,
+            "false": 3110,
+            "mixed": 9959,
+            "true": 101
+          },
+          "reference_flag": {
+            "complete": 170,
+            "does not exist": 3065,
+            "error": 180,
+            "mixed": 9935
+          },
+          "snapshot_flag": {
+            "complete": 14,
+            "missing": 13336
+          },
+          "unknown_tests": {
+            "1": 474,
+            "2": 1656,
+            "3": 1797,
+            "4": 1842,
+            "5+": 7581
+          },
+          "reference_support": {
+            "only_unknown": 12979,
+            "overlap": 91,
+            "separate": 280
+          },
+          "other_branch_kind": {
+            "file": 239,
+            "none": 12979,
+            "registry": 132
+          },
+          "other_branch_status": {
+            "none": 12979,
+            "not evaluated": 300,
+            "true": 71
+          }
+        },
+        "involves": {
+          "kind": {
+            "file": 8570,
+            "registry": 13168,
+            "textfilecontent54": 721,
+            "variable": 926,
+            "wmi57": 9,
+            "xmlfilecontent": 12
+          },
+          "reason": {
+            "comparison": 14,
+            "object_missing": 13336
+          },
+          "shape": {
+            "direct": 7579,
+            "pattern": 1253,
+            "set": 7225,
+            "variable": 8971
+          },
+          "reference_test": {
+            "error": 10103,
+            "false": 13069,
+            "true": 151
+          },
+          "reference_flag": {
+            "complete": 321,
+            "does not exist": 12884,
+            "error": 10103
+          },
+          "snapshot_flag": {
+            "complete": 14,
+            "missing": 13336
+          }
+        },
+        "comparison_by_kind": {
+          "file": 14
+        },
+        "later_registry_coverage": {
+          "all": 457,
+          "some": 6399,
+          "none": 6494,
+          "untraced": 0
+        }
+      }
+    },
+    "windows10-part1": {
+      "true": {
+        "rows": 10,
+        "traced": 10,
+        "untraced": 0,
+        "distinct_unknown_tests": 20,
+        "most_reused_test_rows": 7,
+        "distinct_referenced_objects": 5,
+        "most_reused_object_rows": 7,
+        "by": {
+          "class": {
+            "inventory": 2,
+            "vulnerability": 8
+          },
+          "kind": {
+            "mixed": 1,
+            "registry": 2,
+            "variable": 7
+          },
+          "shape": {
+            "direct": 8,
+            "mixed": 1,
+            "other_operation": 1
+          },
+          "reason": {
+            "object_missing": 10
+          },
+          "reference_test": {
+            "error": 7,
+            "mixed": 1,
+            "true": 2
+          },
+          "reference_flag": {
+            "complete": 2,
+            "does not exist": 1,
+            "error": 7
+          },
+          "snapshot_flag": {
+            "missing": 10
+          },
+          "unknown_tests": {
+            "1": 1,
+            "2": 2,
+            "3": 1,
+            "4": 6
+          },
+          "reference_support": {
+            "only_unknown": 3,
+            "separate": 7
+          },
+          "other_branch_kind": {
+            "mixed": 7,
+            "none": 3
+          },
+          "other_branch_status": {
+            "mixed": 7,
+            "none": 3
+          }
+        },
+        "involves": {
+          "kind": {
+            "file": 1,
+            "registry": 3,
+            "variable": 7
+          },
+          "reason": {
+            "object_missing": 10
+          },
+          "shape": {
+            "direct": 9,
+            "other_operation": 1,
+            "variable": 1
+          },
+          "reference_test": {
+            "error": 7,
+            "false": 1,
+            "true": 3
+          },
+          "reference_flag": {
+            "complete": 2,
+            "does not exist": 1,
+            "error": 7
+          },
+          "snapshot_flag": {
+            "missing": 10
+          }
+        },
+        "comparison_by_kind": {},
+        "later_registry_coverage": {
+          "all": 1,
+          "some": 1,
+          "none": 8,
+          "untraced": 0
+        }
+      },
+      "false": {
+        "rows": 5732,
+        "traced": 5732,
+        "untraced": 0,
+        "distinct_unknown_tests": 3119,
+        "most_reused_test_rows": 2186,
+        "distinct_referenced_objects": 401,
+        "most_reused_object_rows": 2186,
+        "by": {
+          "class": {
+            "inventory": 211,
+            "vulnerability": 5521
+          },
+          "kind": {
+            "mixed": 3925,
+            "registry": 1774,
+            "textfilecontent54": 1,
+            "variable": 30,
+            "wmi57": 2
+          },
+          "shape": {
+            "direct": 251,
+            "mixed": 3965,
+            "pattern": 35,
+            "set": 884,
+            "variable": 597
+          },
+          "reason": {
+            "object_missing": 5732
+          },
+          "reference_test": {
+            "error": 46,
+            "false": 1510,
+            "mixed": 4176
+          },
+          "reference_flag": {
+            "complete": 11,
+            "does not exist": 1504,
+            "error": 46,
+            "mixed": 4171
+          },
+          "snapshot_flag": {
+            "missing": 5732
+          },
+          "unknown_tests": {
+            "1": 127,
+            "2": 978,
+            "3": 602,
+            "4": 617,
+            "5+": 3408
+          },
+          "reference_support": {
+            "only_unknown": 5667,
+            "overlap": 19,
+            "separate": 46
+          },
+          "other_branch_kind": {
+            "file": 49,
+            "none": 5667,
+            "registry": 16
+          },
+          "other_branch_status": {
+            "none": 5667,
+            "not evaluated": 65
+          }
+        },
+        "involves": {
+          "kind": {
+            "file": 3631,
+            "registry": 5697,
+            "service": 2,
+            "textfilecontent54": 219,
+            "variable": 344,
+            "wmi57": 3,
+            "xmlfilecontent": 38
+          },
+          "reason": {
+            "object_missing": 5732
+          },
+          "shape": {
+            "direct": 3396,
+            "pattern": 308,
+            "set": 2138,
+            "variable": 4247
+          },
+          "reference_test": {
+            "error": 4216,
+            "false": 5686,
+            "true": 6
+          },
+          "reference_flag": {
+            "complete": 52,
+            "does not exist": 5635,
+            "error": 4216
+          },
+          "snapshot_flag": {
+            "missing": 5732
+          }
+        },
+        "comparison_by_kind": {},
+        "later_registry_coverage": {
+          "all": 162,
+          "some": 2908,
+          "none": 2662,
+          "untraced": 0
+        }
+      }
+    },
+    "windows10-part2": {
+      "true": {
+        "rows": 22,
+        "traced": 22,
+        "untraced": 0,
+        "distinct_unknown_tests": 33,
+        "most_reused_test_rows": 8,
+        "distinct_referenced_objects": 21,
+        "most_reused_object_rows": 8,
+        "by": {
+          "class": {
+            "inventory": 5,
+            "vulnerability": 17
+          },
+          "kind": {
+            "mixed": 13,
+            "registry": 4,
+            "variable": 5
+          },
+          "shape": {
+            "direct": 9,
+            "mixed": 13
+          },
+          "reason": {
+            "object_missing": 22
+          },
+          "reference_test": {
+            "error": 5,
+            "false": 1,
+            "mixed": 2,
+            "true": 14
+          },
+          "reference_flag": {
+            "complete": 14,
+            "does not exist": 1,
+            "error": 5,
+            "mixed": 2
+          },
+          "snapshot_flag": {
+            "missing": 22
+          },
+          "unknown_tests": {
+            "1": 3,
+            "2": 4,
+            "3": 11,
+            "4": 2,
+            "5+": 2
+          },
+          "reference_support": {
+            "only_unknown": 17,
+            "separate": 5
+          },
+          "other_branch_kind": {
+            "mixed": 5,
+            "none": 17
+          },
+          "other_branch_status": {
+            "mixed": 5,
+            "none": 17
+          }
+        },
+        "involves": {
+          "kind": {
+            "file": 3,
+            "registry": 17,
+            "variable": 17
+          },
+          "reason": {
+            "object_missing": 22
+          },
+          "shape": {
+            "direct": 22,
+            "pattern": 12,
+            "variable": 3
+          },
+          "reference_test": {
+            "error": 7,
+            "false": 3,
+            "true": 16
+          },
+          "reference_flag": {
+            "complete": 16,
+            "does not exist": 3,
+            "error": 7
+          },
+          "snapshot_flag": {
+            "missing": 22
+          }
+        },
+        "comparison_by_kind": {},
+        "later_registry_coverage": {
+          "all": 4,
+          "some": 3,
+          "none": 15,
+          "untraced": 0
+        }
+      },
+      "false": {
+        "rows": 13230,
+        "traced": 13230,
+        "untraced": 0,
+        "distinct_unknown_tests": 8576,
+        "most_reused_test_rows": 3095,
+        "distinct_referenced_objects": 977,
+        "most_reused_object_rows": 3095,
+        "by": {
+          "class": {
+            "inventory": 530,
+            "vulnerability": 12700
+          },
+          "kind": {
+            "file": 29,
+            "mixed": 9273,
+            "registry": 3804,
+            "textfilecontent54": 72,
+            "variable": 49,
+            "wmi57": 3
+          },
+          "shape": {
+            "direct": 620,
+            "mixed": 9790,
+            "pattern": 123,
+            "set": 2290,
+            "variable": 407
+          },
+          "reason": {
+            "object_missing": 13230
+          },
+          "reference_test": {
+            "error": 176,
+            "false": 3101,
+            "mixed": 9953
+          },
+          "reference_flag": {
+            "complete": 56,
+            "does not exist": 3071,
+            "error": 176,
+            "mixed": 9927
+          },
+          "snapshot_flag": {
+            "missing": 13230
+          },
+          "unknown_tests": {
+            "1": 371,
+            "2": 1671,
+            "3": 1779,
+            "4": 1840,
+            "5+": 7569
+          },
+          "reference_support": {
+            "only_unknown": 12973,
+            "overlap": 81,
+            "separate": 176
+          },
+          "other_branch_kind": {
+            "file": 125,
+            "none": 12973,
+            "registry": 132
+          },
+          "other_branch_status": {
+            "none": 12973,
+            "not evaluated": 257
+          }
+        },
+        "involves": {
+          "kind": {
+            "cmdlet": 1,
+            "file": 8537,
+            "registry": 13075,
+            "textfilecontent54": 721,
+            "variable": 910,
+            "wmi57": 8,
+            "xmlfilecontent": 12
+          },
+          "reason": {
+            "object_missing": 13230
+          },
+          "shape": {
+            "direct": 7469,
+            "pattern": 1241,
+            "set": 7225,
+            "variable": 8956
+          },
+          "reference_test": {
+            "error": 10095,
+            "false": 13054,
+            "true": 38
+          },
+          "reference_flag": {
+            "complete": 190,
+            "does not exist": 12883,
+            "error": 10095
+          },
+          "snapshot_flag": {
+            "missing": 13230
+          }
+        },
+        "comparison_by_kind": {},
+        "later_registry_coverage": {
+          "all": 367,
+          "some": 6393,
+          "none": 6470,
+          "untraced": 0
+        }
+      }
+    }
+  },
+  "by_reference": {
+    "true": {
+      "rows": 71,
+      "traced": 71,
+      "untraced": 0,
+      "by": {
+        "class": {
+          "inventory": 22,
+          "vulnerability": 49
+        },
+        "kind": {
+          "file": 7,
+          "mixed": 22,
+          "registry": 30,
+          "variable": 12
+        },
+        "shape": {
+          "direct": 37,
+          "mixed": 22,
+          "other_operation": 1,
+          "set": 4,
+          "variable": 7
+        },
+        "reason": {
+          "object_missing": 71
+        },
+        "reference_test": {
+          "error": 12,
+          "false": 1,
+          "mixed": 6,
+          "true": 52
+        },
+        "reference_flag": {
+          "complete": 52,
+          "does not exist": 3,
+          "error": 12,
+          "mixed": 4
+        },
+        "snapshot_flag": {
+          "missing": 71
+        },
+        "unknown_tests": {
+          "1": 15,
+          "2": 26,
+          "3": 18,
+          "4": 9,
+          "5+": 3
+        },
+        "reference_support": {
+          "only_unknown": 58,
+          "separate": 13
+        },
+        "other_branch_kind": {
+          "mixed": 12,
+          "none": 58,
+          "registry": 1
+        },
+        "other_branch_status": {
+          "false": 1,
+          "mixed": 12,
+          "none": 58
+        }
+      },
+      "involves": {
+        "kind": {
+          "file": 18,
+          "registry": 52,
+          "variable": 25
+        },
+        "reason": {
+          "object_missing": 71
+        },
+        "shape": {
+          "direct": 59,
+          "other_operation": 1,
+          "pattern": 12,
+          "set": 5,
+          "variable": 18
+        },
+        "reference_test": {
+          "error": 15,
+          "false": 7,
+          "true": 57
+        },
+        "reference_flag": {
+          "complete": 55,
+          "does not exist": 7,
+          "error": 15
+        },
+        "snapshot_flag": {
+          "missing": 71
+        }
+      },
+      "later_registry_coverage": {
+        "all": 25,
+        "some": 11,
+        "none": 35,
+        "untraced": 0
+      }
+    },
+    "false": {
+      "rows": 38037,
+      "traced": 38037,
+      "untraced": 0,
+      "by": {
+        "class": {
+          "inventory": 1473,
+          "vulnerability": 36564
+        },
+        "kind": {
+          "file": 80,
+          "mixed": 26418,
+          "registry": 11213,
+          "textfilecontent54": 146,
+          "variable": 169,
+          "wmi57": 11
+        },
+        "shape": {
+          "direct": 1842,
+          "mixed": 27525,
+          "pattern": 316,
+          "set": 6350,
+          "variable": 2004
+        },
+        "reason": {
+          "comparison": 14,
+          "object_missing": 38023
+        },
+        "reference_test": {
+          "error": 455,
+          "false": 9230,
+          "mixed": 28251,
+          "true": 101
+        },
+        "reference_flag": {
+          "complete": 247,
+          "does not exist": 9144,
+          "error": 455,
+          "mixed": 28191
+        },
+        "snapshot_flag": {
+          "complete": 14,
+          "missing": 38023
+        },
+        "unknown_tests": {
+          "1": 1098,
+          "2": 5266,
+          "3": 4781,
+          "4": 4923,
+          "5+": 21969
+        },
+        "reference_support": {
+          "only_unknown": 37272,
+          "overlap": 210,
+          "separate": 555
+        },
+        "other_branch_kind": {
+          "file": 469,
+          "none": 37272,
+          "registry": 296
+        },
+        "other_branch_status": {
+          "none": 37272,
+          "not evaluated": 694,
+          "true": 71
+        }
+      },
+      "involves": {
+        "kind": {
+          "cmdlet": 1,
+          "file": 24373,
+          "registry": 37623,
+          "service": 4,
+          "textfilecontent54": 1880,
+          "variable": 2531,
+          "wmi57": 22,
+          "xmlfilecontent": 100
+        },
+        "reason": {
+          "comparison": 14,
+          "object_missing": 38023
+        },
+        "shape": {
+          "direct": 21845,
+          "pattern": 3109,
+          "set": 18730,
+          "variable": 26409
+        },
+        "reference_test": {
+          "error": 28625,
+          "false": 37481,
+          "true": 200
+        },
+        "reference_flag": {
+          "complete": 613,
+          "does not exist": 37024,
+          "error": 28625
+        },
+        "snapshot_flag": {
+          "complete": 14,
+          "missing": 38023
+        }
+      },
+      "later_registry_coverage": {
+        "all": 1145,
+        "some": 18610,
+        "none": 18282,
+        "untraced": 0
+      }
+    }
+  },
+  "total": {
+    "rows": 38108,
+    "traced": 38108,
+    "untraced": 0,
+    "by": {
+      "class": {
+        "inventory": 1495,
+        "vulnerability": 36613
+      },
+      "kind": {
+        "file": 87,
+        "mixed": 26440,
+        "registry": 11243,
+        "textfilecontent54": 146,
+        "variable": 181,
+        "wmi57": 11
+      },
+      "shape": {
+        "direct": 1879,
+        "mixed": 27547,
+        "other_operation": 1,
+        "pattern": 316,
+        "set": 6354,
+        "variable": 2011
+      },
+      "reason": {
+        "comparison": 14,
+        "object_missing": 38094
+      },
+      "reference_test": {
+        "error": 467,
+        "false": 9231,
+        "mixed": 28257,
+        "true": 153
+      },
+      "reference_flag": {
+        "complete": 299,
+        "does not exist": 9147,
+        "error": 467,
+        "mixed": 28195
+      },
+      "snapshot_flag": {
+        "complete": 14,
+        "missing": 38094
+      },
+      "unknown_tests": {
+        "1": 1113,
+        "2": 5292,
+        "3": 4799,
+        "4": 4932,
+        "5+": 21972
+      },
+      "reference_support": {
+        "only_unknown": 37330,
+        "overlap": 210,
+        "separate": 568
+      },
+      "other_branch_kind": {
+        "file": 469,
+        "mixed": 12,
+        "none": 37330,
+        "registry": 297
+      },
+      "other_branch_status": {
+        "false": 1,
+        "mixed": 12,
+        "none": 37330,
+        "not evaluated": 694,
+        "true": 71
+      }
+    },
+    "involves": {
+      "kind": {
+        "cmdlet": 1,
+        "file": 24391,
+        "registry": 37675,
+        "service": 4,
+        "textfilecontent54": 1880,
+        "variable": 2556,
+        "wmi57": 22,
+        "xmlfilecontent": 100
+      },
+      "reason": {
+        "comparison": 14,
+        "object_missing": 38094
+      },
+      "shape": {
+        "direct": 21904,
+        "other_operation": 1,
+        "pattern": 3121,
+        "set": 18735,
+        "variable": 26427
+      },
+      "reference_test": {
+        "error": 28640,
+        "false": 37488,
+        "true": 257
+      },
+      "reference_flag": {
+        "complete": 668,
+        "does not exist": 37031,
+        "error": 28640
+      },
+      "snapshot_flag": {
+        "complete": 14,
+        "missing": 38094
+      }
+    },
+    "later_registry_coverage": {
+      "all": 1170,
+      "some": 18621,
+      "none": 18317,
+      "untraced": 0
+    }
+  }
+}
