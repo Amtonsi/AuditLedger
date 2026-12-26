@@ -1,8 +1,16 @@
 # AuditLedger
 
-![Рабочая область AuditLedger](docs/manuals/edition/screenshots/home.jpg)
+AuditLedger собирает данные об устройствах и программах, сверяет их с каталогами и правилами OVAL и показывает, на чём основан каждый вывод. Сервер, планировщик и агенты Windows и Linux написаны на Rust. История снимков и результаты проверок хранятся в PostgreSQL.
 
-AuditLedger собирает факты об утверждённых объектах, сверяет их с каталогами и правилами и сохраняет основания выводов. API сервера, планировщик и исполнитель заданий работают на native Rust, состояние и историю храним в PostgreSQL. Сервер выполняет анализ и оценку OVAL и формирует отчёты; native-агенты Windows и Linux собирают факты и передают их серверу.
+[![Открыть демонстрацию AuditLedger с озвучкой. Выбор проекта и переход к инвентаризации](docs/media/AuditLedger-preview.webp)](https://github.com/Amtonsi/AuditLedger/raw/refs/heads/main/docs/media/AuditLedger-Windows-Demo.mp4)
+
+**[Демонстрация работы · 1 мин 25 с](https://github.com/Amtonsi/AuditLedger/raw/refs/heads/main/docs/media/AuditLedger-Windows-Demo.mp4)** · [Русские субтитры](docs/media/AuditLedger-Windows-Demo.vtt)
+
+Открываем снимок Windows 11, проверяем версию программы по двум источникам, разбираемся в причине частичного сбора и сохраняем отчёт HTML. В ролике использованы демонстрационные данные.
+
+**[Короткий обзор · 30 с](https://github.com/Amtonsi/AuditLedger/raw/refs/heads/main/docs/media/AuditLedger-Instagram-30s.mp4)** · [Русские субтитры](docs/media/AuditLedger-Instagram-30s.vtt)
+
+Вертикальное видео для телефона. В обоих роликах есть русская озвучка и встроенная дорожка субтитров.
 
 ## Установка и руководство
 
@@ -70,6 +78,7 @@ Native-агент Windows 7 SP1 и новее собирает факты и п�
 |---|---|
 | [Вход](docs/manuals/edition/login.png) | Объёмный знак AuditLedger, форма входа и поле MFA |
 | [Загрузка](docs/manuals/edition/screenshots/loading.jpg) | Появление рабочей области после входа |
+| [Рабочая область](docs/manuals/edition/screenshots/home.jpg) | Список проектов, последние обследования и текущая задача |
 | [Обзор проекта](docs/manuals/edition/screenshots/workspace-dashboard.png) | Навигация, показатели, карта сети и обследования |
 | [Инвентаризация](docs/manuals/edition/screenshots/inventory.jpg) | Последние снимки узлов, поиск и фильтры |
 | [Карточка снимка](docs/manuals/edition/screenshots/snapshot.jpg) | Данные узла, полнота сбора и результаты Windows OVAL |
