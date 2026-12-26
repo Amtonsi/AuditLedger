@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::{
     DEF, IND_DEF, SC, WIN_DEF, WIN_FACTS, XmlNode, captured_executable_roots, collected_record,
-    file_version, push_fact_item, record_binding, safe_textfile_path, snapshot_file_observation,
+    RecordedFiles, append_file_versions, push_fact_item, record_binding, safe_textfile_path,
     snapshot_variable_values,
 };
 
@@ -93,7 +93,7 @@ pub(super) fn textfilecontent_request(
 pub(super) fn merge_file(
     facts: &mut XmlNode,
     definitions: &XmlNode,
-    report: &Value,
+    files: &RecordedFiles<'_>,
     native_view: &str,
 ) {
     let Some(object) = definitions
@@ -107,10 +107,7 @@ pub(super) fn merge_file(
     if !valid_file_object(object) {
         return;
     }
-    let complete_inventory = report
-        .pointer("/software_coverage/files/status")
-        .and_then(Value::as_str)
-        == Some("complete");
+    let complete_inventory = files.complete;
     let roots = captured_executable_roots(facts, TEXT_OBJECT);
     if roots.is_empty() {
         if complete_inventory {
@@ -128,7 +125,7 @@ pub(super) fn merge_file(
     let mut unavailable = false;
     for root in &roots {
         let path = format!("{}\\thunderbird.exe", root.trim_end_matches('\\'));
-        let observation = snapshot_file_observation(report, 0, &path, complete_inventory);
+        let observation = files.observation(0, &path);
         match observation["status"].as_str() {
             Some("complete") => {
                 let directory = path.rsplit_once('\\').unwrap().0.to_owned();
@@ -136,18 +133,9 @@ pub(super) fn merge_file(
                     ("filepath".into(), path.clone()),
                     ("path".into(), directory),
                     ("filename".into(), "thunderbird.exe".into()),
-                    (
-                        "version".into(),
-                        observation["value"].as_str().unwrap_or("").to_owned(),
-                    ),
                     ("windows_view".into(), native_view.to_owned()),
                 ];
-                if let Some(product_version) = observation["product_version"]
-                    .as_str()
-                    .filter(|value| file_version(value))
-                {
-                    fields.push(("product_version".into(), product_version.into()));
-                }
+                append_file_versions(&mut fields, &observation);
                 push_fact_item(facts, &mut record, WIN_FACTS, "file_item", fields);
                 items += 1;
             }

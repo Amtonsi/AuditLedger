@@ -649,10 +649,17 @@ fn xml_node(namespace: &str, name: &str, text: &str, datatype: Option<&str>) -> 
     }
 }
 
-pub(crate) fn merge_facts(
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FactSource {
+    Collector,
+    SavedInventory,
+}
+
+fn merge_facts(
     facts: &mut XmlNode,
     plan: &[Value],
     payload: &Value,
+    source: FactSource,
 ) -> Result<Vec<Value>, AuthError> {
     let rows = payload
         .as_array()
@@ -773,7 +780,7 @@ pub(crate) fn merge_facts(
                     ]);
                 }
             } else if kind == "file" {
-                if !file_version(value) {
+                if source == FactSource::Collector && !file_version(value) {
                     outcome = "unavailable";
                 } else {
                     let path = request["path"].as_str().unwrap_or("");
@@ -784,13 +791,9 @@ pub(crate) fn merge_facts(
                         ("filepath".into(), path.into()),
                         ("path".into(), directory.into()),
                         ("filename".into(), name.into()),
-                        ("version".into(), value.into()),
                     ]);
-                    if let Some(product_version) = observation
-                        .and_then(|row| row["product_version"].as_str())
-                        .filter(|value| file_version(value))
-                    {
-                        values.push(("product_version".into(), product_version.into()));
+                    if let Some(row) = observation {
+                        append_file_versions(&mut values, row);
                     }
                 }
             } else if request["kind"] == "appxapplication" {
@@ -1041,6 +1044,7 @@ where
             &mut facts,
             &plan,
             observed.get("facts").unwrap_or(&Value::Null),
+            FactSource::Collector,
         )?;
     }
     let (result, provenance) = weblogic_materializer::recorded_results(
@@ -1121,60 +1125,104 @@ fn safe_snapshot_path(path: &str) -> bool {
     })
 }
 
-fn file_observation_from_row(row: &Value, evidence: &Value, id: usize) -> Option<Value> {
-    let row_version = row["version"].as_str().unwrap_or("");
-    let product_version = evidence["product_version"].as_str().unwrap_or("");
-    let version = if file_version(row_version) {
-        row_version
-    } else if file_version(product_version) {
-        product_version
-    } else {
-        row_version
-    };
-    if version.is_empty() {
-        return None;
-    }
-    let mut observation = json!({"id":id, "status":"complete", "value":version});
-    if file_version(product_version) {
-        observation["product_version"] = json!(product_version);
-    }
-    Some(observation)
+// A recorded path proves presence independently of its optional metadata.
+// Never replace FileVersion with the version of the product that shipped it.
+struct RecordedFile<'a> {
+    path: &'a str,
+    version: Option<&'a str>,
+    product: Option<&'a str>,
 }
 
-fn snapshot_file_observation(
-    report: &Value,
-    id: usize,
-    path: &str,
-    complete_inventory: bool,
-) -> Value {
-    let observation = report["software"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|row| row["kind"] == "file")
-        .find_map(|row| {
-            row["evidence"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .find(|item| {
-                    item["reference"]
-                        .as_str()
-                        .is_some_and(|reference| reference.eq_ignore_ascii_case(path))
-                })
-                .and_then(|evidence| file_observation_from_row(row, evidence, id))
+impl<'a> RecordedFile<'a> {
+    fn from_row(path: &'a str, row: &'a Value, evidence: &'a Value) -> Self {
+        let product = evidence["product_version"].as_str().filter(|v| file_version(v));
+        let version = row["version"].as_str().and_then(|raw| {
+            if file_version(raw) {
+                return Some(raw);
+            }
+            // Legacy .NET inventories can include a build label on FileVersion.
+            // Only accept an independently corroborated numeric prefix.
+            let (number, label) = raw.split_once(" built by: ")?;
+            (!label.trim().is_empty() && product == Some(number)).then_some(number)
         });
-    observation.unwrap_or_else(|| {
-        if complete_inventory {
+        Self { path, version, product }
+    }
+
+    fn reconcile(&mut self, other: Self) {
+        // An ambiguous field stays unknown even if a later row repeats a value.
+        self.path = self.path.min(other.path);
+        if self.version != other.version {
+            self.version = None;
+        }
+        if self.product != other.product {
+            self.product = None;
+        }
+    }
+
+    fn observation(&self, id: usize) -> Value {
+        let mut row = json!({"id":id, "status":"complete"});
+        if let Some(version) = self.version {
+            row["value"] = json!(version);
+        }
+        if let Some(product) = self.product {
+            row["product_version"] = json!(product);
+        }
+        row
+    }
+}
+
+struct RecordedFiles<'a> {
+    by_path: BTreeMap<String, RecordedFile<'a>>,
+    complete: bool,
+}
+
+impl<'a> RecordedFiles<'a> {
+    fn new(report: &'a Value) -> Self {
+        use std::collections::btree_map::Entry;
+        let mut by_path: BTreeMap<String, RecordedFile<'a>> = BTreeMap::new();
+        for row in report["software"].as_array().into_iter().flatten() {
+            if row["kind"] != "file" {
+                continue;
+            }
+            for evidence in row["evidence"].as_array().into_iter().flatten() {
+                let Some(path) = evidence["reference"].as_str().filter(|p| !p.is_empty()) else {
+                    continue;
+                };
+                let file = RecordedFile::from_row(path, row, evidence);
+                match by_path.entry(path.to_ascii_lowercase()) {
+                    Entry::Vacant(slot) => { slot.insert(file); }
+                    Entry::Occupied(mut slot) => slot.get_mut().reconcile(file),
+                }
+            }
+        }
+        Self {
+            by_path,
+            complete: report.pointer("/software_coverage/files/status")
+                .and_then(Value::as_str) == Some("complete"),
+        }
+    }
+
+    fn observation(&self, id: usize, path: &str) -> Value {
+        if let Some(file) = self.by_path.get(&path.to_ascii_lowercase()) {
+            file.observation(id)
+        } else if self.complete {
             json!({"id":id, "status":"absent"})
         } else {
             json!({"id":id, "status":"unavailable"})
         }
-    })
+    }
+}
+
+fn append_file_versions(fields: &mut Vec<(String, String)>, observation: &Value) {
+    for (key, name) in [("value", "version"), ("product_version", "product_version")] {
+        if let Some(value) = observation[key].as_str().filter(|v| file_version(v)) {
+            fields.push((name.into(), value.into()));
+        }
+    }
 }
 
 fn snapshot_file_pattern_observations(
-    report: &Value,
+    files: &RecordedFiles<'_>,
     root: &str,
     filename: &str,
     path_pattern: bool,
@@ -1185,51 +1233,42 @@ fn snapshot_file_pattern_observations(
     let filename_regex = filename_pattern.then(|| Regex::new(filename).ok()).flatten();
     let root = root.trim_end_matches('\\');
     let mut collected = BTreeMap::new();
-    for row in report["software"].as_array().into_iter().flatten() {
-        if row["kind"] != "file" {
+    for file in files.by_path.values() {
+        let reference = file.path;
+        if !safe_snapshot_path(reference) {
             continue;
         }
-        for evidence in row["evidence"].as_array().into_iter().flatten() {
-            let Some(reference) = evidence["reference"].as_str() else {
-                continue;
-            };
-            if !safe_snapshot_path(reference) {
-                continue;
-            }
-            let Some((directory, name)) = reference.rsplit_once('\\') else {
-                continue;
-            };
-            let path_matches = if recurse_depth != 0 {
-                directory.len() > root.len()
-                    && directory[..root.len()].eq_ignore_ascii_case(root)
-                    && directory[root.len()..].starts_with('\\')
-                    && {
-                        let depth = directory[root.len()..]
-                            .trim_start_matches('\\')
-                            .split('\\')
-                            .count();
-                        recurse_depth == -1 || depth <= recurse_depth as usize
-                    }
-            } else if let Some(expression) = &path_regex {
-                expression.is_match(directory).unwrap_or(false)
-            } else {
-                directory.eq_ignore_ascii_case(root)
-            };
-            if !path_matches {
-                continue;
-            }
-            let filename_matches = if let Some(expression) = &filename_regex {
-                expression.is_match(name).unwrap_or(false)
-            } else {
-                name.eq_ignore_ascii_case(filename)
-            };
-            if !filename_matches {
-                continue;
-            }
-            if let Some(observation) = file_observation_from_row(row, evidence, 0) {
-                collected.entry(reference.to_owned()).or_insert(observation);
-            }
+        let Some((directory, name)) = reference.rsplit_once('\\') else {
+            continue;
+        };
+        let path_matches = if recurse_depth != 0 {
+            directory.len() > root.len()
+                && directory[..root.len()].eq_ignore_ascii_case(root)
+                && directory[root.len()..].starts_with('\\')
+                && {
+                    let depth = directory[root.len()..]
+                        .trim_start_matches('\\')
+                        .split('\\')
+                        .count();
+                    recurse_depth == -1 || depth <= recurse_depth as usize
+                }
+        } else if let Some(expression) = &path_regex {
+            expression.is_match(directory).unwrap_or(false)
+        } else {
+            directory.eq_ignore_ascii_case(root)
+        };
+        if !path_matches {
+            continue;
         }
+        let filename_matches = if let Some(expression) = &filename_regex {
+            expression.is_match(name).unwrap_or(false)
+        } else {
+            name.eq_ignore_ascii_case(filename)
+        };
+        if !filename_matches {
+            continue;
+        }
+        collected.insert(reference.to_owned(), file.observation(0));
     }
     collected.into_iter().collect()
 }
@@ -1345,8 +1384,7 @@ fn variable_file_request(object: &XmlNode, native_view: &str) -> Option<Variable
 fn merge_snapshot_variable_files(
     facts: &mut XmlNode,
     definitions: &XmlNode,
-    report: &Value,
-    complete_inventory: bool,
+    files: &RecordedFiles<'_>,
     native_view: &str,
     observations: &BTreeMap<String, (Value, Value)>,
 ) {
@@ -1378,7 +1416,7 @@ fn merge_snapshot_variable_files(
             let mut collected = BTreeMap::new();
             if request.path_pattern || request.filename_pattern || request.recurse_depth != 0 {
                 for (path, observation) in snapshot_file_pattern_observations(
-                    report,
+                    files,
                     root,
                     &request.filename,
                     request.path_pattern,
@@ -1397,7 +1435,7 @@ fn merge_snapshot_variable_files(
                     unavailable = true;
                     break;
                 }
-                let observation = snapshot_file_observation(report, 0, &path, complete_inventory);
+                let observation = files.observation(0, &path);
                 if observation["status"] == "unavailable" {
                     unavailable = true;
                     break;
@@ -1409,7 +1447,7 @@ fn merge_snapshot_variable_files(
             instances.push((root, collected));
         }
         if unavailable
-            || instances.iter().all(|(_, collected)| collected.is_empty()) && !complete_inventory
+            || instances.iter().all(|(_, collected)| collected.is_empty()) && !files.complete
             || facts
                 .child(SC, "collected_objects")
                 .into_iter()
@@ -1440,18 +1478,9 @@ fn merge_snapshot_variable_files(
                     ("filepath".into(), path),
                     ("path".into(), directory),
                     ("filename".into(), name),
-                    (
-                        "version".into(),
-                        observation["value"].as_str().unwrap_or("").to_owned(),
-                    ),
                     ("windows_view".into(), request.view.clone()),
                 ];
-                if let Some(product_version) = observation["product_version"]
-                    .as_str()
-                    .filter(|value| file_version(value))
-                {
-                    fields.push(("product_version".into(), product_version.into()));
-                }
+                append_file_versions(&mut fields, &observation);
                 push_fact_item(facts, &mut record, WIN_FACTS, "file_item", fields);
             }
             facts
@@ -1865,18 +1894,28 @@ fn snapshot_appx_observation(
     name: &str,
     complete_inventory: bool,
 ) -> Value {
-    let version = report["software"]
+    // The scalar representation must not turn a listed package into an
+    // absence, or choose a version by the order of the inventory rows.
+    let mut version = None;
+    for row in report["software"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|row| matches!(row["kind"].as_str(), Some("appx" | "framework")))
-        .find(|row| {
+        .filter(|row| {
             row["name"]
                 .as_str()
                 .is_some_and(|saved| saved.eq_ignore_ascii_case(name))
         })
-        .and_then(|row| row["version"].as_str())
-        .filter(|value| !value.is_empty());
+    {
+        let Some(value) = row["version"].as_str().map(str::trim).filter(|v| !v.is_empty()) else {
+            return json!({"id":id, "status":"unavailable"});
+        };
+        if version.is_some_and(|saved| saved != value) {
+            return json!({"id":id, "status":"unavailable"});
+        }
+        version = Some(value);
+    }
     if let Some(version) = version {
         json!({"id":id, "status":"complete", "value":version})
     } else if complete_inventory {
@@ -4654,13 +4693,10 @@ fn captured_executable_roots(facts: &XmlNode, identifier: &str) -> Vec<String> {
 fn merge_snapshot_firefox_files(
     facts: &mut XmlNode,
     definitions: &XmlNode,
-    report: &Value,
+    files: &RecordedFiles<'_>,
     native_view: &str,
 ) {
-    let complete_inventory = report
-        .pointer("/software_coverage/files/status")
-        .and_then(Value::as_str)
-        == Some("complete");
+    let complete_inventory = files.complete;
     for object in definitions
         .child(DEF, "objects")
         .into_iter()
@@ -4686,7 +4722,7 @@ fn merge_snapshot_firefox_files(
         let mut unavailable = false;
         for root in &roots {
             let path = format!("{}\\firefox.exe", root.trim_end_matches('\\'));
-            let observation = snapshot_file_observation(report, 0, &path, complete_inventory);
+            let observation = files.observation(0, &path);
             match observation["status"].as_str() {
                 Some("complete") => {
                     let directory = path.rsplit_once('\\').unwrap().0.to_owned();
@@ -4694,18 +4730,9 @@ fn merge_snapshot_firefox_files(
                         ("filepath".into(), path.clone()),
                         ("path".into(), directory),
                         ("filename".into(), "firefox.exe".into()),
-                        (
-                            "version".into(),
-                            observation["value"].as_str().unwrap_or("").to_owned(),
-                        ),
                         ("windows_view".into(), native_view.to_owned()),
                     ];
-                    if let Some(product_version) = observation["product_version"]
-                        .as_str()
-                        .filter(|value| file_version(value))
-                    {
-                        fields.push(("product_version".into(), product_version.into()));
-                    }
+                    append_file_versions(&mut fields, &observation);
                     push_fact_item(facts, &mut record, WIN_FACTS, "file_item", fields);
                     items += 1;
                 }
@@ -5088,10 +5115,7 @@ fn snapshot_facts(
             ..Default::default()
         },
     ]);
-    let complete_inventory = report
-        .pointer("/software_coverage/files/status")
-        .and_then(Value::as_str)
-        == Some("complete");
+    let files = RecordedFiles::new(report);
     let complete_registry = report
         .pointer("/software_coverage/registry/status")
         .and_then(Value::as_str)
@@ -5135,12 +5159,7 @@ fn snapshot_facts(
             let Some(mut request) = request else { continue };
             let id = plan.len();
             let observation = if request["kind"] == "file" {
-                snapshot_file_observation(
-                    report,
-                    id,
-                    request["path"].as_str().unwrap_or(""),
-                    complete_inventory,
-                )
+                files.observation(id, request["path"].as_str().unwrap_or(""))
             } else if request["kind"] == "registry" && request["name"] == "" {
                 let name = (request["key_only"] != true).then_some("");
                 recorded_registry_observation(
@@ -5212,7 +5231,7 @@ fn snapshot_facts(
             )
         })
         .collect::<BTreeMap<_, _>>();
-    merge_facts(&mut facts, &plan, &json!(observations))?;
+    merge_facts(&mut facts, &plan, &json!(observations), FactSource::SavedInventory)?;
     snapshot_sets::save_registry_sets(&facts, definitions, &mut saved, true)?;
     merge_snapshot_variable_registry(
         &mut facts,
@@ -5225,14 +5244,7 @@ fn snapshot_facts(
         &mut saved,
     );
     snapshot_sets::save_registry_sets(&facts, definitions, &mut saved, true)?;
-    merge_snapshot_variable_files(
-        &mut facts,
-        definitions,
-        report,
-        complete_inventory,
-        native_view,
-        &saved,
-    );
+    merge_snapshot_variable_files(&mut facts, definitions, &files, native_view, &saved);
     composer_materializer::merge(&mut facts, definitions, report, native_view);
     weblogic_materializer::merge(&mut facts, definitions, report, native_view, &registry);
     merge_snapshot_appx_cmdlet(&mut facts, definitions, report);
@@ -5258,8 +5270,8 @@ fn snapshot_facts(
         &mut saved,
         native_view,
     );
-    thunderbird_esr_materializer::merge_file(&mut facts, definitions, report, native_view);
-    merge_snapshot_firefox_files(&mut facts, definitions, report, native_view);
+    thunderbird_esr_materializer::merge_file(&mut facts, definitions, &files, native_view);
+    merge_snapshot_firefox_files(&mut facts, definitions, &files, native_view);
     // Preserve explicit observations from specialized collectors. Resolve
     // filtered selections before the variables that consume their item keys.
     snapshot_sets::display_names(&mut facts, definitions, report, native_view);
@@ -5271,9 +5283,7 @@ fn snapshot_facts(
         );
         snapshot_sets::derive(&mut facts, definitions)?;
         snapshot_sets::save_registry_sets(&facts, definitions, &mut saved, false)?;
-        merge_snapshot_variable_files(
-            &mut facts, definitions, report, complete_inventory, native_view, &saved,
-        );
+        merge_snapshot_variable_files(&mut facts, definitions, &files, native_view, &saved);
         snapshot_sets::derive(&mut facts, definitions)?;
     }
     let text_values = collected_text_values(definitions, &facts);
@@ -6507,6 +6517,35 @@ mod tests {
     }
 
     #[test]
+    fn scalar_appx_observation_keeps_missing_and_conflicting_versions_unresolved() {
+        let observe = |rows: Value, complete: bool| {
+            super::snapshot_appx_observation(&json!({"software":rows}), 7, "Sample.App", complete)
+        };
+        let present = json!({"name":"Sample.App", "kind":"appx", "version":"1.2.0"});
+        let copy = json!({"name":"sample.app", "kind":"framework", "version":"1.2.0"});
+        let other = json!({"name":"Other", "kind":"appx", "version":"7.0"});
+        for complete in [true, false] {
+            for value in [Value::Null, json!(""), json!("   "), json!("2.0.0")] {
+                let ambiguous = json!({"name":"sample.app", "kind":"framework", "version":value});
+                for rows in [json!([ambiguous, present]), json!([present, ambiguous])] {
+                    assert_eq!(observe(rows, complete), json!({"id":7, "status":"unavailable"}));
+                }
+                if value != "2.0.0" {
+                    assert_eq!(observe(json!([ambiguous]), complete)["status"], "unavailable");
+                }
+            }
+            assert_eq!(
+                observe(json!([other, copy, present]), complete),
+                json!({"id":7, "status":"complete", "value":"1.2.0"})
+            );
+            assert_eq!(
+                observe(json!([other]), complete)["status"],
+                if complete { "absent" } else { "unavailable" }
+            );
+        }
+    }
+
+    #[test]
     fn appx_cmdlet_coverage_never_turns_partial_inventory_into_absence() {
         let definitions = super::fixture::appx_cmdlet_definitions();
         for status in ["partial", "unavailable"] {
@@ -6892,9 +6931,21 @@ mod tests {
             ).unwrap();
             let timestamp = super::collection_timestamp(report).unwrap_or("1970-01-01T00:00:00Z");
             let facts = super::snapshot_facts(report, &definitions, timestamp).unwrap();
-            let (xml, _) = super::weblogic_materializer::recorded_results(
-                &facts, &definitions, "AuditLedger Windows OVAL", None,
+            // Keep the normal 32-row evidence budget in user-facing reports.
+            // The offline verifier needs the full index of already evaluated tests.
+            let adapted = super::weblogic_materializer::adapted_documents(&definitions, &facts);
+            let (defs, input) = adapted.as_ref().map(|(d, f)| (d, f)).unwrap_or((&definitions, &facts));
+            let engine = super::Evaluation::new(defs, input).unwrap();
+            let (xml, _) = super::oval_evaluator::recorded_results_for(
+                &engine, "AuditLedger Windows OVAL", None,
             ).unwrap();
+            let trace = engine.tested_outcomes();
+            let mut flags = Vec::new();
+            if let Some(collected) = input.child(super::SC, "collected_objects") {
+                for row in collected.children(super::SC, "object") {
+                    flags.push([row.attribute("id"), row.attribute("version"), row.attribute("flag")]);
+                }
+            }
             let current = super::oval::parse(&xml, Some(rules)).unwrap();
             let coverage = super::oval_evaluator::coverage(&definitions, &facts);
             let mut rows = Vec::new();
@@ -6906,6 +6957,7 @@ mod tests {
             json!({
                 "rules_sha256":super::sha256(rules),
                 "definitions":rows,
+                "trace":trace, "object_flags":flags,
                 "coverage":{"available":coverage["available"],"incomplete":coverage["incomplete"],
                             "missing":coverage["missing"],"diagnostics":coverage["diagnostics"]},
                 "registry_views":super::RecordedRegistry::new(report).summary(),
@@ -6916,6 +6968,9 @@ mod tests {
         let observed = replay(&sample, &rules);
         assert_eq!(observed["definitions"][0], json!([DEFINITION, "1", "1", "true"]));
         assert!(!observed.to_string().contains("example"));
+        let trace = observed["trace"].as_object().unwrap();
+        assert_eq!(trace.len(), 1);
+        assert_eq!(trace.values().next().unwrap()[0], "true");
         sample["revision"] = json!(4000);
         assert_eq!(replay(&sample, &rules)["definitions"][0][3], "false");
 
@@ -7069,6 +7124,104 @@ mod tests {
         let missing_report = super::fixture::snapshot();
         let missing = super::snapshot_facts(&missing_report, &definitions, "2026-01-01T00:00:00Z").unwrap();
         assert!(object_flag(&missing).is_none(), "missing native fact must not become absent");
+    }
+
+    fn recorded_file_outcome(report: &Value, field: Option<&str>) -> super::Outcome {
+        let (_, xml) = fixture("file", r"C:\Windows\System32\example.dll");
+        let rules = String::from_utf8(xml).unwrap();
+        let rules = if let Some(name) = field {
+            rules.replace("w:version", &format!("w:{name}"))
+        } else {
+            rules.replace(r#"<w:state state_ref="oval:fixture:ste:1"/>"#, "")
+        };
+        let definitions = super::oval::document(
+            rules.as_bytes(), super::oval::MAX_DEFINITIONS_FILE, "file metadata",
+        ).unwrap();
+        let facts = super::snapshot_facts(report, &definitions, "2026-01-01T00:00:00Z").unwrap();
+        let engine = super::Evaluation::new(&definitions, &facts).unwrap();
+        engine.test("oval:fixture:tst:1").0
+    }
+
+    fn file_row(version: &str, product: &str) -> Value {
+        json!({
+            "kind":"file", "name":"Example", "version":version,
+            "evidence":[{"source":"files", "reference":r"C:\Windows\System32\example.dll",
+                         "product_version":product}]
+        })
+    }
+
+    #[test]
+    fn saved_path_without_version_proves_presence_only() {
+        use super::Outcome::{False, True, Unknown};
+        let mut report = super::fixture::snapshot();
+        report["software_coverage"] = json!({"files":{"status":"complete"}});
+        report["software"] = json!([]);
+        assert_eq!(recorded_file_outcome(&report, None), False);
+        report["software_coverage"]["files"]["status"] = json!("partial");
+        assert_eq!(recorded_file_outcome(&report, None), Unknown);
+        for status in ["complete", "partial"] {
+            report["software_coverage"]["files"]["status"] = json!(status);
+            for (version, product, wanted_file, wanted_product) in [
+                ("", "", Unknown, Unknown),
+                ("", "1.0", Unknown, True),
+                ("1.2 descriptive edition", "1.0", Unknown, True),
+                ("1.2 built by: EXAMPLE", "9.0", Unknown, True),
+                ("1.2 built by: EXAMPLE", "1.2", True, True),
+                ("10.0.19045.2008", "1.0", False, True),
+                ("0", "", True, Unknown),
+            ] {
+                report["software"] = json!([file_row(version, product)]);
+                assert_eq!(recorded_file_outcome(&report, None), True, "{version} {status}");
+                assert_eq!(recorded_file_outcome(&report, Some("version")), wanted_file, "{version}");
+                assert_eq!(recorded_file_outcome(&report, Some("product_version")), wanted_product);
+            }
+        }
+    }
+
+    #[test]
+    fn conflicting_file_metadata_is_unresolved_per_field_and_order_independent() {
+        use super::Outcome::{True, Unknown};
+        let mut report = super::fixture::snapshot();
+        report["software_coverage"] = json!({"files":{"status":"complete"}});
+        for (v, p, file_result, product_result) in [
+            ("1", "2", True, True),
+            ("2", "2", Unknown, True),
+            ("1", "3", True, Unknown),
+            ("", "3", Unknown, Unknown),
+        ] {
+            let a = file_row("1", "2");
+            let mut b = file_row(v, p);
+            b["evidence"][0]["reference"] = json!(r"c:\WINDOWS\system32\EXAMPLE.dll");
+            for rows in [json!([a, b, a]), json!([b, a, a])] {
+                report["software"] = rows;
+                assert_eq!(recorded_file_outcome(&report, None), True);
+                assert_eq!(recorded_file_outcome(&report, Some("version")), file_result);
+                assert_eq!(recorded_file_outcome(&report, Some("product_version")), product_result);
+                let files = super::RecordedFiles::new(&report);
+                let matches = super::snapshot_file_pattern_observations(
+                    &files, r"C:\Windows\System32", r"(?i)^example\.dll$", false, true, 0,
+                );
+                assert_eq!(matches.len(), 1);
+                assert_eq!(matches[0].1, files.observation(0, r"C:\Windows\System32\example.dll"));
+            }
+        }
+    }
+
+    #[test]
+    fn collector_without_a_value_does_not_prove_file_presence() {
+        let (xml, _) = fixture("file", r"C:\Windows\System32\example.dll");
+        let mut facts = super::oval::document(
+            &xml, super::oval::MAX_DEFINITIONS_FILE, "file metadata",
+        ).unwrap();
+        let plan = [json!({
+            "kind":"file", "id":0, "object":"oval:fixture:obj:1", "version":"1",
+            "path":r"C:\Windows\System32\example.dll", "view":"64_bit"
+        })];
+        let evidence = super::merge_facts(
+            &mut facts, &plan, &json!([{"id":0,"status":"complete","product_version":"2"}]),
+            super::FactSource::Collector,
+        ).unwrap();
+        assert_eq!(evidence[0]["status"], "unavailable");
     }
 
     #[test]

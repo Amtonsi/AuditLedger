@@ -591,12 +591,20 @@ fn fields(namespace: &str, kind: &str) -> Option<&'static [&'static str]> {
     }
 }
 
+// OVAL SC EntityAttributeGroup masks collected data, never the matching definition.
+fn masked(entity: &XmlNode) -> bool {
+    entity.attributes.get("mask").is_some_and(|flag| !matches!(flag.trim(), "false" | "0"))
+}
+
 fn defender_platform_version(wanted: &XmlNode, item: &XmlNode, record: &XmlNode) -> XmlNode {
     let has_version = wanted.children.iter().any(|field| {
         field.is(DEF, "field")
             && field.attribute("name") == "version"
             && field.attribute("datatype") == "version"
     });
+    if !has_version || masked(record) || record.children.len() != 1 {
+        return record.clone();
+    }
     let verb = item
         .child(WIN_FACTS, "verb")
         .map(|node| node.text.as_str())
@@ -609,15 +617,17 @@ fn defender_platform_version(wanted: &XmlNode, item: &XmlNode, record: &XmlNode)
         .child(WIN_FACTS, "select")
         .map(|node| node.children(SC, "field").collect::<Vec<_>>())
         .unwrap_or_default();
-    let exact_selection = selected.len() == 1
+    let hidden = ["verb", "noun", "select"]
+        .iter()
+        .any(|name| item.child(WIN_FACTS, name).is_some_and(masked))
+        || selected.iter().any(|node| masked(node));
+    let exact_selection = !hidden && selected.len() == 1
         && selected[0].attribute("name") == "property"
         && selected[0].text.eq_ignore_ascii_case("amproductversion")
         && matches!(selected[0].attribute("status"), "" | "exists");
-    if !has_version
-        || !verb.eq_ignore_ascii_case("get")
+    if !hidden && (!verb.eq_ignore_ascii_case("get")
         || !noun.eq_ignore_ascii_case("mpcomputerstatus")
-        || !exact_selection
-        || record.children.len() != 1
+        || !exact_selection)
     {
         return record.clone();
     }
@@ -631,6 +641,10 @@ fn defender_platform_version(wanted: &XmlNode, item: &XmlNode, record: &XmlNode)
     let mut normalized = record.clone();
     let mut alias = observed.clone();
     alias.attributes.insert("name".into(), "version".into());
+    if hidden || masked(observed) {
+        alias.attributes.insert("mask".into(), "true".into());
+        alias.text.clear();
+    }
     normalized.children.push(alias);
     normalized
 }
@@ -652,6 +666,8 @@ fn union_flag(left: &str, right: &str) -> Option<&'static str> {
     })
 }
 
+type VariableValues = Result<Vec<String>, Outcome>;
+
 pub(crate) struct Evaluation<'a> {
     pub definitions: BTreeMap<String, &'a XmlNode>,
     pub(crate) tests: BTreeMap<String, &'a XmlNode>,
@@ -659,7 +675,7 @@ pub(crate) struct Evaluation<'a> {
     pub(crate) states: BTreeMap<String, &'a XmlNode>,
     variables: BTreeMap<String, &'a XmlNode>,
     patterns: LastPattern,
-    variable_cache: RefCell<BTreeMap<String, Vec<String>>>,
+    variable_cache: RefCell<BTreeMap<String, VariableValues>>,
     collected: BTreeMap<(String, String), &'a XmlNode>,
     pub(crate) other_instances: BTreeSet<String>,
     items: BTreeMap<String, &'a XmlNode>,
@@ -711,6 +727,16 @@ impl<'a> Evaluation<'a> {
         definitions
             .child(DEF, "tests")
             .is_some_and(|tests| tests.children.iter().any(|test| test.namespace == WIN_DEF))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tested_outcomes(&self) -> BTreeMap<String, [&'static str; 2]> {
+        // Only cached decisions. Do not evaluate extra tests for diagnostics.
+        self.test_cache
+            .borrow()
+            .iter()
+            .map(|(id, (status, reason))| (id.clone(), [status.as_str(), *reason]))
+            .collect()
     }
 
     pub(crate) fn test(&self, identifier: &str) -> (Outcome, &'static str) {
@@ -900,17 +926,23 @@ impl<'a> Evaluation<'a> {
             } else {
                 None
             };
-            let binding_matches = variable.is_some_and(|variable| {
-                present.iter().all(|row| {
-                    let values = row
-                        .children(IND_FACTS, "var_ref")
-                        .filter(|field| matches!(field.attribute("status"), "" | "exists"))
-                        .map(|field| field.text.as_str())
-                        .collect::<Vec<_>>();
-                    values == [variable]
-                })
-            });
-            if variable.is_none() || self.other_instances.contains(object_ref) || !binding_matches {
+            for row in &present {
+                let bindings = row.children(IND_FACTS, "var_ref").collect::<Vec<_>>();
+                if bindings.iter().any(|field| field.attribute("status") == "error") {
+                    return (Outcome::Error, "variable_binding");
+                }
+                if bindings.iter().any(|field| masked(field)) {
+                    return (Outcome::Unknown, "variable_binding");
+                }
+                let values = bindings.iter()
+                    .filter(|field| matches!(field.attribute("status"), "" | "exists"))
+                    .map(|field| field.text.as_str())
+                    .collect::<Vec<_>>();
+                if !variable.is_some_and(|id| values == [id]) {
+                    return (Outcome::Unknown, "variable_binding");
+                }
+            }
+            if variable.is_none_or(str::is_empty) || self.other_instances.contains(object_ref) {
                 return (Outcome::Unknown, "variable_binding");
             }
         }
@@ -987,7 +1019,7 @@ impl<'a> Evaluation<'a> {
         )
     }
 
-    fn string_variable(&self, identifier: &str) -> Vec<String> {
+    fn string_variable(&self, identifier: &str) -> VariableValues {
         if let Some(values) = self.variable_cache.borrow().get(identifier).cloned() {
             return values;
         }
@@ -998,13 +1030,13 @@ impl<'a> Evaluation<'a> {
         values
     }
 
-    fn registry_component_values(&self, component: &XmlNode) -> Vec<String> {
+    fn registry_component_values(&self, component: &XmlNode) -> VariableValues {
         if !component.is(DEF, "object_component")
             || !component.children.is_empty()
             || component.attributes.len() != 2
             || component.attribute("item_field") != "value"
         {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let identifier = component.attribute("object_ref");
         if self.other_instances.contains(identifier)
@@ -1016,26 +1048,34 @@ impl<'a> Evaluation<'a> {
                         .all(|node| node.attribute("var_ref").is_empty())
             })
         {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let key = (identifier.to_owned(), "1".to_owned());
         let Some(record) = self.collected.get(&key).copied() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         if record.attribute("flag") != "complete" {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut values = Vec::new();
         for reference in record.children(SC, "reference") {
             let Some(item) = self.items.get(reference.attribute("item_ref")).copied() else {
-                return Vec::new();
+                return Ok(Vec::new());
             };
             if !item.is(WIN_FACTS, "registry_item")
                 || !matches!(item.attribute("status"), "" | "exists")
             {
-                return Vec::new();
+                return Ok(Vec::new());
             }
             for value in item.children(WIN_FACTS, "value") {
+                // A hidden component cannot be omitted from unique or concatenated as "".
+                if masked(value) {
+                    return Err(if value.attribute("status") == "error" {
+                        Outcome::Error
+                    } else {
+                        Outcome::Unknown
+                    });
+                }
                 if matches!(value.attribute("status"), "" | "exists")
                     && value.children.is_empty()
                     && value.text.len() <= 2048
@@ -1045,11 +1085,7 @@ impl<'a> Evaluation<'a> {
                 }
             }
         }
-        if values.len() <= 128 {
-            values
-        } else {
-            Vec::new()
-        }
+        Ok(if values.len() <= 128 { values } else { Vec::new() })
     }
 
     fn string_variable_at(
@@ -1057,16 +1093,16 @@ impl<'a> Evaluation<'a> {
         identifier: &str,
         path: &mut Vec<String>,
         budget: &mut usize,
-    ) -> Vec<String> {
+    ) -> VariableValues {
         if path.iter().any(|item| item == identifier) || path.len() >= 16 || *budget == 0 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         *budget -= 1;
         let Some(variable) = self.variables.get(identifier).copied() else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         if variable.attribute("datatype") != "string" {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let nodes = variable
             .children
@@ -1082,14 +1118,14 @@ impl<'a> Evaluation<'a> {
                 .iter()
                 .map(|node| node.text.clone())
                 .collect::<Vec<_>>();
-            return if values.len() <= 128 && values.iter().all(|value| value.len() <= 2048) {
+            return Ok(if values.len() <= 128 && values.iter().all(|value| value.len() <= 2048) {
                 values
             } else {
                 Vec::new()
-            };
+            });
         }
         if !variable.is(DEF, "local_variable") || nodes.len() != 1 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         if nodes[0].is(DEF, "unique")
             && !nodes[0].children.is_empty()
@@ -1098,21 +1134,21 @@ impl<'a> Evaluation<'a> {
             path.push(identifier.to_owned());
             let mut values = Vec::new();
             for node in &nodes[0].children {
-                for value in self.registry_component_values(node) {
+                for value in self.registry_component_values(node)? {
                     if !values.contains(&value) {
                         values.push(value);
                     }
                 }
             }
             path.pop();
-            return if !values.is_empty() && values.len() <= 128 {
+            return Ok(if !values.is_empty() && values.len() <= 128 {
                 values
             } else {
                 Vec::new()
-            };
+            });
         }
         if !nodes[0].is(DEF, "concat") || nodes[0].children.len() > 16 {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         path.push(identifier.to_owned());
         let mut parts = Vec::new();
@@ -1128,12 +1164,12 @@ impl<'a> Evaluation<'a> {
                 && node.attributes.len() == 1
                 && !node.attribute("var_ref").is_empty()
             {
-                parts.push(self.string_variable_at(node.attribute("var_ref"), path, budget));
+                parts.push(self.string_variable_at(node.attribute("var_ref"), path, budget)?);
             } else if node.is(DEF, "object_component") {
-                parts.push(self.registry_component_values(node));
+                parts.push(self.registry_component_values(node)?);
             } else {
                 path.pop();
-                return Vec::new();
+                return Ok(Vec::new());
             }
         }
         path.pop();
@@ -1149,7 +1185,7 @@ impl<'a> Evaluation<'a> {
                 .sum::<usize>()
                 > 2048
         {
-            return Vec::new();
+            return Ok(Vec::new());
         }
         let mut values = vec![String::new()];
         for part in parts {
@@ -1161,7 +1197,7 @@ impl<'a> Evaluation<'a> {
             }
             values = combined;
         }
-        values
+        Ok(values)
     }
 
     /// Reuse the result evaluator's set rules without evaluating a test.
@@ -1588,7 +1624,13 @@ impl<'a> Evaluation<'a> {
             let reference = if filtering { wanted.attribute("var_ref") } else { "" };
             let mut choices = vec![wanted.clone()];
             if !reference.is_empty() {
-                let literals = self.string_variable(reference);
+                let literals = match self.string_variable(reference) {
+                    Ok(values) => values,
+                    Err(status) => {
+                        dimensions.push(status);
+                        continue;
+                    }
+                };
                 if literals.is_empty()
                     || !matches!(wanted.attribute("datatype"), "" | "string")
                     || !wanted.children.is_empty()
@@ -1619,7 +1661,7 @@ impl<'a> Evaluation<'a> {
                                 registry_value || text_capture || variable_value || cmdlet,
                                 registry_value
                                     && item.child(facts_ns, "type").is_some_and(|node| {
-                                        matches!(node.text.as_str(), "reg_dword" | "reg_qword")
+                                        !masked(node) && matches!(node.text.as_str(), "reg_dword" | "reg_qword")
                                     }),
                                 filtering
                                     || cmdlet
@@ -1698,7 +1740,13 @@ impl<'a> Evaluation<'a> {
             let reference = field.attribute("var_ref");
             let mut choices = vec![field.clone()];
             if !reference.is_empty() {
-                let literals = self.string_variable(reference);
+                let literals = match self.string_variable(reference) {
+                    Ok(values) => values,
+                    Err(status) => {
+                        results.push(status);
+                        continue;
+                    }
+                };
                 if literals.is_empty()
                     || !matches!(field.attribute("datatype"), "" | "string")
                     || !field.children.is_empty()
@@ -1793,7 +1841,9 @@ impl<'a> Evaluation<'a> {
         if status == "error" {
             return Outcome::Error;
         }
+        // The parent's mask takes precedence over any child field's mask.
         if !status.is_empty() && status != "exists"
+            || masked(actual)
             || matches!(
                 actual
                     .attributes
@@ -2618,11 +2668,127 @@ mod tests {
             .replace("<value datatype=\"version\">10.0.19045.2006</value>",
                 "<var_ref>oval:fixture:var:1</var_ref><value>10.0.19045.2006</value>");
         assert_eq!(evaluate(&facts, &rules), Outcome::True);
+        for field in ["var_ref", "value"] {
+            let hidden = facts.replace(&format!("<{field}>"), &format!(r#"<{field} mask="1">"#));
+            assert_eq!(evaluate(&hidden, &rules), Outcome::Unknown);
+            let failed = hidden.replace(r#"mask="1""#, r#"mask="1" status="error""#);
+            assert_eq!(evaluate(&failed, &rules), Outcome::Error);
+        }
         let facts = facts.replace(
             "<var_ref>oval:fixture:var:1</var_ref><value>",
             "<var_ref>oval:fixture:var:2</var_ref><value>",
         );
         assert_eq!(evaluate(&facts, &rules), Outcome::Unknown);
+    }
+
+    #[test]
+    fn masked_value_is_distinct_from_an_empty_string_or_an_absent_item() {
+        for operation in ["equals", "not equal"] {
+            for expected in ["", "expected"] {
+                let (facts, rules) = fixture(
+                    "registry",
+                    "value",
+                    Some(expected),
+                    Some(""),
+                    Options {
+                        operation,
+                        definition_ns: WIN_DEF,
+                        facts_ns: WIN_FACTS,
+                        ..Options::default()
+                    },
+                );
+                let clear = if expected.is_empty() == (operation == "equals") {
+                    Outcome::True
+                } else {
+                    Outcome::False
+                };
+                let rules = rules.replace("<value operation=", r#"<value mask="true" operation="#);
+                assert_eq!(evaluate(&facts, &rules), clear);
+                for (flag, result) in [
+                    ("true", Outcome::Unknown),
+                    ("1", Outcome::Unknown),
+                    ("false", clear),
+                    ("0", clear),
+                ] {
+                    let marked = facts.replace("<value ", &format!(r#"<value mask="{flag}" "#));
+                    assert_eq!(evaluate(&marked, &rules), result);
+                }
+                let hidden = facts.replace("<value ", r#"<value mask="true" "#);
+                let failed = hidden.replace("<value ", r#"<value status="error" "#);
+                assert_eq!(evaluate(&failed, &rules), Outcome::Error);
+                let existence = rules.replace(r#"<state state_ref="oval:fixture:ste:1"/>"#, "");
+                assert_eq!(evaluate(&hidden, &existence), Outcome::True);
+            }
+        }
+    }
+
+    #[test]
+    fn masked_filter_cannot_include_or_exclude_an_item() {
+        for action in ["include", "exclude"] {
+            for variable in [false, true] {
+                let (facts, rules) = set_fixture(action, variable);
+                let hidden = facts.replace("<company>", r#"<company mask="1">"#);
+                assert_eq!(evaluate(&hidden, &rules), Outcome::Unknown);
+            }
+        }
+    }
+
+    #[test]
+    fn masked_registry_components_cannot_form_a_partial_variable() {
+        let (facts, rules) = fixture(
+            "registry",
+            "value",
+            Some("visible"),
+            Some("visible"),
+            Options {
+                definition_ns: WIN_DEF,
+                facts_ns: WIN_FACTS,
+                ..Options::default()
+            },
+        );
+        let rules = rules.replace(
+            "</oval_definitions>",
+            r#"<variables>
+                <local_variable id="oval:fixture:var:1" version="1" datatype="string">
+                    <unique><object_component object_ref="oval:fixture:obj:1" item_field="value"/></unique>
+                </local_variable>
+                <local_variable id="oval:fixture:var:2" version="1" datatype="string">
+                    <concat><literal_component>x</literal_component><variable_component var_ref="oval:fixture:var:1"/></concat>
+                </local_variable>
+                <local_variable id="oval:fixture:var:3" version="1" datatype="string">
+                    <concat><literal_component>x</literal_component><object_component object_ref="oval:fixture:obj:1" item_field="value"/></concat>
+                </local_variable>
+            </variables></oval_definitions>"#,
+        );
+        let rules = crate::oval::document(
+            rules.as_bytes(),
+            crate::oval::MAX_DEFINITIONS_FILE,
+            "rules",
+        ).unwrap();
+        for (flags, failure) in [
+            (r#"mask="0""#, None),
+            (r#"mask="true""#, Some(Outcome::Unknown)),
+            (r#"mask="1" status="error""#, Some(Outcome::Error)),
+        ] {
+            let facts = facts.replace(
+                "</registry_item>",
+                &format!("<value {flags}>extra</value></registry_item>"),
+            );
+            let facts = crate::oval::document(
+                facts.as_bytes(),
+                crate::oval::MAX_RESULTS_FILE,
+                "facts",
+            ).unwrap();
+            let engine = Evaluation::new(&rules, &facts).unwrap();
+            for (id, prefix) in [(1, ""), (2, "x"), (3, "x")] {
+                let values = engine.string_variable(&format!("oval:fixture:var:{id}"));
+                let expected = match failure {
+                    Some(status) => Err(status),
+                    None => Ok(vec![format!("{prefix}visible"), format!("{prefix}extra")]),
+                };
+                assert_eq!(values, expected);
+            }
+        }
     }
 
     #[test]
@@ -2686,6 +2852,16 @@ mod tests {
         assert_eq!(evaluate(&facts, &rules), Outcome::False);
         let facts = facts.replace("4.18.26100.4", "4.18.22000.1");
         assert_eq!(evaluate(&facts, &rules), Outcome::True);
+        for (source, hidden) in [
+            ("<verb>", r#"<verb mask="1">"#),
+            ("<noun>", r#"<noun mask="true">"#),
+            ("<select ", r#"<select mask="1" "#),
+            (r#"name="property""#, r#"name="property" mask="1""#),
+            ("<value ", r#"<value mask="true" "#),
+            (r#"name="amproductversion""#, r#"name="amproductversion" mask="1""#),
+        ] {
+            assert_eq!(evaluate(&facts.replace(source, hidden), &rules), Outcome::Unknown);
+        }
         let facts = facts.replace("AMProductVersion", "AMEngineVersion");
         assert_eq!(evaluate(&facts, &rules), Outcome::Error);
     }
@@ -2715,6 +2891,19 @@ mod tests {
         assert_eq!(evaluate(&facts, &rules), Outcome::False);
         let facts = facts.replace("datatype=\"int\">0</field>", "datatype=\"int\">1</field>");
         assert_eq!(evaluate(&facts, &rules), Outcome::True);
+        for (parent, child, status, expected) in [
+            ("false", "0", "exists", Outcome::True),
+            ("true", "false", "exists", Outcome::Unknown),
+            ("1", "0", "exists", Outcome::Unknown),
+            ("0", "true", "exists", Outcome::Unknown),
+            ("false", "1", "exists", Outcome::Unknown),
+            ("0", "1", "error", Outcome::Error),
+        ] {
+            let marked = facts
+                .replace("<result ", &format!(r#"<result mask="{parent}" "#))
+                .replace("<field ", &format!(r#"<field mask="{child}" status="{status}" "#));
+            assert_eq!(evaluate(&marked, &rules), expected);
+        }
         let rules = rules.replace(
             "name=\"domainrole\">1</field>",
             "name=\"domainrole\" datatype=\"string\">1</field>",

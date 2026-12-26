@@ -231,6 +231,14 @@ pub(crate) fn recorded_results(
     identifiers: Option<&[String]>,
 ) -> Result<(Vec<u8>, BTreeMap<String, Vec<Value>>), AuthError> {
     let engine = Evaluation::new(definitions, characteristics)?;
+    recorded_results_for(&engine, product, identifiers)
+}
+
+pub(crate) fn recorded_results_for(
+    engine: &Evaluation<'_>,
+    product: &str,
+    identifiers: Option<&[String]>,
+) -> Result<(Vec<u8>, BTreeMap<String, Vec<Value>>), AuthError> {
     if engine.definitions.len() > oval::MAX_DEFINITIONS {
         return Err(invalid("Слишком много определений OVAL."));
     }

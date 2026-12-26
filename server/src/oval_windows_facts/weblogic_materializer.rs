@@ -402,7 +402,7 @@ fn weblogic_tests(definitions: &XmlNode) -> BTreeSet<String> {
         .collect()
 }
 
-fn adapted_documents(definitions: &XmlNode, facts: &XmlNode) -> Option<(XmlNode, XmlNode)> {
+pub(super) fn adapted_documents(definitions: &XmlNode, facts: &XmlNode) -> Option<(XmlNode, XmlNode)> {
     if !valid_shape(definitions) {
         return None;
     }

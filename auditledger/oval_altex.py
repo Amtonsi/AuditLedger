@@ -161,6 +161,12 @@ def negate(result, flag):
     return {TRUE: FALSE, FALSE: TRUE}.get(result, result) if BOOL[flag] else result
 
 
+def masked(entity):
+    # Only collected entities and fields carry a hidden observation. Never
+    # interpret a mask on an OVAL definition as a change to the rule.
+    return entity.get("mask", "false").strip() not in ("false", "0")
+
+
 def compare_record(wanted, actual, *, recorded_string=False, allow_pattern=False, resolve_variable=None):
     if not len(wanted) or wanted.get("operation", "equals") != "equals":
         return SKIP
@@ -212,7 +218,8 @@ def compare(wanted, actual, default_type, *, recorded_string=False, registry_int
     status = actual.get("status", "exists")
     if status == "error":
         return "error"
-    if status != "exists" or actual.get(NIL) in ("true", "1"):
+    # A record mask applies to every field even when a child says mask="false".
+    if status != "exists" or masked(actual) or actual.get(NIL) in ("true", "1"):
         return "unknown"
     dtype = wanted.get("datatype", default_type)
     if default_type != "string" and dtype != default_type:
@@ -274,20 +281,27 @@ def defender_platform_version(wanted, item, record):
     if not any(field.tag == f"{DEF}field" and field.get("name") == "version" and
                field.get("datatype") == "version" for field in wanted):
         return record
-    if (item.findtext(f"{WIN_FACTS}verb", "").casefold() != "get" or
-            item.findtext(f"{WIN_FACTS}noun", "").casefold() != "mpcomputerstatus"):
-        return record
-    selected = item.findall(f"{WIN_FACTS}select/{SC}field")
-    if ([(field.get("name"), (field.text or "").casefold(), field.get("status", "exists")) for field in selected] !=
-            [("property", "amproductversion", "exists")] or len(record) != 1):
+    if masked(record) or len(record) != 1:
         return record
     observed = record[0]
     if observed.tag != f"{SC}field" or observed.get("name") != "amproductversion" or len(observed):
         return record
+    selected = item.findall(f"{WIN_FACTS}select/{SC}field")
+    context = [item.find(f"{WIN_FACTS}{name}") for name in ("verb", "noun", "select")]
+    hidden = any(node is not None and masked(node) for node in context + selected)
+    if not hidden and (
+            item.findtext(f"{WIN_FACTS}verb", "").casefold() != "get"
+            or item.findtext(f"{WIN_FACTS}noun", "").casefold() != "mpcomputerstatus"
+            or [(field.get("name"), (field.text or "").casefold(), field.get("status", "exists"))
+                for field in selected] != [("property", "amproductversion", "exists")]):
+        return record
     normalized = Element(record.tag, record.attrib)
     normalized.append(observed)
     alias = Element(observed.tag, {**observed.attrib, "name": "version"})
-    alias.text = observed.text
+    if hidden or masked(observed):
+        alias.set("mask", "true")
+    else:
+        alias.text = observed.text
     normalized.append(alias)
     return normalized
 
@@ -312,7 +326,9 @@ def compare_state(kind, state, item, definition_ns, facts_ns, fields, resolve_va
             dimensions.append("unknown")
         else:
             registry_value = kind == "registry" and field == "value"
-            registry_integer = registry_value and item.findtext(f"{facts_ns}type") in ("reg_dword", "reg_qword")
+            registry_type = item.find(f"{facts_ns}type") if registry_value else None
+            registry_integer = (registry_type is not None and not masked(registry_type)
+                                and registry_type.text in ("reg_dword", "reg_qword"))
             text_capture = kind == "textfilecontent54" and field == "subexpression"
             variable_value = kind == "variable" and field == "value"
             choices = [wanted]
@@ -683,10 +699,14 @@ class Evaluation:
         if kind == "variable":
             references = obj.findall(f"{IND_DEF}var_ref")
             variable = references[0].text if len(references) == 1 else None
-            if not variable or object_ref in self.other_instances or any(
-                [field.text for field in row.findall(f"{IND_FACTS}var_ref") if field.get("status", "exists") == "exists"]
-                != [variable] for row in present
-            ):
+            for row in present:
+                bindings = row.findall(f"{IND_FACTS}var_ref")
+                if any(field.get("status") == "error" for field in bindings):
+                    return "error", "variable_binding"
+                if (any(masked(field) for field in bindings)
+                        or [field.text for field in bindings if field.get("status", "exists") == "exists"] != [variable]):
+                    return "unknown", "variable_binding"
+            if not variable or object_ref in self.other_instances:
                 return "unknown", "variable_binding"
         absent, errors, uncollected = (existence.count(s) for s in ("does not exist", "error", "not collected"))
         if present and absent and not (errors or uncollected):

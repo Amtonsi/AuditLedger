@@ -214,6 +214,13 @@ class AltexTests(unittest.TestCase):
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"false": 1})
         observed.text = "4.18.22000.1"
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
+        for node in (item.find(f"{WIN_FACTS}verb"), item.find(f"{WIN_FACTS}noun"),
+                     select, property_name, record, observed):
+            for marker, expected in (("1", "unknown"), ("0", "true")):
+                with self.subTest(entity=node.tag, marker=marker):
+                    node.set("mask", marker)
+                    result = oval_altex.Evaluation(rules, facts).definition("oval:fixture:def:1")[0]
+                    self.assertEqual(result, expected)
         property_name.text = "AMEngineVersion"
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"error": 1})
 
@@ -242,6 +249,81 @@ class AltexTests(unittest.TestCase):
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"true": 1})
         dependent.set("var_ref", pattern_id)
         self.assertEqual(evaluate(facts, rules, platform="windows")["counts"], {"not evaluated": 1})
+
+    def test_masked_entity_does_not_turn_into_an_empty_string(self):
+        facts, rules = fixture("registry", "value", "expected", "",
+                               definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        state = rules.find(f"{DEF}states")[0][0]
+        value = facts.find(f"{SC}system_data")[0][0]
+
+        def outcome():
+            return oval_altex.Evaluation(rules, facts).definition("oval:fixture:def:1")[0]
+
+        state.set("mask", "true")  # The definition is not a redacted observation.
+        for mask in ("true", "1", "false", "0"):
+            value.set("mask", mask)
+            for expected in ("expected", ""):
+                state.text = expected
+                for operation in ("equals", "not equal"):
+                    with self.subTest(mask=mask, expected=expected, operation=operation):
+                        state.set("operation", operation)
+                        clear = "true" if (expected == "") == (operation == "equals") else "false"
+                        self.assertEqual(outcome(), "unknown" if mask in ("true", "1") else clear)
+        value.set("mask", "true")
+        value.text = "unexpected text in a redacted field"
+        self.assertEqual(outcome(), "unknown")
+        value.set("status", "error")
+        self.assertEqual(outcome(), "error")
+        value.set("status", "exists")
+        test = rules.find(f"{DEF}tests")[0]
+        test.remove(test.find(f"{WIN_DEF}state"))
+        self.assertEqual(outcome(), "true")
+
+    def test_masked_record_dominates_child_mask_but_a_sibling_is_independent(self):
+        facts, rules = fixture("cmdlet", "value", None, None, datatype="record",
+                               definitions_namespace=WIN_DEF, facts_namespace=WIN_FACTS)
+        wanted = rules.find(f"{DEF}states")[0][0]
+        SubElement(wanted, f"{DEF}field", name="language").text = "English"
+        item = facts.find(f"{SC}system_data")[0]
+        record = SubElement(item, f"{WIN_FACTS}value", datatype="record")
+        field = SubElement(record, f"{SC}field", name="language")
+        field.text = "English"
+        SubElement(record, f"{SC}field", name="unrelated", mask="true")
+        for parent, child, status, expected in (
+            ("false", "0", "exists", "true"), ("true", "false", "exists", "unknown"),
+            ("1", "0", "exists", "unknown"), ("0", "true", "exists", "unknown"),
+            ("false", "1", "exists", "unknown"), ("0", "1", "error", "error"),
+        ):
+            with self.subTest(parent=parent, child=child, status=status):
+                record.set("mask", parent)
+                field.attrib.update(mask=child, status=status)
+                result = oval_altex.Evaluation(rules, facts).definition("oval:fixture:def:1")[0]
+                self.assertEqual(result, expected)
+
+    def test_masked_filter_neither_includes_nor_excludes_an_item(self):
+        for action in ("include", "exclude"):
+            for variable in (True, False):
+                with self.subTest(action=action, variable=variable):
+                    facts, rules, ns, name = recorded_set_fixture("registry", action, variable)
+                    facts.find(f"{SC}system_data")[0].find(f"{ns}{name}").set("mask", "true")
+                    result = oval_altex.Evaluation(rules, facts).definition("oval:fixture:def:1")[0]
+                    self.assertEqual(result, "unknown")
+
+    def test_masked_variable_reference_and_value_are_unusable(self):
+        facts, rules = fixture("variable", "value", "sample", "sample",
+                               definitions_namespace=IND_DEF, facts_namespace=IND_FACTS)
+        obj = rules.find(f"{DEF}objects")[0]
+        variable = "oval:fixture:var:1"
+        SubElement(obj, f"{IND_DEF}var_ref").text = variable
+        item = facts.find(f"{SC}system_data")[0]
+        SubElement(item, f"{IND_FACTS}var_ref").text = variable
+        for name in ("var_ref", "value"):
+            field = item.find(f"{IND_FACTS}{name}")
+            for marker, expected in (("1", "unknown"), ("false", "true")):
+                with self.subTest(name=name, marker=marker):
+                    field.set("mask", marker)
+                    result = oval_altex.Evaluation(rules, facts).definition("oval:fixture:def:1")[0]
+                    self.assertEqual(result, expected)
 
     def test_windows_absence_with_explicit_negative_items(self):
         facts, rules = fixture("file", "version", "2.0", flag="does not exist",
