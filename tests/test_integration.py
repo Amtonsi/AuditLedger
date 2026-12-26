@@ -3580,29 +3580,56 @@ class IntegrationTests(unittest.TestCase):
         key = export_signature.create_key(key_path, "Сборщик")
         prepared = temporary / "prepared.xml"
         prepared.write_bytes(OVAL_XML)
-        def publish():
-            fleet_publish.publish(prepared, temporary, "windows", "oval-results", address="192.0.2.15",
-                                  signing_key=key_path, project=project, source_id="compare")
 
+        def publish():
+            [source] = fleet_publish.publish(prepared, temporary, "windows", "oval-results", address="192.0.2.15",
+                                             signing_key=key_path, project=project, source_id="compare")
+            return source
+
+        def finish_run(operation):
+            # process_next may claim another queued job, or return True for a failed operation.
+            with connect() as db:
+                queued = db.execute("""
+                    SELECT count(*) AS n FROM server_operations
+                    WHERE kind IN ('task', 'snapshot-folder') AND status = 'queued'
+                """).fetchone()["n"]
+            for _ in range(queued):
+                self.assertTrue(server_jobs.process_next())
+                with connect() as db:
+                    state = db.execute("""
+                        SELECT status, result->'received' AS received FROM server_operations
+                        WHERE id = %s AND project_id = %s AND task_id = %s
+                    """, (operation, project, task)).fetchone()
+                self.assertIsNotNone(state)
+                if state["status"] != "queued":
+                    self.assertEqual(state["status"], "completed")
+                    self.assertEqual(state["received"], 1)
+                    return
+            self.fail("The requested operation did not run within the pending queue.")
+
+        # The signed input is known. Directory enumeration is independent of profile snapshots.
+        source = publish()
         old_manifest = self.node_manifest.read_bytes()
         self.addCleanup(self.node_manifest.write_bytes, old_manifest)
-        self.node_manifest.write_text(json.dumps({"collections": [
-            {"project_id": str(project), "id": "compare", "name": "Сборщик", "path": str(temporary),
+        self.node_manifest.write_text(json.dumps({"sources": [
+            {"project_id": str(project), "id": "compare", "name": "Сборщик", "path": str(source),
+             "asset": "192.0.2.15", "platform": "windows", "format": "oval-results",
              "collector_keys": [key.model_dump()]}
         ]}), encoding="utf-8")
-        publish()
         first = self.client.post(f"{path}/{task}/start", data={"csrf": self.csrf})
         self.assertEqual(first.status_code, 303)
         self.assertEqual(self.client.post(f"{path}/profiles/{profile}",
                         data={**profile_form, "name": "Оценка рабочих мест", "parallelism": 2}).status_code, 303)
         baseline = httpx.URL(first.headers["location"]).params["operation"]
         with patch.dict(os.environ, {"AUDIT_NODE_SOURCES_FILE": str(self.node_manifest)}):
-            self.assertTrue(server_jobs.process_next())
+            finish_run(baseline)
             prepared.write_bytes(OVAL_XML.replace(b'version="3" result="true"', b'version="3" result="false"'))
-            publish()
+            self.assertEqual(publish(), source)
             later = self.client.post(f"{path}/{task}/start", data={"csrf": self.csrf})
-            self.assertTrue(server_jobs.process_next())
-        current = httpx.URL(later.headers["location"]).params["operation"]
+            self.assertEqual(later.status_code, 303)
+            current = httpx.URL(later.headers["location"]).params["operation"]
+            self.assertNotEqual(current, baseline)
+            finish_run(current)
         with connect() as db:
             snapshots = [db.execute("SELECT payload FROM server_operations WHERE id = %s",
                                    (item,)).fetchone()["payload"] for item in (baseline, current)]
@@ -3610,6 +3637,8 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual([item["profile_name"] for item in snapshots], ["Проверка офиса", "Оценка рабочих мест"])
         target = self.client.get(path + "/compare", params={"current": current})
         self.assertEqual(target.status_code, 303)
+        params = httpx.URL(target.headers["location"]).params
+        self.assertEqual((params["baseline"], params["current"]), (baseline, current))
         comparison = self.client.get(target.headers["location"])
         self.assertEqual(comparison.status_code, 200)
         self.assertIn("Устранено", comparison.text)
