@@ -1,0 +1,173 @@
+"""Compare a standalone Windows inventory and its server JSON export locally.
+
+Only counts and equality flags are emitted. This checks import fidelity, not
+the validity of the recorded observations or any OVAL outcomes.
+"""
+import argparse
+from collections import Counter
+from datetime import datetime
+import json
+from pathlib import Path
+import re
+import sys
+
+from auditledger import folder_snapshots, windows_audit
+from auditledger.sources.base import json_document
+
+
+MAX_EXPORT = 256 * 1024 * 1024
+SNAPSHOT_LIMIT = folder_snapshots.MAX_BYTES
+WARNING = "windows_audit_incomplete"
+
+
+def require(valid):
+    if not valid:
+        raise ValueError("Invalid snapshot or server export")
+
+
+def document(data, limit):
+    require(isinstance(data, bytes) and 0 < len(data) <= limit)
+    doc = json_document(data.decode("utf-8"))  # Reject duplicate keys and non-finite numbers.
+    require(isinstance(doc, dict))
+    if b"\\u" in data:
+        # A lone surrogate can pass json.loads but is not a Unicode scalar.
+        json.dumps(doc, ensure_ascii=False).encode("utf-8")
+    return doc
+
+
+def instant(value):
+    # Keep sub-microsecond digits that datetime.fromisoformat would silently drop.
+    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:[0-5]\d)", value, re.ASCII)
+    require(m)
+    return datetime.fromisoformat(m[1] + m[3]), (m[2] or "").rstrip("0")
+
+
+def typed(value):
+    # Ordinary Python equality conflates False, 0 and 0.0 even inside nested lists.
+    return json.dumps(value, sort_keys=True, allow_nan=False, ensure_ascii=False)
+
+
+def text(value):
+    require(isinstance(value, str) and value.strip())
+    return value
+
+
+def pairs(rows, *, imported=False):
+    require(isinstance(rows, list))
+    found = Counter()
+    for row in rows:
+        text(row["name"])
+        entries = row["evidence"] if imported else [row]
+        require(isinstance(entries, list) and entries)
+        for item in entries:
+            found[text(item["source"]), text(item["reference"])] += 1
+    return found
+
+
+def evidence(original, rows):
+    saved = pairs(rows, imported=True)
+    return {"total": saved.total(), "matched": (original & saved).total(),
+            "missing": (original - saved).total(), "extra": (saved - original).total()}
+
+
+def software(rows):
+    # Presentation order can differ. Preserve multiplicity, all typed columns,
+    # and the relationship of each evidence record to its program.
+    return Counter(typed({**row, "evidence": sorted(row["evidence"], key=typed)}) for row in rows)
+
+
+def audit(report):
+    sections, warnings = report["audit"]["sections"], report["warnings"]
+    require(isinstance(sections, dict) and isinstance(warnings, list)
+            and all(isinstance(item, str) for item in warnings))
+    return sections, WARNING in warnings
+
+
+def registry(report):
+    if "registry_facts" not in report:
+        return None
+    fields = report["registry_facts"]
+    require(isinstance(fields, dict) and all(isinstance(items, list) and items
+            and all(isinstance(row, dict) for row in items) for items in fields.values()))
+    return typed(fields)
+
+
+def _compare(raw, exported):
+    doc = document(raw, SNAPSHOT_LIMIT)
+    server = document(exported, MAX_EXPORT)["report"]
+    source = doc["inventory"]
+    require(doc["format"] == folder_snapshots.COLLECTOR and doc["platform"] == source["platform"] == "windows"
+            and not doc.get("file_walk_only") and isinstance(doc["sections"], dict)
+            and isinstance(server, dict) and server.get("platform", "windows") == "windows")
+    original = pairs(source["software"])
+    # Parsing uses a documentation address, with port probing disabled by the importer.
+    local = folder_snapshots.parse(raw, "192.0.2.1")
+    left, local_warning = audit(local)
+    right, server_warning = audit(server)
+    expected = windows_audit.SECTIONS.keys()
+    require(left.keys() == expected)
+    common = expected & right.keys()
+    matched = sum(typed(left[key]) == typed(right[key]) for key in common)
+    sections = {"expected": len(expected), "matched": matched, "different": len(common) - matched,
+                "missing": len(expected - common), "extra": len(right.keys() - expected)}
+    counts = {"input": original.total(), "python": evidence(original, local["software"]),
+              "server": evidence(original, server["software"])}
+    flags = {
+        "host_match": text(source["host"]) == text(local["host"]) == text(server["host"]),
+        # Both importers trim the WMI caption. Exported fields must already have their final form.
+        "os_match": (text(source["os"]).strip(" ") == text(local["os"]) == text(server["os"])
+                     and all(text(source[key]) == text(local[key]) == text(server[key])
+                             for key in ("release", "build", "architecture"))),
+        "timestamp_match": (instant(doc["captured_at"]) == instant(local["facts_captured_at"])
+                            == instant(server["facts_captured_at"]) and server.get("facts_time_source") != "received"),
+        "warning_match": local_warning == server_warning,
+        "registry_match": registry(source) == registry(local) == registry(server),
+        "software_match": software(local["software"]) == software(server["software"]),
+        "coverage_match": typed(local["software_coverage"]) == typed(server["software_coverage"]),
+    }
+    observations = sum(map(len, source.get("registry_facts", {}).values()))
+    exact = (all(flags.values()) and matched == len(expected) and not sections["extra"]
+             and bool(original) and all(counts[key]["matched"] == original.total() == counts[key]["total"]
+                                        for key in ("python", "server")))
+    return {**flags, "sections": sections, "registry_observations": observations,
+            "software_rows": {"python": len(local["software"]), "server": len(server["software"])},
+            "evidence": counts, "exact": exact}
+
+
+def compare(raw: bytes, exported: bytes) -> dict:
+    try:
+        return _compare(raw, exported)
+    except (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError, RecursionError):
+        raise ValueError("Invalid snapshot or server export") from None
+
+
+def read(path, limit):
+    require(path.is_file() and 0 < path.stat().st_size <= limit)
+    with path.open("rb") as stream:
+        return stream.read(limit + 1)
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        raise ValueError("Invalid arguments")
+
+
+def main(argv=None):
+    try:
+        parser = Parser(description=__doc__, allow_abbrev=False)
+        for name in ("snapshot", "server-export", "output"):
+            parser.add_argument("--" + name, type=Path, required=True)
+        args = parser.parse_args(argv)
+        result = compare(read(args.snapshot, SNAPSHOT_LIMIT), read(args.server_export, MAX_EXPORT))
+        with args.output.open("x", encoding="utf-8") as out:
+            json.dump(result, out, indent=2)
+            out.write("\n")
+        return 0 if result["exact"] else 1
+    except Exception:
+        # OS, parser and import errors may contain a private path or source data.
+        print("Cannot compare snapshot inputs or write a new report.", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

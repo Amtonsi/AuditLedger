@@ -1,0 +1,190 @@
+"""The snapshot and server response are both synthetic. No machine access."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase, mock
+
+from scripts.acceptance import compare_snapshot_imports as tool
+
+
+def encode(doc):
+    return json.dumps(doc, ensure_ascii=False).encode()
+
+
+def example(version="10.0.19045", caption="Windows 10 Pro", arch="x64"):
+    facts = {"platform": "windows", "os": caption, "role": "workstation", "host": "PRIVATE",
+             "build": version.split(".")[2], "release": version, "architecture": arch,
+             "software_coverage": {}, "software": [
+                 {"name": "Пример", "source": "registry", "reference": "PRIVATE", "registry_view": view}
+                 for view in (32, 64)]}
+    if not version.startswith("5."):
+        facts["registry_facts"] = {r"HKEY_LOCAL_MACHINE\PRIVATE!key": [
+            {"windows_view": "32_bit", "status": "absent"}]}
+    doc = {"format": "auditledger-windows-offline/1", "platform": "windows", "inventory": facts,
+           "captured_at": "2026-01-01T01:00:00.123456+01:00", "sections": {
+               "services": {"status": "partial", "value": {"entries": [{"pid": 0, "state": None}]}},
+               "tcp": {"status": "collected", "value": {"entries": []}}}}
+    exported = tool.folder_snapshots.parse(encode(doc), "192.0.2.1")
+    exported["facts_captured_at"] = "2026-01-01T00:00:00.123456000Z"
+    exported["windows_oval"] = {"ignored": "PRIVATE"}
+    return doc, {"report": exported}
+
+
+class CompareImports(TestCase):
+    def test_versions_timezone_and_duplicate_pairs_are_preserved(self):
+        with mock.patch("socket.socket", side_effect=AssertionError), \
+                mock.patch.object(tool.folder_snapshots, "read_catalogs", side_effect=AssertionError):
+            for version, caption, arch in (("5.1.2600", "Windows XP Professional", "x86"),
+                                             ("6.1.7601", "Windows 7", "x64"), ("10.0.19045", "Windows 10", "x64")):
+                with self.subTest(version=version):
+                    raw, export = example(version, caption, arch)
+                    export["report"]["software"][0]["evidence"].reverse()
+                    result = tool.compare(encode(raw), encode(export))
+                    self.assertTrue(result["exact"])
+                    self.assertEqual(result["sections"]["matched"], 17)
+                    self.assertEqual(result["evidence"]["server"]["matched"], 2)
+                    self.assertEqual(result["registry_observations"], int(not version.startswith("5.")))
+                    self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_unequal_typed_values_missing_fields_and_clock_drift_are_visible(self):
+        for key, new in [
+            ("host", "different"), ("os", "Windows 11"), ("build", "19044"), ("architecture", "x86"),
+            ("facts_captured_at", "2026-01-01T00:00:00.123456001Z"), ("warnings", []),
+            ("registry_facts", {}), ("pid", False), ("pid", 0.0), ("state", "missing"),
+            ("section", "missing"), ("section", "extra"), ("evidence", "lost"), ("evidence", "added"),
+        ]:
+            with self.subTest(key=key, new=new):
+                doc, output = example()
+                report = output["report"]
+                sections = report["audit"]["sections"]
+                service = sections["services"]["value"]["entries"][0]
+                if key == "pid":
+                    service["pid"] = new
+                elif key == "state":
+                    del service["state"]
+                elif key == "section":
+                    if new == "extra":
+                        sections["PRIVATE"] = {"status": "unavailable"}
+                    else:
+                        del sections["build"]
+                elif key == "evidence":
+                    rows = report["software"][0]["evidence"]
+                    if new == "lost":
+                        rows.pop()
+                    else:
+                        rows.append(rows[0])
+                else:
+                    report[key] = new
+                result = tool.compare(encode(doc), encode(output))
+                self.assertFalse(result["exact"])
+                self.assertNotIn("PRIVATE", json.dumps(result))
+                if key == "evidence":
+                    self.assertEqual(result["evidence"]["server"]["missing" if new == "lost" else "extra"], 1)
+
+    def test_only_outer_spaces_in_original_os_caption_are_normalized(self):
+        doc, output = example("6.1.7601", "Windows 7", "x64")
+        for caption, match in [("Windows 7 ", True), ("  Windows 7 ", True),
+                               ("Windows  7", False), ("Windows 7 Pro", False)]:
+            with self.subTest(caption=caption):
+                doc["inventory"]["os"] = caption
+                self.assertIs(tool.compare(encode(doc), encode(output))["exact"], match)
+        doc["inventory"]["os"] = "Windows 7"
+        doc["inventory"]["host"] += " "
+        self.assertFalse(tool.compare(encode(doc), encode(output))["exact"])
+        doc["inventory"]["host"] = "PRIVATE"
+        output["report"]["os"] += " "
+        self.assertFalse(tool.compare(encode(doc), encode(output))["exact"])
+
+    def test_hidden_duplicate_and_invalid_values_in_an_otherwise_valid_export_are_rejected(self):
+        doc, output = example()
+        prefix = encode(output)[:-1]
+        for extra in (b'"x":1,"x":1', b'"x":NaN', b'"x":1e999', b'"x":"\\ud800"'):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                tool.compare(encode(doc), prefix + b"," + extra + b"}")
+
+    def test_equal_reference_pairs_cannot_hide_changed_software_or_diagnostics(self):
+        for field in ("version", "vendor", "registry_view", "product_version", "msi"):
+            with self.subTest(field=field):
+                doc, export = example()
+                report = export["report"]
+                software = report["software"][0]
+                if field in ("version", "vendor"):
+                    software[field] = "edited"
+                elif field == "msi":
+                    report["software_coverage"]["msi"]["failures"] = [
+                        {"property": "VersionString", "native_status": 5}]
+                else:
+                    software["evidence"][0][field] = 64 if field == "registry_view" else "other"
+                result = tool.compare(encode(doc), encode(export))
+                self.assertEqual(result["evidence"]["server"]["matched"], 2)
+                self.assertFalse(result["exact"])
+                self.assertFalse(result["coverage_match" if field == "msi" else "software_match"])
+
+    def test_correct_windows_tick_is_preserved_and_one_tick_difference_is_rejected(self):
+        doc, export = example()
+        doc["captured_at"] = "2026-01-01T01:00:00.1234567+01:00"
+        for fraction in ("1234567", "123456700", "1234568"):
+            with self.subTest(fraction=fraction):
+                export["report"]["facts_captured_at"] = f"2026-01-01T00:00:00.{fraction}Z"
+                result = tool.compare(encode(doc), encode(export))
+                self.assertIs(result["exact"], fraction != "1234568")
+
+    def test_no_pairs_or_identical_loss_by_both_importers_is_not_success(self):
+        doc, output = example()
+        rows = doc["inventory"]["software"]
+        rows.append(rows[0])
+        result = tool.compare(encode(doc), encode(output))
+        self.assertFalse(result["exact"])
+        for name in ("python", "server"):
+            self.assertEqual(result["evidence"][name]["missing"], 1)
+        rows.clear()
+        output["report"]["software"].clear()
+        self.assertFalse(tool.compare(encode(doc), encode(output))["exact"])
+
+    def test_malformed_rows_and_ambiguous_json_never_pass(self):
+        doc, output = example()
+        for invalid in [b'{"report":{},"report":{}}', b'{"key":NaN}', b'{"key":1e999}', b'{"key":"\\ud800"}',
+                        b'\xff', b'[]', b'{"report":null}', b'{' * 1100]:
+            with self.subTest(invalid=invalid[:16]), self.assertRaises(ValueError):
+                tool.compare(encode(doc), invalid)
+        for source in (True, False):
+            for invalid in (None, {}, {"reference": "PRIVATE", "source": " "}, {"source": "msi", "reference": 2}):
+                doc, output = example()
+                rows = doc["inventory"]["software"] if source else output["report"]["software"][0]["evidence"]
+                rows.append(invalid)
+                with self.subTest(source=source, invalid=invalid), self.assertRaises(ValueError):
+                    tool.compare(encode(doc), encode(output))
+
+    def test_cli_exclusive_creation_redaction_limits_and_exit_codes(self):
+        with TemporaryDirectory() as folder, redirect_stdout(StringIO()) as out, redirect_stderr(StringIO()) as err:
+            raw, exported, dest = [Path(folder) / ("PRIVATE_" + s) for s in ("raw", "export", "result")]
+            args = ["--snapshot", str(raw), "--server-export", str(exported), "--output", str(dest)]
+            doc, server = example()
+            raw.write_bytes(encode(doc))
+            exported.write_bytes(encode(server))
+            self.assertEqual(tool.main(args), 0)
+            original = dest.read_bytes()
+            self.assertNotIn(b"PRIVATE", original)
+            server["report"]["host"] = "OTHER"
+            exported.write_bytes(encode(server))
+            self.assertEqual(tool.main(args), 2)
+            self.assertEqual(dest.read_bytes(), original)
+            dest.unlink()
+            self.assertEqual(tool.main(args), 1)
+            self.assertFalse(json.loads(dest.read_bytes())["exact"])
+            dest.unlink()
+            with mock.patch.object(tool, "MAX_EXPORT", 2):
+                self.assertEqual(tool.main(args), 2)
+            with mock.patch.object(tool, "compare", side_effect=RuntimeError("PRIVATE")):
+                self.assertEqual(tool.main(args), 2)
+            for invalid in (b"{", b'{"report": {}}', b'{"report": {"audit": null}}'):
+                exported.write_bytes(invalid)
+                self.assertEqual(tool.main(args), 2)
+            exported.unlink()
+            self.assertEqual(tool.main(args), 2)
+            self.assertEqual(tool.main([*args, "--PRIVATE"]), 2)
+            self.assertFalse(dest.exists())
+            for bad in ("PRIVATE", "Traceback", folder):
+                self.assertNotIn(bad, out.getvalue() + err.getvalue())
