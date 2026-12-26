@@ -604,6 +604,31 @@ mod tests {
     }
 
     #[test]
+    fn invalid_snapshot_subnet_keeps_the_history_view_and_editable_filters() {
+        let page = render("managed_inventory.html", context!(
+            request => serde_json::json!({"url":{"path":"/projects/p/network/managed-inventory"}}),
+            project => serde_json::json!({"id":"p"}), user => false, rows => Vec::<Value>::new(),
+            selected => Value::from(()), can_reassess => false, can_manage_agents => false,
+            managed_native_exports => false, reassessments => Vec::<Value>::new(),
+            snapshot_filter_error => "Укажите подсеть в формате CIDR.",
+            snapshot_query => "Тест & QA", snapshot_subnet => "192.0.2.0/99",
+            snapshot_sort => "subnet_asc", snapshot_filters => "history=1", snapshot_history => true,
+            snapshot_view_filters => "", next_page => Value::from(()),
+            audit_coverage_rows => Vec::<Value>::new()
+        )).unwrap();
+        for fragment in [
+            "История снимков", "Тест &amp; QA", "192.0.2.0", "Укажите подсеть в формате CIDR.",
+            r#"aria-invalid="true" aria-describedby="snapshot-filter-error""#,
+            r#"id="snapshot-filter-error" role="alert""#,
+            r#"name="history" value="1""#, r#"value="subnet_asc" selected"#,
+        ] {
+            assert!(page.contains(fragment), "missing {fragment}");
+        }
+        assert!(!page.contains("По заданным фильтрам снимков нет."));
+        assert!(!page.contains(r#"rel="next""#));
+    }
+
+    #[test]
     fn renders_snapshot_folder_history_for_project_reader() {
         let user = crate::sessions::Session {
             id: "reader".into(),

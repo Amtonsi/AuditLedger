@@ -894,11 +894,18 @@ fn snapshot_filters(query: &SnapshotQuery, history: bool) -> String {
     fields.join("&")
 }
 
+#[derive(Default)]
+struct SnapshotList {
+    rows: Vec<Value>,
+    next_page: Option<String>,
+    filter_error: Option<&'static str>,
+}
+
 fn snapshot_list(
     database: &mut impl postgres::GenericClient,
     project: &str,
     query: &SnapshotQuery,
-) -> Result<(Vec<Value>, Option<String>), AuthError> {
+) -> Result<SnapshotList, AuthError> {
     let q = query.q.trim();
     if q.chars().count() > 253 || q.contains('\0') {
         return Err(AuthError::InvalidInput("Некорректный фильтр узлов.".into()));
@@ -908,21 +915,9 @@ fn snapshot_list(
     }
     let address = q.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string());
     let subnet = query.subnet.trim();
-    let network = if subnet.is_empty() {
-        None
-    } else {
-        if subnet.contains('%') || subnet.len() > 64 {
-            return Err(AuthError::InvalidInput(
-                "Укажите подсеть без идентификатора области.".into(),
-            ));
-        }
-        let net = subnet.parse::<ipnet::IpNet>()
-            .or_else(|_| subnet.parse::<std::net::IpAddr>().map(ipnet::IpNet::from))
-            .map_err(|_| AuthError::InvalidInput(
-                "Укажите подсеть в формате CIDR, например 192.168.152.0/24 или 2001:db8::/64.".into()
-            ))?;
-        Some(net.trunc().to_string())
-    };
+    if query.subnet.chars().count() > 64 || query.subnet.contains('\0') {
+        return Err(AuthError::InvalidInput("Некорректная длина или формат подсети.".into()));
+    }
     // A timestamp alone is not a stable cursor. Use the same tuple for the
     // comparison and ORDER BY, including the unique ID when timestamps tie.
     let (order, beyond) = match query.sort.as_str() {
@@ -939,6 +934,21 @@ fn snapshot_list(
             "(s.asset, s.captured_at, s.id) < (anchor.asset, anchor.captured_at, anchor.id)",
         ),
         _ => return Err(AuthError::InvalidInput("Неизвестная сортировка снимков.".into())),
+    };
+    // A mistyped CIDR must keep the form and the active view. Do not run
+    // an unrestricted search, and do not convert other errors into empty rows.
+    let network = if subnet.is_empty() {
+        None
+    } else {
+        let net = subnet.parse::<ipnet::IpNet>()
+            .or_else(|_| subnet.parse::<std::net::IpAddr>().map(ipnet::IpNet::from));
+        match net {
+            Ok(net) if !subnet.contains('%') => Some(net.trunc().to_string()),
+            _ => return Ok(SnapshotList {
+                filter_error: Some("Укажите подсеть в формате CIDR, например 192.168.152.0/24 или 2001:db8::/64."),
+                ..Default::default()
+            }),
+        }
     };
     let source = if query.history {
         "SELECT id, asset, hostname, platform, transport, captured_at, origin_snapshot_id
@@ -970,7 +980,7 @@ fn snapshot_list(
     })).collect::<Vec<_>>();
     let next = (rows.len() > 50).then(|| rows[49]["id"].as_str().unwrap().to_owned());
     rows.truncate(50);
-    Ok((rows, next))
+    Ok(SnapshotList { rows, next_page: next, filter_error: None })
 }
 
 pub(crate) fn page(
@@ -986,7 +996,7 @@ pub(crate) fn page(
             &[&project],
         )?
         .get::<_, bool>(0);
-    let (rows, next_page) = snapshot_list(&mut database, project, query)?;
+    let SnapshotList { rows, next_page, filter_error } = snapshot_list(&mut database, project, query)?;
     let q = query.q.trim();
     let subnet = query.subnet.trim();
     let selected = query
@@ -1025,7 +1035,7 @@ pub(crate) fn page(
         user => user, project => json!({"id":project}), rows => rows, selected => selected,
         can_reassess => can_reassess, reassessments => reassessments, can_manage_agents => role == "administrator",
         snapshot_query => q, snapshot_subnet => subnet, snapshot_sort => if query.sort.is_empty(){"recent"}else{&query.sort},
-        snapshot_filters => snapshot_filters(query, query.history), snapshot_filter_error => Value::Null,
+        snapshot_filters => snapshot_filters(query, query.history), snapshot_filter_error => filter_error,
         snapshot_history => query.history, snapshot_view_filters => snapshot_filters(query, !query.history),
         software_sources => software_sources,
         software_coverage_labels => json!({"complete":"Собрано", "partial":"Частично", "unavailable":"Недоступно",
@@ -1192,7 +1202,9 @@ mod tests {
                 };
                 let mut seen = std::collections::HashSet::new();
                 for expected in [50, 50, if history { 2 } else { 1 }] {
-                    let (page, next) = snapshot_list(&mut tx, project, &query).unwrap();
+                    let SnapshotList { rows: page, next_page: next, filter_error } =
+                        snapshot_list(&mut tx, project, &query).unwrap();
+                    assert!(filter_error.is_none());
                     assert_eq!(page.len(), expected);
                     if expected == 50 {
                         assert_eq!(next.as_deref(), page[49]["id"].as_str());
@@ -1210,14 +1222,29 @@ mod tests {
                 assert!(query.before.is_none());
             }
         }
+        for subnet in ["192.0.2.0/99", "fe80::1%3", "bad-subnet"] {
+            let mut invalid = SnapshotQuery {
+                subnet: subnet.into(), history: true, sort: "subnet_asc".into(),
+                ..Default::default()
+            };
+            let result = snapshot_list(&mut tx, project, &invalid).unwrap();
+            assert!(result.rows.is_empty() && result.next_page.is_none());
+            assert!(result.filter_error.unwrap().contains("CIDR"));
+            invalid.sort = "wrong".into();
+            assert!(snapshot_list(&mut tx, project, &invalid).is_err());
+        }
+        for bad in ["0".repeat(65), "bad\0value".to_owned()] {
+            let invalid = SnapshotQuery { subnet: bad, ..Default::default() };
+            assert!(snapshot_list(&mut tx, project, &invalid).is_err());
+        }
         let mut query = SnapshotQuery { q: "192.0.2.1".into(), ..Default::default() };
-        assert_eq!(snapshot_list(&mut tx, project, &query).unwrap().0.len(), 1);
+        assert_eq!(snapshot_list(&mut tx, project, &query).unwrap().rows.len(), 1);
         query.q = "192.0.2.10".into();
-        assert_eq!(snapshot_list(&mut tx, project, &query).unwrap().0.len(), 1);
+        assert_eq!(snapshot_list(&mut tx, project, &query).unwrap().rows.len(), 1);
         query.q = "0.2.".into();
-        assert_eq!(snapshot_list(&mut tx, project, &query).unwrap().0.len(), 50);
+        assert_eq!(snapshot_list(&mut tx, project, &query).unwrap().rows.len(), 50);
         query.before = Some(foreign);
-        assert!(snapshot_list(&mut tx, project, &query).unwrap().0.is_empty());
+        assert!(snapshot_list(&mut tx, project, &query).unwrap().rows.is_empty());
         query.before = Some("invalid".into());
         assert!(snapshot_list(&mut tx, project, &query).is_err());
         tx.rollback().unwrap();
