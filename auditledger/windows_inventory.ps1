@@ -136,6 +136,208 @@ function Read-Uninstall($Hive, [string]$Prefix, [string]$Scope, $State) {
     }
 }
 
+function Open-ApplicationRegistry([string]$Hive, [string]$View) {
+    [Microsoft.Win32.RegistryKey]::OpenBaseKey($Hive, $View)
+}
+
+function Get-NodeProgramFolders {
+    $option = [System.Environment+SpecialFolderOption]::DoNotVerify
+    [Environment]::GetFolderPath([System.Environment+SpecialFolder]::ProgramFiles, $option)
+    [Environment]::GetFolderPath([System.Environment+SpecialFolder]::ProgramFilesX86, $option)
+}
+
+function Open-NodeDirectoryCursor([string]$Path, [string]$Pattern) {
+    # Check the fixed drive and every component before each non-recursive listing.
+    $directory = Get-LocalInventoryItem $Path
+    if ($directory -isnot [IO.DirectoryInfo]) { throw 'Unverified application directory' }
+    $entries = $directory.EnumerateFileSystemInfos($Pattern, [IO.SearchOption]::TopDirectoryOnly)
+    return ,$entries.GetEnumerator()
+}
+
+function Test-NodePackageScopeEmpty($NodeHome, $ProgramFiles) {
+    if ($NodeHome.status -ne 'complete' -or !$NodeHome.ContainsKey('native') -or
+        !$NodeHome.ContainsKey('wow64')) { return $false }
+    if ($null -eq $NodeHome.native -and $null -eq $NodeHome.wow64) { return $true }
+    $elapsed = [Diagnostics.Stopwatch]::StartNew()
+    $allowed = @(Get-NodeProgramFolders)
+    $roots = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($registration in $NodeHome.native, $NodeHome.wow64) {
+        if ($null -eq $registration) { continue }
+        if ($registration.hive -cne 'HKEY_LOCAL_MACHINE' -or $registration.key -cne 'SOFTWARE\Node.js') { return $false }
+        $registered = $registration.value
+        if ($registered -isnot [string] -or $registered.EndsWith('\\')) { return $false }
+        $approved = $null
+        foreach ($folder in $allowed) {
+            if (!$folder -or $folder -cnotmatch '^[A-Za-z]:\\' -or
+                $folder -notin @($ProgramFiles.directory, $ProgramFiles.directory_x86)) { continue }
+            if ([string]::Equals($registered.TrimEnd('\'), ($folder + '\nodejs'), [StringComparison]::OrdinalIgnoreCase)) {
+                $approved = $folder
+                break
+            }
+        }
+        if (!$approved) { return $false }
+        # The registry chooses among verified locations. It never supplies a path for IO.
+        [void]$roots.Add($approved)
+    }
+
+    $pending = [Collections.Generic.Stack[object]]::new()
+    foreach ($root in $roots) { $pending.Push(@{path=$root; depth=-2}) }
+    $visited = 0
+    $directories = 0
+    while ($pending.Count) {
+        $frame = $pending.Pop()
+        $directories++
+        if ($directories -gt 64 -or $elapsed.ElapsedMilliseconds -gt 1000) { return $false }
+        # Only an exhausted, successful listing can establish that either named child is absent.
+        $pattern = if ($frame.depth -eq -2) { 'nodejs' } elseif ($frame.depth -eq -1) { 'node_modules' } else { '*' }
+        $cursor = Open-NodeDirectoryCursor $frame.path $pattern
+        $found = $false
+        try {
+            while ($cursor.MoveNext()) {
+                $visited++
+                if ($visited -gt 512 -or $elapsed.ElapsedMilliseconds -gt 1000) { return $false }
+                $entry = $cursor.Current
+                $name = $entry.Name
+                $attributes = $entry.Attributes
+                if (!$name -or $name -match '[\\/:*?"<>|\x00-\x1f]|[. ]\z' -or
+                    $null -eq $attributes -or ($attributes -band [IO.FileAttributes]::ReparsePoint) -or
+                    [string]::Equals($name, 'package.json', [StringComparison]::OrdinalIgnoreCase)) { return $false }
+                $isDirectory = $attributes -band [IO.FileAttributes]::Directory
+                if ($frame.depth -lt 0) {
+                    if ($found -or !$isDirectory -or
+                        ![string]::Equals($name, $pattern, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+                    $found = $true
+                }
+                if ($isDirectory -and $frame.depth -lt 3) {
+                    $pending.Push(@{path=($frame.path + '\' + $name); depth=($frame.depth + 1)})
+                }
+            }
+        } finally {
+            if ($cursor -is [IDisposable]) { $cursor.Dispose() }
+        }
+    }
+    return $elapsed.ElapsedMilliseconds -le 1000
+}
+
+function Get-InventoryApplicationMetadata([string]$View, $Budget, [bool]$FileWalkOnly) {
+    if ($FileWalkOnly) { return @{} }
+
+    function Get-ApplicationPath($Value) {
+        # Windows PowerShell 5.1 serializes an implicit empty pipeline as {}.
+        if ($Value -isnot [string] -or $Value.Length -gt 384 -or
+            $Value -match '[\x00-\x1f\x7f-\x9f]') { return $null }
+        try { $size = [Text.UTF8Encoding]::new($false, $true).GetByteCount($Value) } catch { return $null }
+        if ($size -lt 4 -or $size -gt 384) { return $null }
+        $Value
+    }
+
+    function Read-ApplicationPath($Base, [string]$Path, [string]$Name) {
+        $key = $Base.OpenSubKey($Path, $false)
+        if ($null -eq $key) { return $null }
+        try {
+            $raw = $key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+            if ($null -eq $raw) { return $null }
+            $value = Get-ApplicationPath $raw
+            if ($null -eq $value) { throw 'Invalid installation path' }
+            $value
+        } finally { $key.Dispose() }
+    }
+
+    function New-ApplicationRoot([string]$Hive, [string]$Key, [string]$Value, [switch]$Node) {
+        $directory = if ($Node) { $Value.TrimEnd('\') } else { $Value }
+        if ($Key.Length -gt 384 -or $Key -match '[^\x20-\x7e]' -or
+            $directory -cnotmatch '^[A-Za-z]:\\[\x20-\x7e]+\z' -or
+            $directory.Substring(3) -match '[:/*?"<>|]') { throw 'Invalid application root' }
+        foreach ($part in $directory.Substring(3).Split('\')) {
+            if (!$part -or $part.EndsWith('.') -or $part.EndsWith(' ')) { throw 'Invalid application root' }
+        }
+        @{hive=$Hive; key=$Key; value=$Value}
+    }
+
+    function Read-NodeHome($Base) {
+        $key = 'SOFTWARE\Node.js'
+        $path = Read-ApplicationPath $Base $key 'InstallPath'
+        if ($null -eq $path) { return $null }
+        New-ApplicationRoot 'HKEY_LOCAL_MACHINE' $key $path -Node
+    }
+
+    function Get-ApplicationSubkeys($Branch, [int]$Limit) {
+        if ($Branch.SubKeyCount -gt $Limit) { throw 'Too many registry entries' }
+        $names = @($Branch.GetSubKeyNames())
+        if ($names.Count -gt $Limit) { throw 'Too many registry entries' }
+        foreach ($name in $names) {
+            if (!$name -or $name.Length -gt 255 -or $name -match '[\\/\x00-\x1f\x7f]') {
+                throw 'Invalid registry entry'
+            }
+            $name
+        }
+    }
+
+    function Read-MozillaDirectory($Base, [string]$Path, [string]$Hive, [switch]$Thunderbird) {
+        $branch = $Base.OpenSubKey($Path, $false)
+        if ($null -eq $branch) { return $null }
+        try {
+            $result = $null
+            # The native Firefox reader requires end-of-list within 32 calls.
+            $limit = if ($Thunderbird) { 32 } else { 31 }
+            foreach ($name in Get-ApplicationSubkeys $branch $limit) {
+                try { $value = Read-ApplicationPath $branch $name 'Install Directory' }
+                catch { if ($Thunderbird) { continue }; throw }
+                if ($null -eq $value) { continue }
+                if ($Thunderbird) { return $value }
+                if ($null -ne $result) { throw 'Ambiguous Firefox directory' }
+                $result = New-ApplicationRoot $Hive ($Path + '\' + $name) $value
+            }
+            $result
+        } finally { $branch.Dispose() }
+    }
+
+    $facts = @{
+        program_files=@{directory=(Get-ApplicationPath $env:ProgramFiles);
+                        directory_x86=(Get-ApplicationPath ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')))}
+        java_home=$null; thunderbird_home=$null
+        firefox_home=@{status='unavailable'; native=$null; wow64=$null; users=$null}
+        nodejs_home=@{status='unavailable'; native=$null; wow64=$null}
+        nodejs_packages=@{status='unavailable'}
+    }
+    $machine = $wow = $users = $null
+    try {
+        try { $machine = Open-ApplicationRegistry 'LocalMachine' $View } catch {}
+        try { $wow = Open-ApplicationRegistry 'LocalMachine' 'Registry32' } catch {}
+        try {
+            $facts.java_home = Read-ApplicationPath $machine 'SYSTEM\ControlSet001\Control\Session Manager\Environment' 'JAVA_HOME'
+        } catch {}
+        try {
+            $facts.thunderbird_home = Read-MozillaDirectory $machine 'Software\Mozilla\Mozilla Thunderbird' 'HKEY_LOCAL_MACHINE' -Thunderbird
+        } catch {}
+        try {
+            $native = Read-NodeHome $machine
+            $redirected = Read-NodeHome $wow
+            $facts.nodejs_home = @{status='complete'; native=$native; wow64=$redirected}
+            if (Test-NodePackageScopeEmpty $facts.nodejs_home $facts.program_files) {
+                $facts.nodejs_packages.status = 'complete'
+            }
+        } catch {}
+        try {
+            $firefox = 'Software\Mozilla\Mozilla Firefox'
+            $native = Read-MozillaDirectory $machine $firefox 'HKEY_LOCAL_MACHINE'
+            $redirected = Read-MozillaDirectory $wow $firefox 'HKEY_LOCAL_MACHINE'
+            $users = Open-ApplicationRegistry 'Users' $View
+            $roots = @(foreach ($user in Get-ApplicationSubkeys $users 32) {
+                $userHome = Read-MozillaDirectory $users ($user + '\' + $firefox) 'HKEY_USERS'
+                if ($null -ne $userHome) { $userHome }
+            })
+            $facts.firefox_home = @{status='complete'; native=$native; wow64=$redirected; users=$roots}
+        } catch {}
+    } finally {
+        foreach ($key in $machine, $wow, $users) { if ($null -ne $key) { $key.Dispose() } }
+    }
+    $bytes = [Text.Encoding]::UTF8.GetByteCount(($facts | ConvertTo-Json -Depth 6 -Compress))
+    if ($Budget.estimatedBytes + $bytes -gt 5MB) { return @{} }
+    $Budget.estimatedBytes += $bytes
+    $facts
+}
+
 function Open-LocalUserHive([string]$Path) {
     if (-not ('AuditLedger.RegistryHive' -as [type])) {
         Add-Type -TypeDefinition @'
@@ -419,6 +621,7 @@ if ($osSource -eq 'registry') {
         OSArchitecture=$(if ([Environment]::Is64BitOperatingSystem) {'64-bit'} else {'32-bit'})}
 }
 
+$applicationMetadata = Get-InventoryApplicationMetadata $view $output $FileWalkOnly
 if (!$FileWalkOnly) {
     Read-InventorySource 'registry' {
         param($state)
@@ -756,4 +959,4 @@ if (!$FileWalkOnly) {
   revision=$current.UBR; display_version=$current.DisplayVersion;
   manager='registry'; software=$software.ToArray(); software_coverage=$coverage;
   file_walk_progress=$fileWalkProgress;
-  updates=$updates; warnings=$warnings.ToArray()}
+  updates=$updates; warnings=$warnings.ToArray()} + $applicationMetadata
