@@ -8,7 +8,7 @@
 {%- endmacro %}
 {% macro report_links(operation) %}
   {% for format in ("pdf", "xml", "html") %}<a href="{{ path }}/reports/{{ operation }}?format={{ format }}">Скачать {{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}
-  {% if report_encryption_available() and not report_encryption_required() %}<a href="{{ path }}/reports/{{ operation }}?format=pdf&amp;encrypted=1">PDF с шифрованием</a>{% endif %}
+  {% if report_encryption_available() and not report_encryption_required() %}<a href="{{ path }}/reports/{{ operation }}?format=pdf&amp;encrypted=true">PDF с шифрованием</a>{% endif %}
 {% endmacro %}
 {% macro inventory_group_form(group=none) %}
   {% if group and group.option in ('web-winrm', 'web-rpc', 'web-rpc-combined') and not web_winrm %}

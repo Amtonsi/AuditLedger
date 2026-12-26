@@ -106,6 +106,23 @@ class SnapshotPage(HTMLParser):
 
 
 class SnapshotUiTests(TestCase):
+    def test_completed_task_offers_a_valid_optional_encryption_link(self):
+        env = Environment(loader=PackageLoader("auditledger"), autoescape=select_autoescape(("html",)))
+        template = env.get_template("tasks.html")
+        for available, required in ((True, False), (True, True), (False, False)):
+            with self.subTest(available=available, required=required):
+                page = template.render(
+                    request={"url": {"path": "/projects/p/tasks"}}, user=False, project={"id": "p", "name": "Test"},
+                    can_manage=False, tasks=[], runs=[], draft={}, inventory_groups={}, inventory_options={}, modes={},
+                    url_for=lambda name, path: "/static" + path, report_encryption_available=lambda: available,
+                    report_encryption_required=lambda: required, operation_labels={"completed": "OK"},
+                    selected={"id": "op", "task_id": "task", "status": "completed", "payload": {},
+                              "result": {"known": 1, "received": 1, "counts": {}}},
+                )
+                link = '/projects/p/tasks/reports/op?format=pdf&amp;encrypted=true'
+                self.assertEqual(page.count(link), int(available and not required))
+                self.assertNotIn("encrypted=1", page)
+
     def test_history_preserves_the_filters_with_and_without_a_selected_snapshot(self):
         saved = snapshot()
         saved["origin_snapshot_id"] = "origin"
