@@ -48,6 +48,7 @@ function Get-PeArchitecture([string]$Path) {
 
 function Read-InventorySource([string]$Name, [scriptblock]$Read) {
     $state = @{records=0; errors=0; limited=$false}
+    if ($Name -eq 'registry') { $state.capabilities = @('install_location') }
     try {
         & $Read $state | ForEach-Object {
             $_.source = $Name
@@ -56,8 +57,18 @@ function Read-InventorySource([string]$Name, [scriptblock]$Read) {
             $_.vendor = Get-InventoryText $_.vendor 320
             $_.reference = Get-InventoryText $_.reference 384
             if ($_.scope) { $_.scope = Get-InventoryText $_.scope 192 }
+            if ($Name -eq 'appx' -and $_.architecture -in 'X64', 'X86', 'Arm64', 'Neutral') {
+                $_.architecture = ([string]$_.architecture).ToLowerInvariant()
+            }
             # Учитывать экранирование JSON и оставлять место для метаданных покрытия и обновления.
             $size = 220 + 6 * ($_.name.Length + $_.version.Length + $_.vendor.Length + $_.reference.Length + $_.scope.Length)
+            if ($Name -in 'registry', 'user_registry') {
+                foreach ($field in 'value', 'install_home', 'install_location') {
+                    if ($_.Contains($field)) {
+                        $size += 24 + 6 * $_[$field].Length
+                    }
+                }
+            }
             if (($Name -eq 'files' -or $state.records -lt 1500) -and $software.Count -lt 6000 -and ($output.estimatedBytes + $size) -le 5MB) {
                 $software.Add($_)
                 $state.records++
@@ -75,6 +86,28 @@ function Read-InventorySource([string]$Name, [scriptblock]$Read) {
 }
 
 function Read-Uninstall($Hive, [string]$Prefix, [string]$Scope, $State) {
+    function Read-UninstallText($Key, [string]$Name) {
+        $raw = $Key.GetValue($Name, $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($raw -is [string]) {
+            if ($raw.Length -gt 32768) { throw 'Registry string exceeds the inventory limit' }
+            $raw.TrimEnd([char]0)
+        }
+    }
+    if ($Scope -eq 'machine' -and !$Prefix) {
+        $currentPath = 'SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+        try {
+            $currentKey = $Hive.OpenSubKey($currentPath, $false)
+            if ($null -ne $currentKey) {
+                try {
+                    $root = Read-UninstallText $currentKey 'SystemRoot'
+                    if ($root) {
+                        @{name='SystemRoot'; version=''; vendor=''; reference=$currentPath; scope=$Scope;
+                          value=(Get-InventoryText $root 384)}
+                    }
+                } finally { $currentKey.Dispose() }
+            }
+        } catch { $State.errors++ }
+    }
     foreach ($path in $uninstall) {
         try {
             $branch = $Hive.OpenSubKey($Prefix + $path, $false)
@@ -85,10 +118,15 @@ function Read-Uninstall($Hive, [string]$Prefix, [string]$Scope, $State) {
                         $item = $branch.OpenSubKey($key, $false)
                         if ($null -eq $item) { continue }
                         try {
-                            $name = [string]$item.GetValue('DisplayName')
+                            $name = Read-UninstallText $item 'DisplayName'
                             if ($name) {
-                                @{name=$name; version=[string]$item.GetValue('DisplayVersion');
-                                  vendor=[string]$item.GetValue('Publisher'); reference=$path+'\'+$key; scope=$Scope}
+                                $record = @{name=$name; version=[string](Read-UninstallText $item 'DisplayVersion');
+                                    vendor=[string](Read-UninstallText $item 'Publisher'); reference=$path+'\'+$key; scope=$Scope}
+                                $installHome = Read-UninstallText $item 'InstallHome'
+                                $location = Read-UninstallText $item 'InstallLocation'
+                                if ($null -ne $installHome) { $record.install_home = $installHome }
+                                if ($null -ne $location) { $record.install_location = $location }
+                                $record
                             }
                         } finally { $item.Dispose() }
                     } catch { $State.errors++ }
@@ -424,32 +462,50 @@ if (!$FileWalkOnly) {
     Read-InventorySource 'msi' {
         param($state)
         $installer = New-Object -ComObject WindowsInstaller.Installer
-        $products = Get-InstallerProperty $installer 'ProductsEx' @('', 'S-1-1-0', 7)
+        try {
+            $products = @(Get-InstallerProperty $installer 'ProductsEx' @('', 'S-1-1-0', 7))
+        } catch {
+            # ProductsEx может вернуть общий E_FAIL при отсутствии доступа к другим профилям.
+            $state.errors++
+            $state.failed_operation = 'ProductsEx'
+            $state.hresult = $_.Exception.GetBaseException().HResult
+            $products = @(Get-InstallerProperty $installer 'ProductsEx' @('', '', 7))
+            $state.scope = 'machine/current-user'
+            $state.fallback = 'Installer.ProductsEx'
+        }
         foreach ($product in $products) {
             try {
                 if ((Get-InstallerProperty $product 'InstallProperty' @('State')) -ne '5') { continue }
                 @{name=(Get-InstallerProperty $product 'InstallProperty' @('InstalledProductName'));
                   version=(Get-InstallerProperty $product 'InstallProperty' @('VersionString'));
                   vendor=(Get-InstallerProperty $product 'InstallProperty' @('Publisher'));
-                  reference=(Get-InstallerProperty $product 'ProductCode' @())}
+                  reference=(Get-InstallerProperty $product 'ProductCode' @()); scope=''}
             } catch { $state.errors++ }
         }
     }
 
-    function Read-AppxPackageManager($State) {
+    function Read-AppxPackageManager($State, [switch]$CurrentUser) {
         $manager = [Windows.Management.Deployment.PackageManager,Windows.Management.Deployment,ContentType=WindowsRuntime]::new()
         $types = [Windows.Management.Deployment.PackageTypes,Windows.Management.Deployment,ContentType=WindowsRuntime]
         $selected = $types::Main -bor $types::Framework -bor $types::Optional
-        foreach ($package in $manager.FindPackagesWithPackageTypes($selected)) {
+        $packages = if ($CurrentUser) { $manager.FindPackagesForUserWithPackageTypes('', $selected) }
+                    else { $manager.FindPackagesWithPackageTypes($selected) }
+        foreach ($package in $packages) {
             try {
                 $id = $package.Id
-                # Пакет, размещённый на диске, может не иметь пользовательских регистраций установки.
-                $installed = @($manager.FindUsers($id.FullName) | Where-Object InstallState -eq Installed).Count
-                if (!$installed) { continue }
                 $version = $id.Version
-                @{name=$id.Name; version=('{0}.{1}.{2}.{3}' -f $version.Major, $version.Minor, $version.Build, $version.Revision);
-                  vendor=$id.Publisher; architecture=[string]$id.Architecture; reference=$id.FullName;
-                  framework=[bool]$package.IsFramework; registrations=$installed}
+                $row = @{name=$id.Name; version=('{0}.{1}.{2}.{3}' -f $version.Major, $version.Minor, $version.Build, $version.Revision);
+                         vendor=$id.Publisher; architecture=[string]$id.Architecture; reference=$id.FullName;
+                         framework=[bool]$package.IsFramework}
+                if ($CurrentUser) {
+                    $row.scope = 'current-user'
+                } else {
+                    # Размещение на диске не подтверждает регистрацию пакета у пользователя.
+                    $installed = @($manager.FindUsers($id.FullName) | Where-Object InstallState -eq Installed).Count
+                    if (!$installed) { continue }
+                    $row.registrations = $installed
+                }
+                $row
             } catch { $State.errors++ }
         }
     }
@@ -460,31 +516,151 @@ if (!$FileWalkOnly) {
             # Буферизовать вывод команды, чтобы неудачный запрос не дублировал восстановленные записи.
             $packages = @(Get-AppxPackage -AllUsers -PackageTypeFilter Main,Framework,Optional -ErrorAction Stop)
         } catch {
-            Read-AppxPackageManager $state
-            return
+            try { Read-AppxPackageManager $state } catch { $state.errors++ }
+            if (!$state.errors -or $state.records -or $state.limited) { return }
+            # Список текущего пользователя не даёт числа регистраций по всем профилям.
+            $state.scope = 'current-user'
+            try {
+                $packages = @(Get-AppxPackage -PackageTypeFilter Main,Framework,Optional -ErrorAction Stop)
+            } catch {
+                Read-AppxPackageManager $state -CurrentUser
+                return
+            }
         }
         $packages | ForEach-Object {
-            $installed = @($_.PackageUserInformation | Where-Object { $_.InstallState -eq 'Installed' }).Count
-            if ($installed) {
-                @{name=$_.Name; version=[string]$_.Version; vendor=$_.Publisher; architecture=[string]$_.Architecture;
-                  reference=$_.PackageFullName; framework=[bool]$_.IsFramework; registrations=$installed}
+            $row = @{name=$_.Name; version=[string]$_.Version; vendor=$_.Publisher; architecture=[string]$_.Architecture;
+                     reference=$_.PackageFullName; framework=[bool]$_.IsFramework}
+            if ($state.scope -eq 'current-user') {
+                $row.scope = 'current-user'
+                $row
+            } else {
+                $installed = @($_.PackageUserInformation | Where-Object { $_.InstallState -eq 'Installed' }).Count
+                if ($installed) {
+                    $row.registrations = $installed
+                    $row
+                }
             }
         }
     }
 
     Read-InventorySource 'services' {
         param($state)
+        function Initialize-ServiceVersionResource {
+            if ($ExecutionContext.SessionState.LanguageMode -ne 'FullLanguage') { throw 'Version API unavailable' }
+            if ('AuditLedger.ServiceVersionResource' -as [type]) { return }
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+namespace AuditLedger {
+    public static class ServiceVersionResource {
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("version.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        private static extern uint GetFileVersionInfoSizeW(string path, out uint handle);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("version.dll", CharSet=CharSet.Unicode, ExactSpelling=true, SetLastError=true)]
+        private static extern bool GetFileVersionInfoW(string path, uint handle, uint length, IntPtr data);
+
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("version.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+        private static extern bool VerQueryValueW(IntPtr data, string query, out IntPtr value, out uint length);
+
+        private static bool Inside(IntPtr data, uint size, IntPtr field, uint bytes) {
+            long offset = field.ToInt64() - data.ToInt64();
+            return offset >= 0 && bytes <= size && offset <= size - bytes;
+        }
+
+        public static string[] Read(string path) {
+            uint handle;
+            uint size = GetFileVersionInfoSizeW(path, out handle);
+            if (size == 0) {
+                int error = Marshal.GetLastWin32Error();
+                if (error == 5 || error == 32) throw new Win32Exception(error);
+                return null;
+            }
+            if (size > 1048576) throw new InvalidOperationException();
+            IntPtr data = Marshal.AllocHGlobal((int)size);
+            try {
+                if (!GetFileVersionInfoW(path, 0, size, data)) throw new Win32Exception();
+                IntPtr languages;
+                uint bytes;
+                if (!VerQueryValueW(data, @"\VarFileInfo\Translation", out languages, out bytes)) return null;
+                if (bytes > 256 || bytes % 4 != 0 || !Inside(data, size, languages, bytes))
+                    throw new InvalidOperationException();
+                string[] names = {"ProductName", "FileVersion", "ProductVersion", "CompanyName"};
+                string[] result = new string[names.Length];
+                for (int i = 0; i < bytes; i += 4) {
+                    string table = @"\StringFileInfo\" + ((ushort)Marshal.ReadInt16(languages, i)).ToString("x4")
+                        + ((ushort)Marshal.ReadInt16(languages, i + 2)).ToString("x4") + @"\";
+                    for (int n = 0; n < names.Length; n++) {
+                        IntPtr field;
+                        uint chars;
+                        if (!String.IsNullOrEmpty(result[n]) ||
+                            !VerQueryValueW(data, table + names[n], out field, out chars)) continue;
+                        if (chars > 32768 || !Inside(data, size, field, chars * 2))
+                            throw new InvalidOperationException();
+                        result[n] = Marshal.PtrToStringUni(field, (int)chars).TrimEnd('\0').Trim();
+                    }
+                }
+                return result;
+            } finally { Marshal.FreeHGlobal(data); }
+        }
+    }
+}
+'@
+        }
+        $readerTried = $false
+        $readerReady = $false
         foreach ($service in Get-CimInstance Win32_Service) {
             $record = @{name=$service.DisplayName; version=''; vendor=''; reference=$service.Name; scope=$service.State}
-            if ([string]$service.PathName -match '^\s*"?([^"]+?\.exe)(?:"|\s|$)') {
-                $binary = [Environment]::ExpandEnvironmentVariables($Matches[1])
+            if ([string]$service.PathName -match '^\s*(?:"([^"]+\.exe)"|([^"]+?\.exe)(?:\s|$))') {
+                $path = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+                # Normalize separators before applying all local-drive and reparse-point checks.
+                $binary = [Environment]::ExpandEnvironmentVariables($path).Replace('/', '\')
                 if ($binary -notmatch '\\svchost\.exe$') {
                     try {
                         $item = Get-LocalInventoryItem $binary
                         if ($item -is [IO.FileInfo]) {
-                            $record.version = [string]$item.VersionInfo.ProductVersion
-                            if (-not $record.version) { $record.version = [string]$item.VersionInfo.FileVersion }
-                            $record.vendor = [string]$item.VersionInfo.CompanyName
+                            $info = $item.VersionInfo
+                            $version = ([string]$info.FileVersion).Trim()
+                            $product = ([string]$info.ProductName).Trim()
+                            $productVersion = ([string]$info.ProductVersion).Trim()
+                            $vendor = ([string]$info.CompanyName).Trim()
+                            # .NET Framework can discard a translated table when FileVersion is absent.
+                            if (!$version -and (!$product -or !$productVersion)) {
+                                if (!$readerTried) {
+                                    $readerTried = $true
+                                    try { Initialize-ServiceVersionResource; $readerReady = $true }
+                                    catch { $state.errors++ }
+                                }
+                                if ($readerReady) {
+                                    try {
+                                        $fields = [AuditLedger.ServiceVersionResource]::Read($item.FullName)
+                                        if ($fields) {
+                                            if (!$product) { $product = $fields[0] }
+                                            if ($fields[1]) { $version = $fields[1] }
+                                            if (!$productVersion) { $productVersion = $fields[2] }
+                                            if (!$vendor) { $vendor = $fields[3] }
+                                        }
+                                    } catch { $state.errors++ }
+                                }
+                            }
+                            if ($version.Contains('(')) {
+                                # Match the native reader's fixed version for annotated file versions.
+                                $parts = @($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
+                                $valid = $true
+                                foreach ($part in $parts) {
+                                    if ($part -isnot [int] -or $part -lt 0 -or $part -gt 65535) { $valid = $false; break }
+                                }
+                                if ($valid) { $version = $parts -join '.' }
+                            }
+                            if (!$version) { $version = $productVersion }
+                            if ($product -and $version) {
+                                $record.version = $version
+                                $record.vendor = $vendor
+                            }
                         }
                     } catch {
                         # Сохранять регистрацию службы, даже если её двоичный файл нельзя прочитать.
