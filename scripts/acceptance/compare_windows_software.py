@@ -19,6 +19,8 @@ from scripts.acceptance.compare_snapshot_imports import (
 SOURCES = ("registry", "user_registry", "msi", "appx", "services", "files")
 STATUSES = ("complete", "partial", "unavailable", "not_applicable", "not_configured")
 PUBLIC_WARNINGS = SOFTWARE_WARNINGS | UPDATE_WARNINGS | {MSI_WARNING}
+LIMIT_COUNTS = ("errors", "failures_dropped", "access_denied", "files_seen", "directories_seen",
+                "binaries_seen", "reparse_skipped")
 
 
 def validate(source):
@@ -42,7 +44,7 @@ def validate(source):
         require(type(entry["records"]) is int and entry["records"] == len(rows))
         require(not rows or entry["status"] in ("complete", "partial"))
         require(entry["status"] != "not_configured" or key == "files")
-        require(type(entry.get("errors", 0)) is int and entry.get("errors", 0) >= 0)
+        require(all(type(entry.get(field, 0)) is int and entry.get(field, 0) >= 0 for field in LIMIT_COUNTS))
         require(type(entry.get("limited", False)) is bool)
         require(entry["status"] != "complete" or not (entry.get("errors") or entry.get("limited")))
         if key in ("msi", "appx"):
@@ -109,8 +111,8 @@ def _compare(snapshot, collector):
             **counts(left[key], right[key]),
             "agent_status": x["status"], "agentless_status": y["status"],
             "scope_equal": scope(scope_fields, x) == scope(scope_fields, y),
-            "limits_equal": all(x.get(field, default) == y.get(field, default)
-                                for field, default in (("errors", 0), ("limited", False))),
+            "limits_equal": (x.get("limited", False) == y.get("limited", False)
+                             and all(x.get(field, 0) == y.get(field, 0) for field in LIMIT_COUNTS)),
         }
     # A state change is still a strict difference. Count it separately for diagnosis.
     without_state = [[{k: v for k, v in row.items() if k != "scope"} for row in groups["services"]]
@@ -129,8 +131,11 @@ def _compare(snapshot, collector):
                       for x in by_source.values())
     same_updates = (updates["available"] and updates["scope_equal"] and update_flags[0] == update_flags[1]
                     and updates["agent_only"] == updates["agentless_only"] == 0)
-    seen = all(item["agent_status"] in ("partial", "complete") for name, item in by_source.items()
-               if name != "files" or item["agent_status"] != "not_configured")
+    # AppX is inapplicable before Windows 8. An unavailable source is still a gap.
+    seen = all(item["agent_status"] in ("partial", "complete")
+               or (name == "files" and item["agent_status"] == "not_configured")
+               or (name == "appx" and platform.build[:2] < (6, 2) and item["agent_status"] == "not_applicable")
+               for name, item in by_source.items())
     software_matches = bool(total["equal"] and seen and same_rows and same_limits and same_updates
                             and software_flags[0] == software_flags[1] and "software_unavailable" not in software_flags[0])
     # Only compare the six typed metadata fields. Raw files are outside this check.

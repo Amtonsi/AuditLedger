@@ -33,6 +33,31 @@ def example(version="10.0.19045", caption="Windows 10 Pro", arch="x64"):
 
 
 class CompareImports(TestCase):
+    def test_shared_update_loss_is_not_equivalent_to_deduplication(self):
+        doc, _ = example()
+        doc["inventory"]["updates"] = ["KB1", "KB2", "KB1"]
+        raw = encode(doc)
+        report = tool.folder_snapshots.parse(raw, "192.0.2.1")
+        self.assertTrue(tool.compare(raw, encode({"report": report}))["exact"])
+        report["updates"] = ["KB1"]
+        with mock.patch.object(tool.folder_snapshots, "parse", return_value=report):
+            result = tool.compare(raw, encode({"report": report}))
+        self.assertFalse(result["updates_match"])
+        self.assertFalse(result["exact"])
+        self.assertNotIn("KB", json.dumps(result))
+
+    def test_common_truncation_or_invalid_source_update_is_not_exact(self):
+        for ids in (["KB" + str(i) for i in range(4097)], ["KB1", None], ["KB1", "X" * 81]):
+            with self.subTest(size=len(ids)):
+                doc, _ = example()
+                doc["inventory"]["updates"] = ids
+                raw = encode(doc)
+                report = tool.folder_snapshots.parse(raw, "192.0.2.1")
+                result = tool.compare(raw, encode({"report": report}))
+                self.assertFalse(result["updates_match"])
+                self.assertFalse(result["exact"])
+                self.assertNotIn("KB", json.dumps(result))
+
     def test_shared_loss_of_a_nested_installation_path_is_visible_without_disclosing_it(self):
         doc, _ = example()
         user = {"hive": "HKEY_USERS", "key": r"Example\Software\Mozilla\Mozilla Firefox\1.0",

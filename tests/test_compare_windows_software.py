@@ -36,6 +36,42 @@ def pair():
 
 
 class SoftwareParityTests(unittest.TestCase):
+    def test_equal_partial_rows_do_not_hide_different_collection_counts(self):
+        for key, field in (("msi", "failures_dropped"), ("files", "files_seen"),
+                           ("files", "directories_seen"), ("files", "binaries_seen"),
+                           ("files", "access_denied"), ("files", "reparse_skipped")):
+            with self.subTest(field=field):
+                a, b = pair()
+                for source in (a["inventory"], b):
+                    source["software_coverage"]["files"].update(
+                        status="partial", roots=["C:\\"], all_local_disks=True, errors=2)
+                    source["software_coverage"][key][field] = 1
+                self.assertTrue(tool.compare(encode(a), encode(b))["exact_observations"])
+                b["software_coverage"][key][field] = 0
+                result = tool.compare(encode(a), encode(b))
+                self.assertTrue(result["same_rows"])
+                self.assertFalse(result["sources"][key]["limits_equal"])
+                self.assertFalse(result["same_limits"])
+                self.assertFalse(result["exact_observations"])
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_appx_not_applicable_is_only_accepted_on_pre_windows_8(self):
+        for version, os, arch, status, match in (
+            ("5.1.2600", "Windows XP Professional", "x86", "not_applicable", True),
+            ("6.1.7601", "Windows 7", "x64", "not_applicable", True),
+            ("10.0.22631", "Windows 11", "x64", "not_applicable", False),
+            ("10.0.22631", "Windows 11", "x64", "unavailable", False),
+        ):
+            with self.subTest(version=version, status=status):
+                a, b = pair()
+                for source in (a["inventory"], b):
+                    source.update(release=version, build=version.split(".")[2], os=os, architecture=arch)
+                    source["software"] = [r for r in source["software"] if r["source"] != "appx"]
+                    source["software_coverage"]["appx"] = {"status": status, "records": 0}
+                result = tool.compare(encode(a), encode(b))
+                self.assertIs(result["exact_observations"], match)
+                self.assertFalse(result["all_sources_complete"])
+
     def test_equal_raw_paths_still_require_lossless_normalization(self):
         a, b = pair()
         node = {"hive": "HKEY_LOCAL_MACHINE", "key": r"Software\Node.js", "value": "D:\\Программы\\PRIVATE\\"}

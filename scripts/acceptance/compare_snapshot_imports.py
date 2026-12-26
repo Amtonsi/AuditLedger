@@ -82,6 +82,16 @@ def software(rows):
     return Counter(typed({**row, "evidence": sorted(row["evidence"], key=typed)}) for row in rows)
 
 
+def updates_match(source, local, server):
+    # Both importers deduplicate IDs. A shared omission or truncation is still a loss.
+    raw = source.get("updates", [])
+    if not isinstance(raw, list) or not all(isinstance(item, str) and item.strip() for item in raw):
+        return False
+    expected = Counter({typed(item.strip()) for item in raw})
+    return (isinstance(local["updates"], list) and isinstance(server["updates"], list)
+            and expected == Counter(map(typed, local["updates"])) == Counter(map(typed, server["updates"])))
+
+
 def audit(report):
     sections, warnings = report["audit"]["sections"], report["warnings"]
     require(isinstance(sections, dict) and isinstance(warnings, list)
@@ -159,7 +169,7 @@ def _compare(raw, exported):
         "node_identity_match": typed(local.get("node_identity")) == typed(server.get("node_identity")),
         "application_fields_match": typed(applications(local)) == typed(applications(server)),
         "application_paths_match": application_paths(source) == application_paths(local) == application_paths(server),
-        "updates_match": (Counter(map(typed, local["updates"])) == Counter(map(typed, server["updates"]))
+        "updates_match": (updates_match(source, local, server)
                           and local.get("update_scope") == server.get("update_scope")
                           and (local_warnings & UPDATE_WARNINGS) == (server_warnings & UPDATE_WARNINGS)),
         "host_match": text(source["host"]) == text(local["host"]) == text(server["host"]),
