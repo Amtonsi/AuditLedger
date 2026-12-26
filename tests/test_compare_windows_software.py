@@ -133,6 +133,19 @@ class SoftwareParityTests(unittest.TestCase):
                 self.assertFalse(result["exact_observations"])
                 self.assertNotIn("PRIVATE", json.dumps(result))
 
+    def test_equal_but_overstated_coverage_does_not_pass(self):
+        for key, extra in (("user_registry", {"profiles_unloaded": 1}),
+                           ("msi", {"native_status": 5}), ("msi", {"failures_dropped": 1})):
+            with self.subTest(key=key, extra=extra):
+                a, b = pair()
+                for data in (a["inventory"], b):
+                    data["software_coverage"][key] = {"status": "complete", "records": 1, **extra}
+                result = tool.compare(encode(a), encode(b))
+                self.assertTrue(result["same_rows"])
+                self.assertFalse(result["exact_observations"])
+                self.assertFalse(result["all_sources_complete"])
+                self.assertEqual(result["overstated_sources"], {"agent": [key], "agentless": [key]})
+
     def test_matching_partial_inputs_do_not_claim_coverage_or_emit_private_values(self):
         a, b = pair()
         result = tool.compare(encode(a), encode(b))

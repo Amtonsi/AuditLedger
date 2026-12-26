@@ -693,7 +693,20 @@ def windows_coverage(raw, platform=None):
                 section[field] = value
         if item.get("limited") is True:
             section["limited"] = True
-        if source == "msi" and status == "complete" and item.get("scope") == "machine/current-user":
+        # An optimistic status cannot override an explicit restriction or a collection error.
+        msi_code = item.get("native_status")
+        dropped = item.get("failures_dropped")
+        if status == "complete" and (
+            section.get("limited") or section.get("errors") or section.get("profiles_unloaded")
+            or (source in ("msi", "files") and (
+                (type(dropped) is int and dropped > 0)
+                or (isinstance(item.get("failures"), list) and item["failures"])
+            ))
+            or (source == "msi" and (
+                item.get("scope") == "machine/current-user"
+                or (type(msi_code) is int and 0 < msi_code < 2**32)
+            ))
+        ):
             section["status"] = "partial"
         if source == "msi" and (item.get("status") in ("partial", "unavailable") or section["status"] == "partial"):
             for field, allowed in (
@@ -1055,7 +1068,17 @@ def _windows_rows(data, name, warnings):
     return valid
 
 
-def _limit_software_coverage(coverage, rows, warnings):
+def _limit_software_coverage(coverage, rows, warnings, data):
+    # Counts refer to observations before grouping. Older inputs can omit either field.
+    raw = data.get("software_coverage")
+    if isinstance(data.get("software"), list) and isinstance(raw, dict):
+        counts = Counter(row["source"] for row in rows)
+        for source, section in coverage.items():
+            if section["status"] != "complete":
+                continue
+            records = raw[source].get("records")
+            if type(records) is int and records != counts[source]:
+                section["status"] = "partial"
     if any(flag in warnings for flag in ("software_unavailable", "software_truncated", "software_rows_invalid")):
         unavailable = not rows and "software_unavailable" in warnings
         for section in coverage.values():
@@ -1107,7 +1130,7 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
     if with_sources:
         platform = windows_platform.from_report(report)
         coverage = windows_coverage(data["software_coverage"], platform)
-        _limit_software_coverage(coverage, software, report["warnings"])
+        _limit_software_coverage(coverage, software, report["warnings"], data)
         report["software_coverage"] = coverage
     report["software"] = windows_software(
         software, with_sources,

@@ -87,6 +87,15 @@ def _compare(snapshot, collector):
     reported = {side: "warnings" in data for side, data in inputs.items()}
     same_warnings = (reported["agent"] == reported["agentless"]
                      and warning_counts["agent_only"] == warning_counts["agentless_only"] == 0)
+    # Two identical overclaims are not proof of a complete observation.
+    overstated = {}
+    for side, data in inputs.items():
+        raw = data["software_coverage"]
+        normalized = managed_inventory.windows_coverage(raw, platform)
+        managed_inventory._limit_software_coverage(normalized, data["software"], data.get("warnings", []), data)
+        overstated[side] = [key for key in SOURCES if raw[key]["status"] == "complete"
+                            and normalized[key]["status"] not in ("complete", "not_applicable")]
+    consistent = not any(overstated.values())
     flags = {side: set(data.get("warnings", [])) & PUBLIC_WARNINGS
              for side, data in inputs.items()}
     software_flags = [items & SOFTWARE_WARNINGS for items in flags.values()]
@@ -137,7 +146,8 @@ def _compare(snapshot, collector):
         "schema": "auditledger.windows-software-comparison/1",
         "sources": by_source, "total": total, "service_state_only": states, "updates": updates,
         "same_limits": same_limits, "same_rows": same_rows, "same_updates": same_updates,
-        "all_sources_complete": (not any(items - UPDATE_WARNINGS for items in flags.values())
+        "overstated_sources": overstated,
+        "all_sources_complete": (consistent and not any(items - UPDATE_WARNINGS for items in flags.values())
                                  and all(x["agent_status"] == x["agentless_status"] == "complete"
                                          for x in by_source.values())),
         "same_warnings": same_warnings, "warning_counts": warning_counts, "warnings_reported": reported,
@@ -147,7 +157,8 @@ def _compare(snapshot, collector):
         "application_metadata": metadata,
         "application_paths_preserved": paths_preserved,
         "software_and_updates_match": software_matches,
-        "exact_observations": software_matches and metadata_matches and same_warnings and all(paths_preserved.values()),
+        "exact_observations": (software_matches and metadata_matches and same_warnings
+                               and consistent and all(paths_preserved.values())),
     }
 
 

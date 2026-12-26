@@ -639,10 +639,22 @@ pub(crate) fn windows_coverage(
             section["scope"] = json!("current-user");
             section["status"] = json!("partial");
         }
+        let has_failures = matches!(source, "msi" | "files")
+            && (item.get("failures_dropped").and_then(Value::as_u64).is_some_and(|n| n > 0)
+                || item.get("failures").and_then(Value::as_array).is_some_and(|r| !r.is_empty()));
+        let restricted_msi = source == "msi"
+            && (item.get("scope").and_then(Value::as_str) == Some("machine/current-user")
+                || unsigned(item.get("native_status"), u32::MAX as u64).is_some_and(|n| n > 0));
+        if status == "complete"
+            && (section["limited"] == true
+                || section["errors"].as_u64().is_some_and(|n| n > 0)
+                || section["profiles_unloaded"].as_u64().is_some_and(|n| n > 0)
+                || has_failures
+                || restricted_msi)
+        {
+            section["status"] = json!("partial");
+        }
         if source == "msi" {
-            if status == "complete" && item.get("scope").and_then(Value::as_str) == Some("machine/current-user") {
-                section["status"] = json!("partial");
-            }
             preserve_msi_diagnostics(&mut section, &item);
             let mut overflow = 0_u64;
             if let Some(failures) = item.get("failures").and_then(Value::as_array) {
@@ -839,6 +851,28 @@ fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value) {
     let Some(sources) = report["software_coverage"].as_object_mut() else {
         return;
     };
+    // Counts refer to input observations. Grouping software rows can merge multiple records.
+    if let (Some(rows), Some(input)) = (
+        data.get("software").and_then(Value::as_array),
+        data.get("software_coverage"),
+    ) {
+        let mut counts = std::collections::BTreeMap::new();
+        for row in rows {
+            if let Some(source) = row["source"].as_str().filter(|s| supported_software_source(s)) {
+                *counts.entry(source).or_insert(0_u64) += 1;
+            }
+        }
+        for (name, source) in sources.iter_mut() {
+            let count = counts.get(name.as_str()).copied().unwrap_or(0);
+            let supplied = &input[name.as_str()]["records"];
+            if source["status"] == "complete"
+                && (supplied.is_i64() || supplied.is_u64())
+                && supplied.as_u64() != Some(count)
+            {
+                source["status"] = json!("partial");
+            }
+        }
+    }
     if msi_limited {
         if let Some(source) = sources.get_mut("msi").filter(|s| s["status"] == "complete") {
             source["status"] = json!("partial");
@@ -1136,6 +1170,56 @@ pub(crate) fn inventory_receipt(report: &Value, transport: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_sources_cannot_assert_full_coverage() {
+        for (source, restrictions) in [
+            ("registry", json!({"limited":true})),
+            ("user_registry", json!({"profiles_unloaded":1})),
+            ("services", json!({"errors":1})),
+            ("registry", json!({"records":4})),
+            ("registry", json!({"records":0})),
+            ("msi", json!({"native_status":5})),
+            ("files", json!({"failures_dropped":1})),
+            ("msi", json!({"errors":1,"failed_operation":"ProductsEx"})),
+        ] {
+            let mut data = json!({
+                "platform":"windows","os":"Windows 11","release":"10.0.26000",
+                "software":[{"name":"Observed","source":source}],
+                "software_coverage":{"appx":{"status":"complete","records":0}}
+            });
+            let mut entry = json!({"status":"complete","records":1});
+            entry.as_object_mut().unwrap().extend(restrictions.as_object().unwrap().clone());
+            data["software_coverage"][source] = entry.clone();
+            let report = windows_report(&data).unwrap();
+            let checked = &report["software_coverage"][source];
+            assert_eq!(checked["status"], "partial", "{source} {entry}");
+            assert_eq!(checked["records"], entry["records"]);
+            assert_eq!(checked["failed_operation"], entry["failed_operation"]);
+            assert_eq!(report["software_coverage"]["appx"]["status"], "complete");
+        }
+    }
+
+    #[test]
+    fn source_record_count_precedes_grouping_and_allows_missing_optional_fields() {
+        let mut data = json!({
+            "platform":"windows","os":"Windows 11",
+            "software_coverage":{"registry":{"status":"complete","records":2}},
+        });
+        for rows in [None, Some(json!([
+            {"name":"Same","source":"registry","reference":"First"},
+            {"name":"Same","source":"registry","reference":"Second"}
+        ]))] {
+            if let Some(rows) = rows {
+                data["software"] = rows;
+            }
+            let report = windows_report(&data).unwrap();
+            assert_eq!(report["software_coverage"]["registry"]["status"], "complete");
+        }
+        data["software_coverage"]["registry"] = json!({"status":"complete"});
+        let report = windows_report(&data).unwrap();
+        assert_eq!(report["software_coverage"]["registry"]["status"], "complete");
+    }
 
     #[test]
     fn extended_msi_warning_survives_import_and_restricts_only_msi() {

@@ -256,6 +256,42 @@ class WindowsImportValidationTests(TestCase):
                                               "users": [invalid]}
             self.assertNotIn("firefox_home", self.rpc())
 
+    def test_source_cannot_be_complete_when_its_evidence_contradicts_that_status(self):
+        for source, contradiction in (
+            ("registry", {"limited": True}), ("services", {"errors": 1}),
+            ("user_registry", {"profiles_unloaded": 1}), ("registry", {"records": 4}),
+            ("registry", {"records": 0}), ("msi", {"native_status": 5}),
+            ("files", {"failures_dropped": 1}), ("msi", {"errors": 1, "failed_operation": "ProductsEx"}),
+        ):
+            for parse in (self.offline, self.rpc):
+                with self.subTest(source=source, issue=tuple(contradiction), parser=parse.__name__):
+                    before = self.inventory["software_coverage"]
+                    self.inventory["software_coverage"] = {
+                        **before, source: {"status": "complete", "records": 1, **contradiction},
+                    }
+                    try:
+                        report = parse()
+                        limited = report["software_coverage"][source]
+                        self.assertEqual(limited["status"], "partial")
+                        self.assertEqual(limited["records"], contradiction.get("records", 1))
+                        self.assertEqual(report["warnings"].count("windows_software_incomplete"), 1)
+                        self.assertEqual(report["software_coverage"]["appx"]["status"], "complete")
+                        if "failed_operation" in contradiction:
+                            self.assertEqual(limited["failed_operation"], "ProductsEx")
+                    finally:
+                        self.inventory["software_coverage"] = before
+
+    def test_record_check_counts_input_observations_and_allows_omitted_count(self):
+        row = {"name": "Repeated", "source": "registry", "version": "1"}
+        self.inventory["software"] = [dict(row, reference="First"), dict(row, reference="Second")]
+        for extra in ({}, {"records": 2}):
+            self.inventory["software_coverage"] = {"registry": {"status": "complete", **extra}}
+            for parse in (self.offline, self.rpc):
+                with self.subTest(supplied=bool(extra), parser=parse.__name__):
+                    report = parse()
+                    self.assertEqual(report["software_coverage"]["registry"]["status"], "complete")
+                    self.assertEqual(sum(len(row["evidence"]) for row in report["software"]), 2)
+
     def test_optional_lists_and_repeated_warnings_do_not_create_duplicate_counts(self):
         for key in ("updates", "software"):
             self.inventory.pop(key)
