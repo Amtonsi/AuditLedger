@@ -4,7 +4,9 @@ use super::super::{
 };
 use super::wide;
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS};
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER, ERROR_MORE_DATA, ERROR_NO_MORE_ITEMS,
+};
 use windows::Win32::System::ApplicationInstallationAndServicing::{
     MsiEnumProductsExW, MsiGetProductInfoExW, MSIINSTALLCONTEXT, MSIINSTALLCONTEXT_ALL,
     MSIINSTALLCONTEXT_MACHINE,
@@ -13,7 +15,7 @@ use windows::Win32::System::ApplicationInstallationAndServicing::{
 trait MsiProvider {
     fn enum_products(
         &self,
-        user_sid: &str,
+        user_sid: Option<&str>,
         index: u32,
         installed_code: &mut [u16; 39],
         context: &mut MSIINSTALLCONTEXT,
@@ -37,18 +39,18 @@ struct WindowsMsiProvider;
 impl MsiProvider for WindowsMsiProvider {
     fn enum_products(
         &self,
-        user_sid: &str,
+        user_sid: Option<&str>,
         index: u32,
         installed_code: &mut [u16; 39],
         context: &mut MSIINSTALLCONTEXT,
         installed_sid: &mut [u16; 256],
         sid_length: &mut u32,
     ) -> u32 {
-        let user_sid = wide(user_sid);
+        let user_sid = user_sid.map(wide);
         unsafe {
             MsiEnumProductsExW(
                 PCWSTR::null(),
-                PCWSTR(user_sid.as_ptr()),
+                user_sid.as_ref().map_or(PCWSTR::null(), |sid| PCWSTR(sid.as_ptr())),
                 MSIINSTALLCONTEXT_ALL.0 as u32,
                 index,
                 Some(installed_code),
@@ -171,6 +173,10 @@ pub fn collect_products() -> MsiProducts {
 }
 
 fn collect_products_with(provider: &impl MsiProvider) -> MsiProducts {
+    collect_in_scope(provider, Some("S-1-1-0"))
+}
+
+fn collect_in_scope(provider: &impl MsiProvider, scope: Option<&str>) -> MsiProducts {
     let mut products = Vec::new();
     let mut failures = Vec::new();
     let mut failures_dropped = 0u32;
@@ -180,15 +186,28 @@ fn collect_products_with(provider: &impl MsiProvider) -> MsiProducts {
         let mut installed_sid = [0u16; 256];
         let mut sid_length = installed_sid.len() as u32;
         let status = provider.enum_products(
-            "S-1-1-0",
+            scope,
             index,
             &mut installed_code,
             &mut context,
             &mut installed_sid,
             &mut sid_length,
         );
+        // Without elevation, the all-users query can fail even when MSI
+        // can list machine products and those of the signed-in user. Only
+        // restart before the first product. Never combine two partial lists.
+        if index == 0 && scope.is_some() && status == ERROR_ACCESS_DENIED.0 {
+            let mut local = collect_in_scope(provider, None);
+            if local.native_status.is_none() || local.products.iter().any(Result::is_ok) {
+                local.local_fallback = true;
+                local.products.push(Err("MSI all-users inventory denied".to_owned()));
+            }
+            local.native_status = Some(status);
+            return local;
+        }
         if status == ERROR_NO_MORE_ITEMS.0 {
             return MsiProducts {
+                local_fallback: false,
                 products,
                 native_status: None,
                 failures,
@@ -198,6 +217,7 @@ fn collect_products_with(provider: &impl MsiProvider) -> MsiProducts {
         if status != 0 {
             products.push(Err("MSI enumeration failed".to_string()));
             return MsiProducts {
+                local_fallback: false,
                 products,
                 native_status: Some(status),
                 failures,
@@ -286,6 +306,7 @@ fn collect_products_with(provider: &impl MsiProvider) -> MsiProducts {
         }
     }
     MsiProducts {
+        local_fallback: false,
         products,
         native_status: None,
         failures,
@@ -307,6 +328,8 @@ mod tests {
         values: HashMap<(String, String), Vec<u16>>,
         native_errors: HashMap<(String, String), u32>,
         enumeration_error: Option<(u32, u32)>,
+        allow_current_user: bool,
+        enumerations: RefCell<Vec<(u32, bool)>>,
         context: MSIINSTALLCONTEXT,
         enumerated_sid: String,
         null_probe_calls: Cell<usize>,
@@ -321,6 +344,8 @@ mod tests {
                 values: HashMap::new(),
                 native_errors: HashMap::new(),
                 enumeration_error: None,
+                allow_current_user: false,
+                enumerations: RefCell::new(Vec::new()),
                 context: MSIINSTALLCONTEXT_MACHINE,
                 enumerated_sid: "S-1-5-21-42".to_string(),
                 null_probe_calls: Cell::new(0),
@@ -363,14 +388,19 @@ mod tests {
     impl MsiProvider for FakeProvider {
         fn enum_products(
             &self,
-            _user_sid: &str,
+            user_sid: Option<&str>,
             index: u32,
             installed_code: &mut [u16; 39],
             context: &mut MSIINSTALLCONTEXT,
             installed_sid: &mut [u16; 256],
             sid_length: &mut u32,
         ) -> u32 {
-            if self.enumeration_error.map(|(at, _)| at) == Some(index) {
+            assert!(matches!(user_sid, Some("S-1-1-0") | None));
+            let all_users = user_sid.is_some();
+            self.enumerations.borrow_mut().push((index, all_users));
+            if (all_users || !self.allow_current_user)
+                && self.enumeration_error.map(|(at, _)| at) == Some(index)
+            {
                 return self.enumeration_error.unwrap().1;
             }
             let Some(product_code) = self.product_codes.get(index as usize) else {
@@ -525,6 +555,7 @@ mod tests {
             .all(|calls| { calls[0].as_deref() == Some("S-1-1-0") && calls[1].is_none() }));
         drop(seen_user_sids);
         let coverage = msi_coverage(MsiProducts {
+            local_fallback: false,
             products,
             native_status: None,
             failures: Vec::new(),
@@ -660,6 +691,51 @@ mod tests {
         assert!(invalid.failure.is_none());
         assert!(oversize.failure.is_none());
         assert_eq!(provider.null_probe_calls.get(), 0);
+    }
+
+    #[test]
+    fn first_all_users_denial_keeps_local_products_and_the_permission_error() {
+        let mut provider = FakeProvider::new(vec![product_code(0), product_code(1)]);
+        provider.enumeration_error = Some((0, 5));
+        provider.allow_current_user = true;
+        let products = collect_products_with(&provider);
+        assert_eq!(*provider.enumerations.borrow(), [(0, true), (0, false), (1, false), (2, false)]);
+        let coverage = msi_coverage(products);
+        assert_eq!(coverage.status, "partial");
+        assert_eq!(coverage.records, 2);
+        assert_eq!(coverage.errors, 1);
+        assert_eq!(coverage.native_status, Some(5));
+        let raw = serde_json::to_value(coverage).unwrap();
+        assert_eq!(raw["scope"], "machine/current-user");
+        assert_eq!(raw["fallback"], "MsiEnumProductsExW");
+    }
+
+    #[test]
+    fn an_empty_local_view_does_not_prove_a_complete_machine_inventory() {
+        let mut provider = FakeProvider::default();
+        provider.enumeration_error = Some((0, 5));
+        provider.allow_current_user = true;
+        let coverage = msi_coverage(collect_products_with(&provider));
+        assert_eq!(*provider.enumerations.borrow(), [(0, true), (0, false)]);
+        assert_eq!(coverage.status, "unavailable");
+        assert_eq!(coverage.native_status, Some(5));
+        assert_eq!(coverage.errors, 1);
+    }
+
+    #[test]
+    fn no_restart_after_a_partial_enumeration_or_non_permission_error() {
+        for (at, code) in [(1, 5), (0, 87)] {
+            let mut provider = FakeProvider::new(vec![product_code(0), product_code(1)]);
+            provider.enumeration_error = Some((at, code));
+            provider.allow_current_user = true;
+            let coverage = msi_coverage(collect_products_with(&provider));
+            assert_eq!(coverage.records, at as usize);
+            assert_eq!(coverage.native_status, Some(code));
+            assert!(provider.enumerations.borrow().iter().all(|(_, all)| *all));
+            let raw = serde_json::to_value(coverage).unwrap();
+            assert!(raw.get("scope").is_none());
+            assert!(raw.get("fallback").is_none());
+        }
     }
 
     #[test]

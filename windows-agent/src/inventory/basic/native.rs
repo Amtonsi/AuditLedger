@@ -709,6 +709,7 @@ fn user_registry_error() -> Coverage {
         profiles_unloaded: Some(0),
         profiles_offline_read: Some(0),
         native_status: None,
+        msi_local_fallback: false,
         capabilities: None,
     }
 }
@@ -983,6 +984,7 @@ pub fn collect_full(deep_local_inventory: bool) -> Result<BasicInventory, String
             profiles_unloaded: None,
             profiles_offline_read: None,
             native_status: None,
+            msi_local_fallback: false,
             capabilities: None,
         },
     );
@@ -997,6 +999,7 @@ pub fn collect_full(deep_local_inventory: bool) -> Result<BasicInventory, String
             profiles_unloaded: None,
             profiles_offline_read: None,
             native_status: None,
+            msi_local_fallback: false,
             capabilities: None,
         },
     );

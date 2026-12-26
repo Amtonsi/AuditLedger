@@ -237,6 +237,7 @@ pub struct Coverage {
     pub profiles_offline_read: Option<usize>,
     pub native_status: Option<u32>,
     pub capabilities: Option<Vec<String>>,
+    pub msi_local_fallback: bool,
 }
 
 impl Coverage {
@@ -291,7 +292,7 @@ impl Serialize for Coverage {
         S: serde::Serializer,
     {
         let msi_diagnostics = self.msi_diagnostics();
-        let mut state = serializer.serialize_struct("Coverage", 10)?;
+        let mut state = serializer.serialize_struct("Coverage", 13)?;
         state.serialize_field("records", &self.records)?;
         state.serialize_field("errors", &self.errors)?;
         state.serialize_field("limited", &self.limited)?;
@@ -307,6 +308,11 @@ impl Serialize for Coverage {
         }
         if let Some(native_status) = self.native_status {
             state.serialize_field("native_status", &native_status)?;
+        }
+        if self.msi_local_fallback {
+            state.serialize_field("failed_operation", "MsiEnumProductsExW")?;
+            state.serialize_field("fallback", "MsiEnumProductsExW")?;
+            state.serialize_field("scope", "machine/current-user")?;
         }
         if msi_diagnostics.is_none() {
             if let Some(capabilities) = &self.capabilities {
@@ -358,6 +364,7 @@ pub fn msi_value_buffer(required_units: usize) -> Result<Vec<u16>, String> {
 
 #[derive(Debug)]
 pub struct MsiProducts {
+    pub local_fallback: bool,
     pub products: Vec<Result<MsiProductRecord, String>>,
     pub native_status: Option<u32>,
     pub failures: Vec<MsiFailure>,
@@ -370,6 +377,7 @@ pub fn append_msi_products_with_status(
     budget: &mut SoftwareBudget,
 ) -> Coverage {
     let MsiProducts {
+        local_fallback,
         products,
         native_status,
         failures,
@@ -385,6 +393,7 @@ pub fn append_msi_products_with_status(
         };
     }
     coverage.native_status = native_status;
+    coverage.msi_local_fallback = local_fallback;
     coverage.set_msi_diagnostics(failures, failures_dropped);
     coverage
 }
@@ -622,6 +631,7 @@ fn source_coverage(state: SourceState) -> Coverage {
         profiles_unloaded: None,
         profiles_offline_read: None,
         native_status: None,
+        msi_local_fallback: false,
         capabilities: None,
     }
 }
@@ -747,6 +757,7 @@ where
         profiles_unloaded: Some(unloaded),
         profiles_offline_read: Some(offline_read_count),
         native_status: None,
+        msi_local_fallback: false,
         capabilities: None,
     }
 }
@@ -886,6 +897,7 @@ pub fn assemble_inventory(
             profiles_unloaded: Some(0),
             profiles_offline_read: Some(0),
             native_status: None,
+            msi_local_fallback: false,
             capabilities: None,
         },
     );
@@ -900,6 +912,7 @@ pub fn assemble_inventory(
             profiles_unloaded: None,
             profiles_offline_read: None,
             native_status: None,
+            msi_local_fallback: false,
             capabilities: None,
         },
     );
@@ -1378,6 +1391,7 @@ mod tests {
         let mut budget = SoftwareBudget::default();
         let coverage = append_msi_products_with_status(
             MsiProducts {
+                local_fallback: false,
                 products: vec![Err("MSI enumeration failed".to_string())],
                 native_status: Some(87),
                 failures: Vec::new(),
@@ -1394,6 +1408,7 @@ mod tests {
         let mut budget = SoftwareBudget::default();
         let coverage = append_msi_products_with_status(
             MsiProducts {
+                local_fallback: false,
                 products: vec![Ok(msi("Real product", 5))],
                 native_status: None,
                 failures: Vec::new(),
@@ -1454,6 +1469,7 @@ mod tests {
         let mut budget = SoftwareBudget::default();
         let coverage = append_msi_products_with_status(
             MsiProducts {
+                local_fallback: false,
                 products: (0..35)
                     .map(|_| Err("synthetic property error".to_string()))
                     .collect(),
