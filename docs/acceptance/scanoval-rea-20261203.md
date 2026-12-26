@@ -1,16 +1,15 @@
-# Разбор MP8 и ScanOVAL · 3 декабря 2026
+# Разбор ScanOVAL · 3 декабря 2026
 
 ## Что подтверждено по файлам
 
 | Артефакт | Наблюдение |
 | --- | --- |
-| MP8 `MP-25.6.cert.35558.172781.exe` | REA 6.7.0 определил исходный файл как PE и подтвердил SHA-256 `b74817c7c896b8e53ec26e780b6b9a952074dc178436f0732d11f38d0368da5e`. Список Inno Setup 5.3.10 показывает `PTKernelMigration.exe`, `Reporter.dll`, `ReporterExt.exe`, `ReportHelperApp.exe`, отдельные XSD импорта, сводки, сравнения и параметров отчёта, а также раздельные таблицы стилей и шаблоны. Прежний журнал изолированного стенда подтверждает, что этот EXE предназначен для обновления существующей установки. |
 | `scanoval.msi` | Таблица `File` показывает ScanOVAL 1.5.0.55 и компоненты `Scap.Api`, `Scap.Logic`, `Scap.Bridge`, `Scap.Probes` и `Scap.ProbesEx` версии 7.0.2.61. В состав входят раздельные XSD определений, результатов, переменных и характеристик системы, в том числе windows и ALTX. Windows подтвердил подпись MSI. |
 | Установленные DLL ScanOVAL | REA прочитал управляемые метаданные. В `Scap.Logic` есть `Collector`, `Evaluator` и `VariableProcessor`, в `Scap.Api` — `DefinitionEvaluator`, `OvalCheckEngine` и `OvalSchemaDocument`, а в `Scap.ProbesEx` — отдельные классы опроса процессов, политики паролей и блокировки. Это подтверждает разделение компонентов и наличие классов. |
 | `scanoval-repo-alse18.tar.gz` | APT-репозиторий с отдельными DEB для программы, содержимого Astra 1.8 и трёх компонентов OpenSCAP 1.3.7. В архиве есть `InRelease` и `Release.gpg`. |
 | `scanoval-repo-redos8.tar.gz` | RPM-репозиторий с отдельными пакетами программы и содержимого РЕД ОС 8, метаданными `repomd.xml` и подписью `repomd.xml.asc`. Наличие подписи в архиве проверено по списку членов. |
 
-REA проинвентаризировал оболочку PE. Список полезной нагрузки Inno извлечён дополнительной утилитой [innoextract](https://constexpr.org/innoextract/). В этом разборе подтверждены состав пакетов и метаданные, а алгоритмы закрытого ядра MP8 и поведение перечисленных DLL остаются непроверенными. Сохранены [доказательство по PE](../../output/acceptance/rea-review-20261203/mp8-rea.json), [типы ScanOVAL](../../output/acceptance/rea-review-20261203/Scap.Logic.dll.members.json) и [журнал прежнего запуска MP8](../../output/acceptance/mp8-offline-review/setup.log).
+Проверены состав пакетов и метаданные .NET. Поведение перечисленных классов требует отдельной проверки. Сохранены [типы ScanOVAL](../../output/acceptance/rea-review-20261203/Scap.Logic.dll.members.json).
 
 ## Что улучшить в AuditLedger
 
