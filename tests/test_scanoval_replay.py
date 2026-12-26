@@ -34,6 +34,12 @@ ARCHIVE_XML = f"""<oval_results xmlns="{RESULTS}">{RULES_XML}<results><system>
   </test></tests>{FACTS_XML.replace("10:01:00", "10:00:00")}</system></results></oval_results>"""
 
 
+def same_pairs(count):
+    rows = dict.fromkeys(range(count), "true")
+    return {key: {kind: replay.summarize(rows, rows) for kind in ("definitions", "tests")}
+            for key in ("reference_python", "reference_rust", "python_rust")}
+
+
 class ArchiveReplayTests(TestCase):
     def run_replay(self, archived=ARCHIVE_XML, facts=FACTS_XML, rules=RULES_XML, *, round_trip=True):
         with TemporaryDirectory() as folder:
@@ -240,6 +246,54 @@ class ArchiveReplayTests(TestCase):
                 with self.subTest(), self.assertRaises(ValueError):
                     replay.saved_inventory(path)
 
+    def test_cli_rejects_missing_proof_before_saving_a_strict_report(self):
+        from contextlib import redirect_stderr
+        from io import StringIO
+
+        exact = {"definitions": True, "tests": True}
+        baseline = {"definitions": 1, "tests": 1, "exact": exact, "comparisons": same_pairs(1)}
+        match = {"equal_outcomes": True, "definitions": replay.summarize({1: "true"}, {1: "true"})}
+        bad_pair = same_pairs(1)
+        bad_pair["reference_rust"]["definitions"] = replay.summarize({1: "true"}, {1: "false"})
+        for extra, partial in (
+            ([], {"comparisons": {}}),
+            ([], {"comparisons": bad_pair}),
+            (["--snapshot", "saved"], {"independent_snapshot": {
+                "equal_outcomes": True, "definitions": replay.summarize({1: "true"}, {})}}),
+            (["--inventory", "inventory"], {"registry_comparison": {
+                "literal_objects": 1, "exact": 1, "counts": {"presence_difference": 1}}}),
+            ([], {"exact": {}}),
+            ([], {"exact": {"definitions": True}}),
+            ([], {"exact": {**exact, "tests": 1}}),
+            ([], {"exact": {**exact, "other": True}}),
+            (["--inventory", "inventory"], {}),
+            (["--inventory", "inventory"], {"registry_comparison": {}}),
+            (["--snapshot", "saved"], {}),
+            (["--snapshot", "saved"], {"independent_snapshot": {}}),
+            (["--snapshot", "saved"], {"independent_snapshot": {**match, "equal_outcomes": "false"}}),
+            (["--snapshot", "saved", "--history-archive", "zip"], {"independent_snapshot": match}),
+        ):
+            with self.subTest(extra=extra, partial=partial), TemporaryDirectory() as folder:
+                output = Path(folder) / "summary.json"
+                cmd = ["replay", "--facts", "facts", "--definitions", "rules", "--results", "export",
+                       "--native-test", "test", *extra, "--output", str(output)]
+                with mock.patch.object(replay, "replay", return_value={**baseline, **partial}), \
+                        mock.patch("sys.argv", cmd), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as error:
+                    replay.main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertFalse(output.exists())
+
+    def test_strict_evidence_distinguishes_an_extra_row_from_malformed_data(self):
+        proof = {"definitions": 1, "tests": 1, "exact": {"definitions": True, "tests": True},
+                 "comparisons": same_pairs(1)}
+        flags = {"inventory": False, "snapshot": False, "history": False}
+        self.assertTrue(replay.strict_match(proof, **flags))
+        proof["comparisons"]["reference_rust"]["tests"] = replay.summarize(
+            {1: "true"}, {1: "true", 2: "false"})
+        proof["comparisons"]["python_rust"]["tests"] = proof["comparisons"]["reference_rust"]["tests"]
+        proof["exact"]["tests"] = False
+        self.assertFalse(replay.strict_match(proof, **flags))
+
     def test_same_facts_success_cannot_hide_independent_difference(self):
         with TemporaryDirectory() as folder:
             output = Path(folder) / "summary.json"
@@ -247,7 +301,9 @@ class ArchiveReplayTests(TestCase):
                        "--native-test", "test", "--snapshot", "agent", "--output", str(output)]
             proof = {"definitions": 1, "tests": 1,
                      "exact": {"definitions": True, "tests": True},
-                     "independent_snapshot": {"equal_outcomes": False, "definitions": {"different": 1}}}
+                     "comparisons": same_pairs(1),
+                     "independent_snapshot": {"equal_outcomes": False,
+                                              "definitions": replay.summarize({1: "true"}, {1: "false"})}}
             with mock.patch.object(replay, "replay", return_value=proof), mock.patch("sys.argv", command):
                 self.assertEqual(replay.main(), 1)
                 self.assertEqual(json.loads(output.read_bytes()), proof)
@@ -379,7 +435,7 @@ class ArchiveReplayTests(TestCase):
         same = replay.summarize(reference, reference)
         other = replay.summarize(reference, {**reference, "private-id-2": "false"})
         report = {"definitions": 2, "tests": 2, "exact": {"definitions": True, "tests": True},
-                  "comparisons": {"reference_rust": {"definitions": same, "tests": same}},
+                  "comparisons": {pair: {"definitions": same, "tests": same} for pair in same_pairs(2)},
                   "independent_snapshot": {"equal_outcomes": False, "definitions": other}}
         with TemporaryDirectory() as folder, redirect_stdout(StringIO()) as stream:
             command = ["replay", "--facts", "facts", "--definitions", "rules", "--results", "export",

@@ -210,8 +210,15 @@ class RegistryEvidenceTests(unittest.TestCase):
         for total, exact, code in ((1, 0, 1), (0, 0, 1), (1, 1, 0)):
             with self.subTest(total=total, exact=exact), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "summary.json"
+                same = replay_scanoval.summarize({1: "true"}, {1: "true"})
+                pairs = {pair: {"definitions": same, "tests": same}
+                         for pair in ("reference_python", "reference_rust", "python_rust")}
                 report = {"definitions": 1, "tests": 1, "exact": {"definitions": True, "tests": True},
-                          "registry_comparison": {"literal_objects": total, "exact": exact, "counts": {}}}
+                          "comparisons": pairs,
+                          "registry_comparison": {"literal_objects": total, "exact": exact, "unresolved": 0,
+                                                  "representation_differences": total - exact,
+                                                  "counts": {"absent": exact,
+                                                             "expanded_representation": total - exact}}}
                 argv = ["replay", "--definitions", "a", "--facts", "b", "--results", "c",
                         "--inventory", "sample", "--native-test", "bin", "--output", str(output)]
                 with mock.patch("sys.argv", argv), mock.patch.object(replay_scanoval, "replay", return_value=report), \

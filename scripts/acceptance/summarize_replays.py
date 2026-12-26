@@ -50,18 +50,25 @@ def groups(rows, *fields):
         yield key, n
 
 
-def comparison(source, size):
+def paired_results(source):
+    """Validate the common rows before a caller applies its own coverage policy."""
     counts = select(source, "matched", "matched_boolean", "different")
     matched = select(source["matched_by_result"], *RESULTS)
     require(len(source["matched_by_result"]) == len(RESULTS) and sum(matched.values()) == counts["matched"]
             and matched["true"] + matched["false"] == counts["matched_boolean"], "matches")
-    require(count(source["missing"]) == count(source["extra"]) == 0, "missing or extra rows")
     cells = Counter({(label, label): n for label, n in matched.items()})
     for (old, new), n in groups(source["changes"], "from", "to"):
         require(old in RESULTS and new in RESULTS and old != new, "result transition")
         cells[old, new] = n
-    require(cells.total() == size == counts["matched"] + counts["different"] > 0, "row total")
-    return {"rows": size, **counts, "matched_by_result": matched}, cells
+    require(cells.total() == counts["matched"] + counts["different"], "paired rows")
+    return {"rows": cells.total(), **counts, "matched_by_result": matched}, cells
+
+
+def comparison(source, size):
+    require(count(source["missing"]) == count(source["extra"]) == 0, "missing or extra rows")
+    counts, cells = paired_results(source)
+    require(counts["rows"] == size > 0, "row total")
+    return counts, cells
 
 
 def marginal(cells, index):
@@ -128,16 +135,23 @@ def history(source, data, cells):
             "unchanged_opposite": sum(n for (_, _, same), n in opposite.items() if same)}
 
 
+def registry_counts(source):
+    counts = histogram(source["counts"], EXACT + REPRESENTATION + UNRESOLVED)
+    require(sum(counts.values()) == count(source["literal_objects"]), "literal registry coverage")
+    for key, labels in (("exact", EXACT), ("representation_differences", REPRESENTATION), ("unresolved", UNRESOLVED)):
+        require(sum(counts[label] for label in labels) == count(source[key]), "registry results")
+    return counts
+
+
 def registry(source, base):
     data = select(source, "literal_objects", "excluded_registry_objects", "exact", "representation_differences",
                   "unresolved")
-    counts = histogram(source["counts"], EXACT + REPRESENTATION + UNRESOLVED)
-    require(sum(counts.values()) == data["literal_objects"] > 0, "literal registry coverage")
-    for key, labels in (("exact", EXACT), ("representation_differences", REPRESENTATION), ("unresolved", UNRESOLVED)):
-        require(sum(counts[label] for label in labels) == data[key], "registry results")
+    counts = registry_counts(source)
+    require(data["literal_objects"] > 0, "literal registry coverage")
     # A literal address has one reference object. Only its "does not exist"
     # flag can confirm absence, and actual values require a complete object.
-    present = counts["typed_value"] + counts["key"] + data["representation_differences"]
+    present = (counts["typed_value"] + counts["key"] + data["representation_differences"]
+               + counts["type_or_value_difference"])
     applicable = base["available"] - base["not_applicable"]
     require(counts["absent"] <= base["confirmed_absent"]
             and present <= applicable - base["confirmed_absent"]
@@ -216,9 +230,10 @@ def summarize(folder):
                     registry_inputs.add(key[2])
                 else:
                     require(first == key, "mixed snapshots")
+                # Rules determine which registry addresses are literal, even if a view was not collected.
                 profile = (digest(doc, "rules"), doc["definitions"], doc["tests"],
                            item["same_facts"]["coverage"]["objects"],
-                           fresh["literal_objects"] + fresh["excluded_registry_objects"])
+                           fresh["literal_objects"], fresh["excluded_registry_objects"])
                 require(rules.setdefault(index, profile) == profile, "mixed profiles")
                 parts.append(item)
             except (KeyError, TypeError, AttributeError, ValueError) as exc:

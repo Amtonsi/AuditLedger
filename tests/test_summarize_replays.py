@@ -170,6 +170,30 @@ class SummaryTests(TestCase):
         with self.assertRaises(ValueError):
             summary.summarize(self.root)
 
+    def test_same_rules_cannot_drop_a_literal_registry_object_on_one_system(self):
+        doc = report(7, 1)
+        # Moving a disputed row to the exclusions makes two of two look exact.
+        doc["registry_comparison"].update(
+            literal_objects=2, excluded_registry_objects=3, representation_differences=0,
+            counts={"typed_value": 1, "absent": 1})
+        self.first.write_text(json.dumps(doc), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            summary.summarize(self.root)
+
+    def test_type_or_value_differences_require_present_reference_objects(self):
+        doc = report(7, 1)
+        doc["registry_comparison"].update(
+            exact=1, representation_differences=0, unresolved=2,
+            counts={"absent": 1, "type_or_value_difference": 2})
+        self.first.write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(summary.summarize(self.root)["total"]["registry"]["unresolved"], 2)
+
+        # Of four available objects, two are absent and one is not applicable.
+        doc["coverage"]["diagnostics"]["confirmed_absent"] = 2
+        self.first.write_text(json.dumps(doc), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            summary.summarize(self.root)
+
     def test_literal_registry_counts_must_fit_the_reference_coverage(self):
         for mode in ("absent", "present", "missing"):
             with self.subTest(mode=mode):

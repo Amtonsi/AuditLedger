@@ -480,6 +480,49 @@ def replay(definitions, facts, results, native_test, snapshot=None, inventory=No
     return report
 
 
+def checked_pair(source, expected):
+    """Return actual row count and exactness, retaining legitimate missing/extra rows."""
+    from .summarize_replays import count, paired_results, require
+
+    data, cells = paired_results(source)
+    actual = data["rows"] + count(source["extra"])
+    require(data["rows"] + count(source["missing"]) == expected, "reference rows")
+    return actual, data["matched"] == expected == actual, data, cells
+
+
+def strict_match(report, *, snapshot, inventory, history):
+    """Require explicit proof of every requested comparison, even for a mismatch."""
+    from . import summarize_replays as checks
+
+    exact = report["exact"]
+    if not isinstance(exact, dict) or exact.keys() != {"definitions", "tests"}:
+        raise ValueError("Missing same-facts comparison")
+    pairs = report["comparisons"]
+    for kind, claimed in exact.items():
+        n = checks.count(report[kind])
+        checks.require(n > 0, "empty reference")
+        python_size, py, _, _ = checked_pair(pairs["reference_python"][kind], n)
+        rust_size, rs, _, _ = checked_pair(pairs["reference_rust"][kind], n)
+        actual, engines, _, _ = checked_pair(pairs["python_rust"][kind], python_size)
+        checks.require(actual == rust_size and claimed is (py and rs and engines), "same-facts flag")
+    matched = all(exact.values())
+    if snapshot != ("independent_snapshot" in report) or inventory != ("registry_comparison" in report):
+        raise ValueError("Unexpected comparison set")
+    if snapshot:
+        independent = report["independent_snapshot"]
+        _, equal, stats, cells = checked_pair(independent["definitions"], report["definitions"])
+        checks.require(independent["equal_outcomes"] is equal, "independent result")
+        checks.require(history == ("history" in independent), "history selection")
+        if history:
+            checks.history(independent["history"], stats, cells)
+        matched = matched and equal
+    if inventory:
+        registry = report["registry_comparison"]
+        checks.registry_counts(registry)
+        matched = matched and 0 < registry["literal_objects"] == registry["exact"]
+    return matched
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("definitions", "facts", "results", "native-test", "output"):
@@ -497,16 +540,20 @@ def main():
         parser.error("Choose a new output file")
     report = replay(args.definitions, args.facts, args.results, args.native_test, args.snapshot,
                     args.inventory, args.history_archive)
-    with args.output.open("x", encoding="utf-8") as output:
-        json.dump(report, output, indent=2, ensure_ascii=False)
-        output.write("\n")
-    summary = {key: report[key] for key in ("definitions", "tests", "exact")}
-    primary = report.get("comparisons", {}).get("reference_rust")
-    if primary is not None:
+    try:
+        matched = strict_match(report, snapshot=args.snapshot is not None, inventory=args.inventory is not None,
+                               history=args.history_archive is not None)
+        summary = {key: report[key] for key in ("definitions", "tests", "exact")}
+        primary = report["comparisons"]["reference_rust"]
         summary["reference_rust"] = {
             kind: {key: primary[kind][key] for key in ("matched", "matched_boolean", "matched_by_result")}
             for kind in ("definitions", "tests")
         }
+    except (AttributeError, KeyError, TypeError, ValueError):
+        parser.error("Incomplete or inconsistent replay report")
+    with args.output.open("x", encoding="utf-8") as output:
+        json.dump(report, output, indent=2, ensure_ascii=False)
+        output.write("\n")
     print(json.dumps(summary))
     # Even a documented disagreement must result in a non-zero strict check.
     independent = report.get("independent_snapshot")
@@ -517,9 +564,7 @@ def main():
     registry = report.get("registry_comparison")
     if registry:
         print(json.dumps({"registry": registry["counts"]}))
-    literal_match = registry is None or 0 < registry["literal_objects"] == registry["exact"]
-    return 0 if (all(report["exact"].values()) and literal_match
-                 and (not independent or independent["equal_outcomes"])) else 1
+    return 0 if matched else 1
 
 
 if __name__ == "__main__":
