@@ -122,6 +122,50 @@ class LoadedSoakTests(unittest.TestCase):
         data["memory"]["scheduler"]["handles"]["growth"] = True
         self.assertIn("memory", soak.gates(data))
 
+    def test_database_tree_observes_private_memory_and_skips_only_exited_children(self):
+        import psutil
+        db, child, gone = Mock(), Mock(), Mock()
+        db.children.return_value = [child, gone]
+        child.memory_info.return_value.private = 60
+        child.num_handles.return_value = 5
+        gone.memory_info.side_effect = psutil.NoSuchProcess(2)
+        stats = soak.database_tree(db, {"private": 100, "rss": 200, "handles": 7})
+        db.children.assert_called_once_with(recursive=True)
+        self.assertEqual(stats, {"processes": 2, "exited": 1, "private": 160, "handles": 12})
+        gone.memory_info.side_effect = psutil.AccessDenied(2)
+        with self.assertRaises(psutil.AccessDenied):
+            soak.database_tree(db, {"private": 100, "handles": 7})
+
+    def test_database_tree_required_when_selected_and_never_relaxes_other_gates(self):
+        data = dict(self.completed(), track_postgres_tree=True)
+        self.assertIn("postgres_tree", soak.gates(data))
+        samples = [{"seconds": t, "postgres_tree": {
+            "private": 100 if t >= 300 else 500000000, "handles": 7,
+            "processes": 3, "exited": int(t == 300)}} for t in range(0, 1801, 10)]
+        pilot = soak.tree_trends(samples[:4])
+        self.assertEqual(pilot["samples"], 4)
+        self.assertEqual(pilot["min_processes"], 3)
+        self.assertNotIn("private", pilot)
+        info = soak.tree_trends(samples)
+        self.assertEqual(info["private"]["peak"], 100)
+        self.assertEqual(info["exited"], 1)
+        self.assertEqual(info["samples"], 181)
+        self.assertEqual(info["min_processes"], 3)
+        data["postgres_tree"] = info
+        self.assertEqual(soak.gates(data), [])
+        for bad in [dict(info, min_processes=1), dict(info, samples=180), dict(info, handles={}),
+                    dict(info, private={"growth": True})]:
+            data["postgres_tree"] = bad
+            for strict in (False, True):
+                self.assertIn("postgres_tree", soak.gates(data, require_uninterrupted_execution=strict))
+        for sample in samples:
+            sample["postgres_tree"]["private"] = sample["seconds"] * 66000
+        data["postgres_tree"] = soak.tree_trends(samples)
+        self.assertTrue(data["postgres_tree"]["private"]["growth"])
+        self.assertIn("postgres_tree", soak.gates(data))
+        data["postgres_tree"], data["idle_seconds"] = info, 0.03
+        self.assertEqual(soak.gates(data), ["load_interrupted"])
+
     def test_trends_exclude_the_warmup_and_check_slope(self):
         samples = [
             {"seconds": t, "processes": {"web": {"private": t * 70000, "rss": 200,

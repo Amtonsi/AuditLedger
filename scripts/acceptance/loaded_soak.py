@@ -287,6 +287,51 @@ def memory(process):
                 "threads": process.num_threads(), "cpu_s": sum(process.cpu_times()[:2])}
 
 
+def database_tree(process, parent):
+    """Include private bytes of the disposable cluster's children only.
+
+    RSS can include pages shared across backends. Do not add it across processes.
+    Read failures other than a child exiting during enumeration fail the run.
+    """
+    import psutil
+
+    total = {"private": parent["private"], "handles": parent["handles"], "processes": 1, "exited": 0}
+    for child in process.children(recursive=True):
+        try:
+            private = child.memory_info().private
+            handles = child.num_handles()
+        except psutil.NoSuchProcess:
+            total["exited"] += 1
+            continue
+        total["processes"] += 1
+        total["private"] += private
+        total["handles"] += handles
+    return total
+
+
+def metric_trend(x, y, field):
+    max_delta, max_slope = (256, 1) if field == "handles" else (256 * MIB, 65536)
+    slope, _ = statistics.linear_regression(x, y)
+    delta = y[-1] - y[0]
+    return {"first": y[0], "last": y[-1], "peak": max(y), "delta": delta,
+            "slope_per_second": round(slope, 3), "growth": delta > max_delta or slope > max_slope}
+
+
+def tree_trends(samples):
+    if not samples:
+        return {}
+    counts = [s["postgres_tree"]["processes"] for s in samples]
+    result = {"samples": len(counts), "min_processes": min(counts), "max_processes": max(counts),
+              "exited": sum(s["postgres_tree"]["exited"] for s in samples)}
+    after = [sample for sample in samples if sample["seconds"] >= WARMUP]
+    if len(after) < 3:
+        return result  # The 30-second pilot checks enumeration, without reporting a memory trend.
+    x = [s["seconds"] for s in after]
+    for field in ("private", "handles"):
+        result[field] = metric_trend(x, [s["postgres_tree"][field] for s in after], field)
+    return result
+
+
 def trends(samples):
     after = [sample for sample in samples if sample["seconds"] >= WARMUP]
     if len(after) < 3:
@@ -296,15 +341,9 @@ def trends(samples):
     # Same limits as the UI soak. Exclude the five-minute warm-up.
     for role in after[0]["processes"]:
         results[role] = {}
-        for field, max_delta, max_slope in (("private", 256 * MIB, 65536),
-                                             ("rss", 256 * MIB, 65536), ("handles", 256, 1)):
+        for field in ("private", "rss", "handles"):
             y = [s["processes"][role][field] for s in after]
-            slope, _ = statistics.linear_regression(x, y)
-            delta = y[-1] - y[0]
-            results[role][field] = {
-                "first": y[0], "last": y[-1], "peak": max(y), "delta": delta,
-                "slope_per_second": round(slope, 3), "growth": delta > max_delta or slope > max_slope,
-            }
+            results[role][field] = metric_trend(x, y, field)
     return results
 
 
@@ -343,6 +382,11 @@ def gates(data, *, require_uninterrupted_execution=True):
         ) for role in growth.values()
     ):
         issues.append("memory")
+    if data.get("track_postgres_tree"):
+        tree = data.get("postgres_tree", {})
+        if (tree.get("samples") != data.get("samples") or tree.get("min_processes", 0) < 2
+                or any(tree.get(field, {}).get("growth") is not False for field in ("private", "handles"))):
+            issues.append("postgres_tree")
     return issues
 
 
@@ -404,6 +448,8 @@ def measure(db, base, processes, seconds, output, summary):
             data = {"seconds": round(elapsed, 4), "running": running, "queued": queued,
                     "latency_ms": timings,
                     "completed": completed, "processes": {k: memory(p) for k, p in processes.items()}}
+            if summary.get("track_postgres_tree"):
+                data["postgres_tree"] = database_tree(processes["postgres"], data["processes"]["postgres"])
             stream.write(json.dumps(data) + "\n")
             stream.flush()
             samples.append(data)
@@ -415,6 +461,8 @@ def measure(db, base, processes, seconds, output, summary):
                 print(target, "s, completed", completed, "running", running, "queued", queued, flush=True)
     summary["max_sample_gap"] = max(b["seconds"] - a["seconds"] for a, b in zip(samples, samples[1:]))
     summary["memory"] = trends(samples)
+    if summary.get("track_postgres_tree"):
+        summary["postgres_tree"] = tree_trends(samples)
     summary["latency_ms"] = {}
     for route in ("/readyz", "/healthz"):
         values = [s["latency_ms"][route] for s in samples]
@@ -458,6 +506,8 @@ def main():
     parser.add_argument("--payload", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--expected-sha256", required=True)
+    parser.add_argument("--postgres-tree", action="store_true",
+                        help="Also check total private memory and handle counts for the database and its children")
     parser.add_argument("--smoke", action="store_true", help="30-second pilot only")
     parser.add_argument("--checks-per-source", default=CHECKS, type=int,
                         help="Use larger signed reports for sustained load (24 to 48 checks)")
@@ -472,7 +522,7 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     summary = {"verdict": "INCOMPLETE", "sha256": expected, "cleaned": False,
                "sources_per_operation": SOURCES, "checks_per_source": args.checks_per_source,
-               "queue_depth": QUEUE_DEPTH}
+               "queue_depth": QUEUE_DEPTH, "track_postgres_tree": args.postgres_tree}
     save_summary(output / "status.json", summary)
     root, processes = None, {}
     try:
@@ -500,7 +550,8 @@ def main():
     save_summary(output / "status.json", summary)
     print(summary["verdict"], summary["issues"], flush=True)
     if args.smoke:
-        return int(bool(set(summary["issues"]) - {"duration", "memory", "readiness", "concurrency"})
+        return int(bool(set(summary["issues"]) - {"duration", "memory", "postgres_tree", "readiness", "concurrency"})
+                   or (args.postgres_tree and summary["postgres_tree"]["min_processes"] < 2)
                    or summary["seconds_with_overlap"] != 30 or summary["healthy_samples"] != 4)
     return int(bool(summary["issues"]))
 
