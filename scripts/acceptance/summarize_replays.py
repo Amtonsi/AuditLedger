@@ -207,8 +207,110 @@ def digest(source, field):
     return value
 
 
-def summarize(folder):
-    systems = {}
+
+def _unknown_usage(row, counts):
+    """Each traced row uses distinct tests. The open bucket has no fixed upper bound."""
+    tests, peak = row["distinct_unknown_tests"], row["most_reused_test_rows"]
+    objects, object_peak = row["distinct_referenced_objects"], row["most_reused_object_rows"]
+    exact = sum(i * counts.get(str(i), 0) for i in range(1, 5))
+    many = counts.get("5+", 0)
+    minimum, maximum = exact + 5 * many, exact + tests * many
+    require(all(int(label.rstrip("+")) <= tests for label in counts if label != "untraced")
+            and tests + peak - 1 <= maximum and minimum <= tests * peak, "unknown test occurrences")
+    # Tests can share one object or have no object. A row counts each object at most once.
+    require(objects + object_peak - 1 <= maximum and object_peak <= (tests - objects + 1) * peak
+            and (objects != tests or object_peak == peak), "unknown object occurrences")
+    return maximum
+
+
+def validated_unknown(source, matrix):
+    """Check each exclusive partition and bounds on overlapping contributions."""
+    from .unknown_evidence import CLASSES, FLAGS, KINDS, REASONS
+
+    extra = {"mixed", "other", "untraced"}
+    domains = {
+        "class": CLASSES | {"other"},
+        "kind": KINDS | extra,
+        "shape": {"direct", "variable", "pattern", "set", "other_operation", "unmapped"} | extra,
+        "reason": REASONS | extra,
+        "reference_test": set(RESULTS) | extra,
+        "reference_flag": FLAGS | extra | {"unmapped"},
+        "snapshot_flag": FLAGS | extra | {"unmapped", "missing", "other_version"},
+        "unknown_tests": {"1", "2", "3", "4", "5+", "untraced"},
+        "reference_support": {"only_unknown", "separate", "overlap", "untraced"},
+        "other_branch_kind": KINDS | extra | {"none"},
+        "other_branch_status": set(RESULTS) | extra | {"none", "unmapped"},
+    }
+
+    def values(obj, labels):
+        return {label: n for label, n in sorted(histogram(obj, labels).items()) if n}
+
+    verified = {}
+    for ref in ("true", "false"):
+        group = source[ref]
+        row = select(group, "rows", "traced", "untraced", "distinct_unknown_tests", "most_reused_test_rows",
+                     "distinct_referenced_objects", "most_reused_object_rows")
+        n, traced = row["rows"], row["traced"]
+        require(n == matrix[ref]["unknown"] == traced + row["untraced"], "unknown rows")
+        require(row["distinct_referenced_objects"] <= row["distinct_unknown_tests"]
+                and row["most_reused_test_rows"] <= traced and row["most_reused_object_rows"] <= traced
+                and bool(row["distinct_unknown_tests"]) == bool(row["most_reused_test_rows"]) == bool(traced)
+                and bool(row["distinct_referenced_objects"]) == bool(row["most_reused_object_rows"]),
+                "unknown reuse")
+        by = {key: values(group["by"][key], labels) for key, labels in domains.items()}
+        require(all(sum(counts.values()) == n for counts in by.values()), "unknown categories")
+        for field in ("reason", "kind", "shape", "unknown_tests", "reference_test", "snapshot_flag"):
+            require(by[field].get("untraced", 0) == row["untraced"], "untraced rows")
+        maximum = _unknown_usage(row, by["unknown_tests"])
+        support = by["reference_support"]
+        require(support.get("untraced", 0) >= row["untraced"]
+                and all(by[field].get("untraced", 0) == support.get("untraced", 0)
+                        and by[field].get("none", 0) == support.get("only_unknown", 0)
+                        for field in ("other_branch_kind", "other_branch_status")), "reference support")
+        overlaps = {}
+        for key in ("kind", "reason", "shape", "reference_test", "reference_flag", "snapshot_flag"):
+            flag = key.endswith("_flag")
+            allowed = domains[key] if flag else domains[key] - {"mixed", "untraced"}
+            counts = values(group["involves"].get(key, {}), allowed)
+            exclusive = Counter(by[key])
+            # A traced row may itself lack a reference flag. Remove only wholly untraced rows.
+            exclusive["untraced"] -= row["untraced"]
+            mixed = exclusive.pop("mixed", 0)
+            # Multiple instances of one object may already have a mixed flag.
+            if not flag:
+                require(mixed <= traced - by["unknown_tests"].get("1", 0), "mixed contributors")
+            require(exclusive["untraced"] >= 0 and traced + (0 if flag else mixed) <= sum(counts.values()) <= maximum
+                    and all(exclusive[label] <= counts.get(label, 0) <= exclusive[label] + mixed
+                            for label in domains[key]), "contributor counts")
+            overlaps[key] = counts
+        cmp_counts = values(group["comparison_by_kind"], domains["kind"] - {"untraced"})
+        comparisons = overlaps["reason"].get("comparison", 0)
+        require(sum(cmp_counts.values()) == comparisons
+                and cmp_counts.get("mixed", 0) <= by["kind"].get("mixed", 0)
+                and all(by["kind"].get(kind, 0) - (traced - comparisons) <= cmp_counts.get(kind, 0)
+                        <= overlaps["kind"].get(kind, 0) for kind in domains["kind"] - {"mixed", "untraced"}),
+                "comparisons")
+        verified[ref] = {**row, "by": by, "involves": overlaps, "comparison_by_kind": cmp_counts}
+    return verified
+
+
+def unknown_summary(profiles):
+    def reduce_rows(groups):
+        summary = {k: sum(g[k] for g in groups) for k in ("rows", "traced", "untraced")}
+        for section in ("by", "involves"):
+            summary[section] = {field: dict(sorted(sum((Counter(g[section][field]) for g in groups),
+                                                        Counter()).items())) for field in groups[0][section]}
+        return summary
+
+    return {"schema": "auditledger.unknown-evidence/1", "same_state_proven": False,
+            "by_profile": profiles,
+            "by_reference": {label: reduce_rows([p[label] for p in profiles.values()])
+                             for label in ("true", "false")},
+            "total": reduce_rows([g for profile in profiles.values() for g in profile.values()])}
+
+
+def summarize(folder, *, unknown=False):
+    systems, profiles = {}, {}
     archives, rules, facts, references = set(), {}, {}, set()
     snapshots, inventories, registry_inputs = set(), set(), set()
     for system in ("windows7", "windows10"):
@@ -219,6 +321,10 @@ def summarize(folder):
                 doc = json.loads((folder / name).read_bytes(), object_pairs_hook=unique)
                 item = part(doc, index, system)
                 saved, fresh = doc["independent_snapshot"], doc["registry_comparison"]
+                if unknown:
+                    profiles[name[:-5]] = validated_unknown(
+                        saved["unknown_evidence"], item["independent_snapshot"]["matrix"]
+                    )
                 archives.add(digest(saved["history"], "archive"))
                 references.add(digest(doc, "reference"))
                 require(facts.setdefault(digest(doc, "facts"), system) == system, "shared facts across systems")
@@ -242,6 +348,8 @@ def summarize(folder):
     require(len(references) == 4, "reused archive reports")
     require(len(archives) == 1 and rules[1][0] != rules[2][0], "catalog edition")
     require(len(snapshots | registry_inputs) == 4 and len(inventories) == 2, "reused snapshots")
+    if unknown:
+        return unknown_summary(profiles)
     return {"schema": "auditledger.replay-summary/1", "same_state_proven": False,
             "by_system": systems, "total": add(*systems.values())}
 
@@ -250,8 +358,10 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path, help="Directory of four complete replay JSON reports")
     parser.add_argument("--output", required=True, type=Path, help="New public summary file")
+    parser.add_argument("--unknown", action="store_true",
+                        help="Summarize evidence behind unknown outcomes using the full test index")
     args = parser.parse_args(argv)
-    data = summarize(args.input)
+    data = summarize(args.input, unknown=args.unknown)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(data, stream, indent=2)
         stream.write("\n")

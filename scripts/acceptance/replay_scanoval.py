@@ -351,7 +351,8 @@ def summary_system(source):
     return {"Windows 7": "windows7", "Windows 10": "windows10"}.get(profile.family)
 
 
-def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=None, history_archive=None):
+def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=None, history_archive=None,
+                      rule_document=None, reference_tests=None, path_counts=None):
     """No reference facts are copied into this process or its temporary directory."""
     digest, inventory = saved_inventory(snapshot)
     if reference_facts is not None:
@@ -385,6 +386,19 @@ def snapshot_outcomes(executable, snapshot, rules, expected, *, reference_facts=
               "same_state_proven": False, "coverage": data["coverage"], "registry_views": data["registry_views"],
               "counts": dict(Counter(index.values())), "definitions": comparison,
               "equal_outcomes": not any(comparison[key] for key in ("different", "missing", "extra"))}
+    if rule_document is not None and reference_tests is not None and "trace" in data:
+        # Join the two status maps only after the independent process exits.
+        from .unknown_evidence import diagnostic_rows
+
+        result["unknown_evidence"] = diagnostic_rows(
+            rule_document, reference_facts, reference_tests, expected, index, data["trace"], data.get("object_flags"),
+            path_counts=path_counts
+        )
+    elif path_counts is not None:
+        # Older native responses lack a trace. Never infer test membership from the rules alone.
+        for change in comparison["changes"]:
+            if change["from"] in ("true", "false") and change["to"] == "unknown":
+                path_counts[change["from"], frozenset()] += change["count"]
     if history_archive is not None:
         from .snapshot_history import compare
 
@@ -460,10 +474,12 @@ def replay(definitions, facts, results, native_test, snapshot=None, inventory=No
             "test_differences": differences(archived, python, native, engine)}
     if "diagnostics" in coverage:
         report["collection_errors"] = collection_errors(rules, characteristics, coverage["diagnostics"])
+    path_counts = Counter() if snapshot is not None and inventory is not None else None
     if snapshot is not None:
         report["independent_snapshot"] = snapshot_outcomes(
             native_test, snapshot, rules_bytes, archived["definitions"],
-            reference_facts=characteristics, history_archive=history_archive
+            reference_facts=characteristics, history_archive=history_archive,
+            rule_document=rules, reference_tests=archived["tests"], path_counts=path_counts
         )
     if inventory is not None:
         from auditledger import managed_inventory
@@ -477,6 +493,10 @@ def replay(definitions, facts, results, native_test, snapshot=None, inventory=No
             "snapshot_sha256": sha(raw), "summary_system": summary_system(source),
             **compare_registry(rules, characteristics, source)
         }
+        if path_counts is not None:
+            from .unknown_evidence import later_registry_coverage
+
+            report["later_registry_coverage"] = later_registry_coverage(rules, path_counts, source)
     return report
 
 

@@ -57,6 +57,74 @@ def report(system, profile):
     }
 
 
+def unknown_groups(*rows):
+    """Several tests can use one object. Its recorded instances can have mixed flags."""
+    import xml.etree.ElementTree as ET
+    from scripts.acceptance.unknown_evidence import D, diagnostic_rows
+
+    rules = ET.Element(D + "oval_definitions")
+    definitions, tests, objects = [ET.SubElement(rules, D + name) for name in ("definitions", "tests", "objects")]
+    ET.SubElement(objects, "registry_object", id="shared", version="1")
+    archived, reference, trace = {}, {}, {}
+    for index, refs in enumerate(rows):
+        archived[str(index), "1", "1"] = "false"
+        definition = ET.SubElement(definitions, D + "definition", id=str(index), version="1")
+        criteria = ET.SubElement(definition, D + "criteria")
+        for ref in refs:
+            ET.SubElement(criteria, D + "criterion", test_ref=ref)
+            if ref not in trace:
+                trace[ref] = ("unknown", "comparison")
+                reference[ref, "1", "1"] = "false"
+                test = ET.SubElement(tests, "registry_test", id=ref, version="1")
+                ET.SubElement(test, "object", object_ref="shared")
+    flags = [("shared", "1", "complete"), ("shared", "1", "error")]
+    groups = diagnostic_rows(rules, None, reference, archived, dict.fromkeys(archived, "unknown"), trace, flags)
+    return groups, {"false": {"unknown": len(rows)}, "true": {"unknown": 0}}
+
+
+class UnknownValidationTests(TestCase):
+    def test_open_upper_bucket_and_reused_objects_are_valid(self):
+        groups, matrix = unknown_groups("abcdefg", "ah", "i")
+        row = summary.validated_unknown(groups, matrix)["false"]
+        self.assertEqual(row["by"]["unknown_tests"], {"1": 1, "2": 1, "5+": 1})
+        self.assertEqual(row["by"]["snapshot_flag"], {"mixed": 3})
+        self.assertEqual(row["distinct_unknown_tests"], 9)
+        self.assertEqual(row["distinct_referenced_objects"], 1)
+        self.assertEqual((row["most_reused_test_rows"], row["most_reused_object_rows"]), (2, 3))
+
+    def test_impossible_contributors_and_contradictory_branches_are_rejected(self):
+        original, matrix = unknown_groups("a")
+        for path, value in (
+            ("distinct_unknown_tests", 900),
+            ("by.unknown_tests", {"2": 1}),
+            ("by.unknown_tests", {"5+": 1}),
+            ("by.kind", {"mixed": 1}),
+            ("involves.kind", {"registry": 1, "file": 1}),
+            ("involves.snapshot_flag", {}),
+            ("comparison_by_kind", {"cmdlet": 1}),
+            ("comparison_by_kind", {"mixed": 1}),
+            ("by.other_branch_kind", {"service": 1}),
+            ("by.other_branch_status", {"true": 1}),
+            ("by.reference_support", {"untraced": 1}),
+        ):
+            with self.subTest(path=path):
+                groups = deepcopy(original)
+                fields = path.split(".")
+                target = groups["false"] if len(fields) == 1 else groups["false"][fields[0]]
+                target[fields[-1]] = value
+                with self.assertRaises(ValueError):
+                    summary.validated_unknown(groups, matrix)
+
+    def test_distinct_tests_and_peak_reuse_must_fit_the_row_counts(self):
+        for refs, peak in [(("a", "b"), 2), (("a", "a"), 1)]:
+            with self.subTest(refs=refs):
+                groups, matrix = unknown_groups(*refs)
+                summary.validated_unknown(groups, matrix)
+                groups["false"]["most_reused_test_rows"] = peak
+                with self.assertRaises(ValueError):
+                    summary.validated_unknown(groups, matrix)
+
+
 class SummaryTests(TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -96,6 +164,54 @@ class SummaryTests(TestCase):
         with self.assertRaises(FileExistsError):
             summary.main(args)
         self.assertEqual(output.read_text(encoding="utf-8"), text)
+
+    def test_unknown_summary_preserves_profile_boundaries_and_strips_original_identifiers(self):
+        import xml.etree.ElementTree as ET
+        from scripts.acceptance.unknown_evidence import D, diagnostic_rows
+
+        rules = ET.fromstring(f"""<oval_definitions xmlns="{D[1:-1]}" xmlns:w="urn:fixture">
+          <definitions><definition id="PRIVATE" version="1" class="inventory">
+          <criteria><criterion test_ref="sample"/></criteria></definition></definitions>
+          <tests><w:registry_test id="sample" version="1"><w:object object_ref="r"/></w:registry_test></tests>
+          <objects><w:registry_object id="r" version="1"/></objects>
+          </oval_definitions>""")
+        key = "PRIVATE", "1", "1"
+        groups = diagnostic_rows(rules, None, {("sample", "1", "1"): "false"},
+                                 {key: "false"}, {key: "unknown"}, {"sample": ["unknown", "object_missing"]}, [])
+        for path in self.root.glob("windows*-part*.json"):
+            doc = json.loads(path.read_bytes())
+            doc["independent_snapshot"]["unknown_evidence"] = groups
+            path.write_text(json.dumps(doc), encoding="utf-8")
+        output = self.root / "unknown.json"
+        summary.main(["--input", str(self.root), "--output", str(output), "--unknown"])
+        text = output.read_text(encoding="utf-8")
+        self.assertNotIn("PRIVATE", text)
+        self.assertNotIn("sample", text)
+        result = json.loads(text)
+        self.assertEqual(result["total"]["rows"], 4)
+        self.assertEqual(result["by_reference"]["false"]["traced"], 4)
+        self.assertEqual(result["by_reference"]["true"]["rows"], 0)
+        self.assertEqual(result["total"]["by"]["reference_support"], {"only_unknown": 4})
+        self.assertEqual(result["total"]["involves"]["kind"], {"registry": 4})
+        self.assertEqual(len(result["by_profile"]), 4)
+        self.assertNotIn("distinct_referenced_objects", result["total"])
+        for path, value in [
+            ("rows", 2), ("traced", True), ("by.reason", {"PRIVATE": 1}),
+            ("by.kind", {}), ("by.class", {"inventory": -1}),
+            ("involves.kind.registry", 2), ("most_reused_object_rows", 2),
+            ("comparison_by_kind", {"file": 1}), ("by.reference_support", {"PRIVATE": 1}),
+        ]:
+            with self.subTest(path=path):
+                doc = json.loads(self.first.read_bytes())
+                doc["independent_snapshot"]["unknown_evidence"] = json.loads(json.dumps(groups))
+                entry = doc["independent_snapshot"]["unknown_evidence"]["false"]
+                keys = path.split(".")
+                for field in keys[:-1]:
+                    entry = entry[field]
+                entry[keys[-1]] = value
+                self.first.write_text(json.dumps(doc), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    summary.summarize(self.root, unknown=True)
 
     def test_bad_counts_incoherent_part_or_mixed_inputs_are_rejected(self):
         for path, value in [

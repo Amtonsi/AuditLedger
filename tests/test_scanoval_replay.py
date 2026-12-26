@@ -84,7 +84,8 @@ class ArchiveReplayTests(TestCase):
         proof["independent_snapshot"]["counts"] = {"unknown": 1}
         self.assertTrue(replay.strict_match(proof, **flags))
 
-    def run_replay(self, archived=ARCHIVE_XML, facts=FACTS_XML, rules=RULES_XML, *, round_trip=True):
+    def run_replay(self, archived=ARCHIVE_XML, facts=FACTS_XML, rules=RULES_XML, *, round_trip=True,
+                   snapshot=None, inventory=None):
         with TemporaryDirectory() as folder:
             paths = [Path(folder) / name for name in ("rules.xml", "facts.xml", "archive.xml")]
             for path, text in zip(paths, (rules, facts, archived), strict=True):
@@ -98,7 +99,7 @@ class ArchiveReplayTests(TestCase):
             if round_trip is not None:
                 native["definitions_round_trip"] = round_trip
             with mock.patch.object(replay, "native_outcomes", return_value=native):
-                return replay.replay(*paths, Path("unit-test"))
+                return replay.replay(*paths, snapshot or Path("unit-test"), snapshot=snapshot, inventory=inventory)
 
     def test_criterion_conflict_stays_visible_even_when_definitions_match(self):
         result = self.run_replay()
@@ -222,6 +223,53 @@ class ArchiveReplayTests(TestCase):
             self.assertEqual(result["definitions"]["different"], 1)
             self.assertEqual(result["definitions"]["changes"], [{"from": "false", "to": "unknown", "count": 1}])
             self.assertNotIn("private-host", json.dumps(result))
+
+    def test_later_coverage_is_optional_and_the_inventory_is_only_opened_after_replay(self):
+        from auditledger import managed_inventory
+
+        facts = FACTS_XML.replace("</system_info>", "<architecture>x64</architecture>"
+                                  "<os_version>10.0.1</os_version></system_info>")
+        archive = ARCHIVE_XML.replace(FACTS_XML.replace("10:01:00", "10:00:00"), facts)
+        system = {"platform": "windows", "host": "do-not-export.example", "architecture": "x64", "release": "10.0.1"}
+        later = {"format": "auditledger-windows-offline/1", "platform": "windows",
+                 "captured_at": "2026-01-02T00:00:00Z", "inventory": {**system, "registry_facts": {
+                     r"HKEY_LOCAL_MACHINE\PrivateKey!PrivateName": [{"windows_view": "64_bit", "status": "absent"}]}}}
+        with TemporaryDirectory() as folder:
+            snapshot = Path(folder) / "snapshot.json"
+            snapshot.write_text(json.dumps({"report": system}), encoding="utf-8")
+            inventory = Path(folder) / "later.json"
+
+            def native(command, *, cwd, **kwargs):
+                self.assertFalse(inventory.exists())
+                self.assertEqual(sorted(p.name for p in cwd.iterdir()), ["definitions.xml", "inventory.json"])
+                original = (cwd / "inventory.json").read_bytes()
+                self.assertEqual(json.loads(original), system)
+                data = {"inventory_sha256": replay.sha(original), "rules_sha256": replay.sha(RULES_XML.encode()),
+                        "definitions": [["oval:demo:def:1", "1", "1", "unknown"]], "coverage": {}, "registry_views": []}
+                if with_trace:
+                    data["trace"] = {"oval:demo:tst:7": ["unknown", "comparison"]}
+                (cwd / "native.json").write_text(json.dumps(data), encoding="utf-8")
+                if provide_inventory:
+                    inventory.write_text(json.dumps(later), encoding="utf-8")
+
+            with mock.patch.object(replay.subprocess, "run", side_effect=native), \
+                    mock.patch.object(managed_inventory, "windows_report", side_effect=json.loads):
+                for with_trace in (False, True):
+                    with self.subTest(trace=with_trace):
+                        provide_inventory = False
+                        original = self.run_replay(archive, facts, snapshot=snapshot)
+                        self.assertNotIn("later_registry_coverage", original)
+                        provide_inventory = True
+                        both = self.run_replay(archive, facts, snapshot=snapshot, inventory=inventory)
+                        result = both.pop("later_registry_coverage")
+                        self.assertEqual(result["false"], dict.fromkeys(("all", "some", "none", "untraced"), 0))
+                        self.assertEqual(result["true"], {"all": 0, "some": 0, "none": int(with_trace),
+                                                          "untraced": int(not with_trace)})
+                        inventory_only = self.run_replay(archive, facts, inventory=inventory)
+                        self.assertNotIn("later_registry_coverage", inventory_only)
+                        self.assertEqual(both.pop("registry_comparison"), inventory_only["registry_comparison"])
+                        self.assertEqual(both, original)
+                        inventory.unlink()
 
     def test_independent_export_must_match_the_reference_host_build_and_architecture(self):
         facts = replay.oval_evaluator.characteristics_document(FACTS_XML.replace(
