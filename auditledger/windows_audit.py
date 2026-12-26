@@ -363,16 +363,16 @@ def process_sample(section, value):
     }}
 
 
-_AGENTLESS_LISTS = {
+_SECTION_TABLES = {
     "local_accounts": ("accounts",), "services": ("entries",), "processes": ("entries",),
     "tcp": ("entries",), "udp": ("entries",), "system_files": ("folders", "files"),
     "firewall": ("profiles",), "disk_protection": ("volumes",),
 }
 
 
-def _agentless_rows(key, status, value):
+def _section_rows(key, status, value):
     """Keep readable rows even if another provider result is malformed."""
-    for field in _AGENTLESS_LISTS.get(key, ()):
+    for field in _SECTION_TABLES.get(key, ()):
         if key != "local_accounts" and field not in value:
             continue
         rows = value.get(field)
@@ -401,8 +401,9 @@ def normalize_sections(document, *, role=None, agentless=False):
         status, value = _sample_fields(key, entry)
         reason = entry.get("reason")
         if status in ("collected", "partial") and isinstance(value, dict):
-            if agentless:
-                status, value = _agentless_rows(key, status, value)
+            # Archived process rows retain their original positions for PID coverage.
+            if agentless or key != "processes":
+                status, value = _section_rows(key, status, value)
             if key == "hardware" and status == "collected" and not _complete_hardware(value):
                 status = "partial"
             sections[key] = {"status": status, "value": normalize_accounts(value) if key == "local_accounts" else value}
@@ -469,6 +470,10 @@ def build_section(section, report):
     if section["status"] not in ("partial", "collected"):
         return section
     observed = section["value"]
+    display, header = observed.get("display_version"), report.get("display_version")
+    if (isinstance(display, str) and display.strip() and isinstance(header, str) and header.strip()
+            and display.strip().upper() != header.strip().upper()):
+        return {**section, "status": "partial"}
     for key, expected in fields.items():
         actual = observed.get(key)
         if actual is None:

@@ -241,6 +241,19 @@ class SnapshotUiTests(TestCase):
         for render in (card, managed_audit_report.render_html):
             self.assertEqual(SnapshotPage(render(saved)).sections, 0)
 
+    def test_damaged_inventory_rows_do_not_suggest_a_collection_limit(self):
+        saved = snapshot()
+        report = saved["report"]
+        report.pop("collection")
+        report["warnings"] = ["software_rows_invalid", "updates_rows_invalid"]
+        html = card(saved)
+        for field in ("ПО", "обновлений"):
+            self.assertEqual(html.count(f"Часть записей {field} не удалось прочитать. Остальные сохранены."), 1)
+        self.assertNotIn("больше лимита", html)
+        self.assertNotIn("_rows_invalid", html)
+        report["warnings"] = ["software_truncated", "updates_truncated"]
+        self.assertEqual(card(saved).count("больше лимита"), 2)
+
     def test_partial_policy_preserves_explicit_zero_and_hides_missing_values(self):
         saved = snapshot()
         report = saved["report"]

@@ -140,10 +140,34 @@ fn unsigned(value: Option<&Value>, maximum: u64) -> Option<u64> {
         .filter(|value| *value <= maximum)
 }
 
+fn supported_software_source(value: &str) -> bool {
+    matches!(value, "registry" | "user_registry" | "msi" | "appx" | "services" | "files")
+}
+
+// Older unmanifested processes may record a compatibility FileVersion on
+// Windows 10+. Require a separately recorded product build and keep both.
+fn compatibility_version(file: &str, product: &str) -> bool {
+    fn parts(value: &str) -> Option<[u32; 4]> {
+        let mut parts = value.split('.');
+        let mut result = [0; 4];
+        for part in &mut result {
+            let n = parts.next()?;
+            if n.len() > 10 || !n.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            *part = n.parse().ok()?;
+        }
+        parts.next().is_none().then_some(result)
+    }
+    matches!((parts(file), parts(product)),
+        (Some([6, 2, x, _]), Some([10, 0, y, _])) if x == y)
+}
+
 pub(crate) fn windows_software(
     rows: Option<&Value>,
     with_sources: bool,
     install_location_capability: bool,
+    modern_file_versions: bool,
 ) -> Vec<Value> {
     let mut software: Vec<Value> = Vec::new();
     let mut identities: std::collections::BTreeMap<
@@ -158,18 +182,14 @@ pub(crate) fn windows_software(
         if name.is_empty() {
             continue;
         }
-        let version = value_text(item.get("version"), 160);
+        let mut version = value_text(item.get("version"), 160);
         let vendor = value_text(item.get("vendor"), 320);
         if !with_sources {
             software.push(json!({"name": name, "version": version, "vendor": vendor}));
             continue;
         }
-        let Some(source) = item.get("source").and_then(Value::as_str).filter(|source| {
-            matches!(
-                *source,
-                "registry" | "user_registry" | "msi" | "appx" | "services" | "files"
-            )
-        }) else {
+        let Some(source) = item.get("source").and_then(Value::as_str)
+            .filter(|source| supported_software_source(source)) else {
             continue;
         };
         let reference = value_text(item.get("reference"), 384);
@@ -195,7 +215,20 @@ pub(crate) fn windows_software(
         if source == "files" && !product_version.is_empty() {
             evidence["product_version"] = json!(product_version);
         }
-        let file_version = value_text(item.get("file_version"), 160);
+        let mut file_version = value_text(item.get("file_version"), 160);
+        if modern_file_versions
+            && source == "files"
+            && item.get("vendor").and_then(Value::as_str).is_some_and(|name| name.eq_ignore_ascii_case("Microsoft Corporation"))
+            && compatibility_version(
+                item.get("version").and_then(Value::as_str).unwrap_or(""),
+                item.get("product_version").and_then(Value::as_str).unwrap_or(""),
+            )
+        {
+            if !item.contains_key("file_version") {
+                file_version = version;
+            }
+            version = product_version;
+        }
         if source == "files" && !file_version.is_empty() {
             evidence["file_version"] = json!(file_version);
         }
@@ -762,6 +795,67 @@ fn textfilecontent_facts(data: &Value) -> Option<Value> {
     (!result.is_empty()).then(|| Value::Object(result))
 }
 
+fn check_input_rows(
+    data: &Map<String, Value>,
+    report: &mut Value,
+    key: &str,
+    usable: impl Fn(&Value) -> bool,
+) {
+    let Some(source) = data.get(key) else {
+        // Older collectors can omit an entire optional list.
+        return;
+    };
+    let valid = if let Some(items) = source.as_array() {
+        let n = items.iter().filter(|row| usable(row)).count();
+        if n == items.len() {
+            return;
+        }
+        n
+    } else {
+        0
+    };
+    let warning = format!("{key}_{}", if valid == 0 { "unavailable" } else { "rows_invalid" });
+    let warnings = report["warnings"].as_array_mut().unwrap();
+    if !warnings.iter().any(|w| w == warning.as_str()) {
+        warnings.push(json!(warning));
+    }
+}
+
+fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value) {
+    let warnings = report["warnings"].as_array().unwrap();
+    let failed = warnings.iter().any(|w| w == "software_unavailable");
+    let partial = warnings.iter().any(|w| w == "software_truncated" || w == "software_rows_invalid");
+    let empty = report["software"].as_array().is_none_or(Vec::is_empty);
+    let Some(sources) = report["software_coverage"].as_object_mut() else {
+        return;
+    };
+    if failed || partial {
+        for source in sources.values_mut() {
+            if failed && empty && matches!(source["status"].as_str(), Some("complete" | "partial")) {
+                source["status"] = json!("unavailable");
+            } else if source["status"] == "complete" {
+                source["status"] = json!("partial");
+            }
+        }
+    }
+    for item in data.get("software").and_then(Value::as_array).into_iter().flatten() {
+        let (key, scope) = match item["source"].as_str() {
+            Some("appx") => ("appx", "current-user"),
+            Some("msi") => ("msi", "machine/current-user"),
+            _ => continue,
+        };
+        if item["scope"] != scope || value_text(item.get("name"), 320).is_empty() {
+            continue;
+        }
+        if let Some(source) = sources.get_mut(key).filter(|s| {
+            matches!(s["status"].as_str(), Some("complete" | "partial"))
+        }) {
+            source["status"] = json!("partial");
+            source["scope"] = json!(scope);
+        }
+    }
+}
+
 pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
     let Some(data) = data
         .as_object()
@@ -811,20 +905,17 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
     if !display.is_empty() {
         report["display_version"] = json!(display);
     }
-    report["warnings"] = Value::Array(
-        data.get("warnings")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter(|warning| {
-                matches!(
-                    warning.as_str(),
-                    Some("software_unavailable" | "updates_unavailable")
-                )
-            })
-            .cloned()
-            .collect(),
-    );
+    let mut warnings = Vec::new();
+    for warning in data.get("warnings").and_then(Value::as_array).into_iter().flatten() {
+        if matches!(
+            warning.as_str(),
+            Some("software_unavailable" | "updates_unavailable" | "software_truncated"
+                | "updates_truncated" | "software_rows_invalid" | "updates_rows_invalid")
+        ) && !warnings.contains(warning) {
+            warnings.push(warning.clone());
+        }
+    }
+    report["warnings"] = Value::Array(warnings);
     let updates: std::collections::BTreeSet<String> = data
         .get("updates")
         .and_then(Value::as_array)
@@ -835,7 +926,10 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
             if value.is_empty() { None } else { Some(value) }
         })
         .collect();
-    if updates.len() > 4096 {
+    check_input_rows(data, &mut report, "updates", |row| {
+        !value_text(Some(row), 80).is_empty()
+    });
+    if updates.len() > 4096 && !report["warnings"].as_array().unwrap().iter().any(|v| v == "updates_truncated") {
         report["warnings"]
             .as_array_mut()
             .unwrap()
@@ -843,6 +937,10 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
     }
     report["updates"] = Value::Array(updates.into_iter().take(4096).map(Value::String).collect());
     let with_sources = data.contains_key("software_coverage");
+    check_input_rows(data, &mut report, "software", |row| {
+        !value_text(row.get("name"), 320).is_empty()
+            && (!with_sources || row["source"].as_str().is_some_and(supported_software_source))
+    });
     let install_location_capability = data
         .get("software_coverage")
         .and_then(|coverage| coverage.get("registry"))
@@ -857,11 +955,13 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
         data.get("software"),
         with_sources,
         install_location_capability,
+        report["release"].as_str().is_some_and(|value| value.starts_with("10.0.")),
     ));
     if with_sources {
         let platform = crate::windows_platform::from_report(&report);
         report["software_coverage"] =
             windows_coverage(data.get("software_coverage"), platform.as_ref());
+        restrict_incomplete_software(data, &mut report);
         if report["software_coverage"].as_object().is_some_and(|rows| {
             rows.values()
                 .any(|row| matches!(row["status"].as_str(), Some("partial" | "unavailable")))
@@ -881,7 +981,7 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
             if let Some(value) = files
                 .get(field)
                 .and_then(Value::as_str)
-                .filter(|value| (4..=384).contains(&value.len()))
+                .filter(|value| (4..=384).contains(&value.len()) && !value.chars().any(char::is_control))
             {
                 normalized.insert(field.into(), json!(value));
             }
@@ -893,14 +993,14 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
     if let Some(value) = data
         .get("java_home")
         .and_then(Value::as_str)
-        .filter(|value| (4..=384).contains(&value.len()))
+        .filter(|value| (4..=384).contains(&value.len()) && !value.chars().any(char::is_control))
     {
         report["java_home"] = json!(value);
     }
     if let Some(value) = data
         .get("thunderbird_home")
         .and_then(Value::as_str)
-        .filter(|value| (4..=384).contains(&value.len()))
+        .filter(|value| (4..=384).contains(&value.len()) && !value.chars().any(char::is_control))
     {
         report["thunderbird_home"] = json!(value);
     }
@@ -946,7 +1046,7 @@ pub(crate) fn inventory_receipt(report: &Value, transport: &str) -> Value {
     } else if report.get("software").is_some() {
         sections["software"] = json!(if warnings.contains("software_unavailable") {
             "unavailable"
-        } else if warnings.contains("software_truncated") {
+        } else if warnings.contains("software_truncated") || warnings.contains("software_rows_invalid") {
             "partial"
         } else {
             "collected"
@@ -985,7 +1085,7 @@ pub(crate) fn inventory_receipt(report: &Value, transport: &str) -> Value {
     if report.get("updates").is_some() && report.get("os_source").is_some() {
         sections["updates"] = json!(if warnings.contains("updates_unavailable") {
             "unavailable"
-        } else if warnings.contains("updates_truncated")
+        } else if warnings.contains("updates_truncated") || warnings.contains("updates_rows_invalid")
             || report.get("update_scope").and_then(Value::as_str) == Some("wmi_qfe")
         {
             "partial"
@@ -1040,7 +1140,7 @@ mod tests {
         assert_eq!(windows_coverage(Some(&com), None)["msi"], expected);
         let products = windows_software(Some(&json!([
             {"name":"Example","reference":"N","source":"appx","architecture":"neutral","scope":"current-user"}
-        ])), true, false);
+        ])), true, false, true);
         assert_eq!(products[0]["evidence"][0]["architecture"], "neutral");
         assert_eq!(products[0]["evidence"][0]["scope"], "current-user");
         assert!(products[0]["evidence"][0].get("registrations").is_none());
@@ -1057,7 +1157,7 @@ mod tests {
             {"name":"SystemRoot", "source":"registry", "reference":r"SOFTWARE\Microsoft\Windows NT\CurrentVersion", "value":r"C:\Windows"},
             {"name":"EmptyScalar", "source":"registry", "reference":"EmptyScalar", "value":""}
         ]);
-        let software = windows_software(Some(&rows), true, false);
+        let software = windows_software(Some(&rows), true, false, false);
         assert_eq!(software[0]["evidence"][0]["value"], r"C:\Windows");
         assert!(software[1]["evidence"][0].get("value").is_none());
     }

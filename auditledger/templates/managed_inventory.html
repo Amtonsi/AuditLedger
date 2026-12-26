@@ -91,6 +91,8 @@
                         "linux_oval_no_profile": "Для этого выпуска Linux не настроен профиль OVAL.",
                         "linux_oval_unavailable": "Профиль OVAL или OpenSCAP недоступен либо оценка завершилась ошибкой.",
                         "linux_oval_incomplete": "Для части правил Linux недостаточно фактов.",
+                        "software_rows_invalid": "Часть записей ПО не удалось прочитать. Остальные сохранены.",
+                        "updates_rows_invalid": "Часть записей обновлений не удалось прочитать. Остальные сохранены.",
                         "software_truncated": "Записей больше лимита. В снимке сохранена доступная часть.",
                         "updates_truncated": "Обновлений больше лимита. В снимке сохранена доступная часть."} %}
     {% for item in inventory.warnings if item not in ("windows_oval_incomplete", "windows_oval_unavailable") %}

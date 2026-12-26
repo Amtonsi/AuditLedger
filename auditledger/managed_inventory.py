@@ -745,12 +745,33 @@ def windows_coverage(raw, platform=None):
     return coverage
 
 
-def windows_software(rows, with_sources, *, install_location_capability=False):
+def _modern_file_version(item):
+    """Windows may report a compatibility file version alongside the actual product version."""
+    def parts(value):
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,10}(?:\.[0-9]{1,10}){3}", value):
+            return None
+        numbers = tuple(map(int, value.split(".")))
+        return numbers if max(numbers) < 2**32 else None
+
+    vendor = item.get("vendor")
+    if (item.get("source") != "files" or not isinstance(vendor, str) or not vendor.isascii()
+            or vendor.lower() != "microsoft corporation"):
+        return item
+    version, product = parts(item.get("version")), parts(item.get("product_version"))
+    if (version and product and version[:2] == (6, 2) and product[:2] == (10, 0)
+            and version[2] == product[2]):
+        return {**item, "version": item["product_version"], "file_version": item.get("file_version", item["version"])}
+    return item
+
+
+def windows_software(rows, with_sources, *, install_location_capability=False, modern_windows=False):
     software = []
     by_identity = {}
     for item in rows:
         if not isinstance(item, dict) or not (name := text(item.get("name"))):
             continue
+        if modern_windows:
+            item = _modern_file_version(item)
         row = {"name": name, "version": text(item.get("version"), 160), "vendor": text(item.get("vendor"))}
         if not with_sources:
             software.append(row)
@@ -851,10 +872,13 @@ def rpc_file_evidence(section, document):
     # An archived double envelope predates the direct RPC sample.
     original = document["rpc_sections"]["system_files"]["value"]
     value = section["value"]
-    tags = {"source": "WMI:CIM_DataFile", "scope": "system_sample"}
+    scope = value.get("scope")
+    if isinstance(scope, str) and not scope.strip():
+        scope = None
     if (not isinstance(original.get("files"), list)
             or not isinstance(value.get("additional_observations", []), list)
-            or any(key in value and value[key] != tag for key, tag in tags.items())):
+            or scope not in (None, "system_sample")
+            or ("source" in value and value["source"] != "WMI:CIM_DataFile")):
         return section
     names = list(managed_collectors.RPC_SYSTEM_FILES)
     explicit = [source[key] for source in (document, value) for key in ("system_file_plan", "expected") if key in source]
@@ -868,7 +892,8 @@ def rpc_file_evidence(section, document):
             observations[relative.lower()].append(row)
         else:
             extras.append(row)
-    if not (explicit or tags.keys() <= value.keys() or any(observations.values())):
+    tagged = value.get("source") == "WMI:CIM_DataFile" and scope == "system_sample"
+    if not (explicit or tagged or any(observations.values())):
         return section
     files = [_rpc_file_result(name, observations[name.lower()]) for name in names]
     evidence = {**value, "scope": "system_sample", "files": files}
@@ -921,11 +946,131 @@ def windows_registry_facts(source):
     return result
 
 
+def windows_node_identity(document, host, inventory=None):
+    inventory = inventory if isinstance(inventory, dict) else {}
+    outer = node_identity.dns_name(document.get("dns_name"))
+    inner = node_identity.dns_name(inventory.get("dns_name"))
+    full = {name for name in (outer, inner, node_identity.dns_name(host)) if "." in name}
+    if len(full) > 1:
+        raise CatalogError("Имя Windows в снимке не соответствует источнику.")
+    return {
+        "dns_name": next(iter(full), outer or inner),
+        "netbios_name": (node_identity.netbios_name(document.get("netbios_name"))
+                         or node_identity.netbios_name(inventory.get("netbios_name"))
+                         or node_identity.netbios_name(host)),
+    }
+
+
+def _installation_path(value):
+    return (isinstance(value, str) and not re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", value)
+            and 4 <= len(value.encode("utf-8")) <= 384)
+
+
+def _installation_root(root, hive, *, nodejs):
+    if (not isinstance(root, dict) or root.keys() != {"hive", "key", "value"}
+            or root["hive"] != hive or not isinstance(root["key"], str) or not isinstance(root["value"], str)):
+        return None
+    key, path = root["key"], root["value"]
+    if nodejs:
+        if not key.isascii() or key.lower() != r"software\node.js":
+            return None
+        key = r"SOFTWARE\Node.js"
+        path = path.rstrip("\\")
+    else:
+        software = key.partition("\\")[2] if hive == "HKEY_USERS" else key
+        if (len(key) > 384 or not key.isascii() or re.search(r"[\x00-\x1f\x7f]", key)
+                or not re.fullmatch(r"Software\\Mozilla\\Mozilla Firefox\\[^\\/]+", software)):
+            return None
+    if (not path.isascii() or len(path) > 384 or not re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f\x7f]+", path)
+            or any(not part or part.endswith((".", " ")) for part in path.split("\\")[1:])):
+        return None
+    return {"hive": hive, "key": key, "value": root["value"]}
+
+
+def _application_home(fact, *, nodejs):
+    fields = {"status", "native", "wow64"}
+    if not nodejs:
+        fields.add("users")
+    states = ("complete", "partial", "error", "unavailable") if nodejs else ("complete",)
+    if not isinstance(fact, dict) or fact.keys() != fields or fact["status"] not in states:
+        return None
+    result = {"status": fact["status"]}
+    for field in ("native", "wow64"):
+        root = fact[field]
+        valid = _installation_root(root, "HKEY_LOCAL_MACHINE", nodejs=nodejs) if root is not None else None
+        if root is not None and valid is None:
+            return None
+        result[field] = valid
+    if not nodejs:
+        users = fact["users"]
+        if not isinstance(users, list) or len(users) > 32:
+            return None
+        result["users"] = [_installation_root(root, "HKEY_USERS", nodejs=False) for root in users]
+        if None in result["users"]:
+            return None
+    return result
+
+
+def _application_facts(data):
+    """Retain the native importer's bounded application paths and typed registry views."""
+    output = {}
+    folders = data.get("program_files")
+    if isinstance(folders, dict):
+        valid = {key: folders[key] for key in ("directory", "directory_x86") if _installation_path(folders.get(key))}
+        if valid:
+            output["program_files"] = valid
+    for field in ("java_home", "thunderbird_home"):
+        if _installation_path(data.get(field)):
+            output[field] = data[field]
+    for field in ("firefox_home", "nodejs_home"):
+        if home := _application_home(data.get(field), nodejs=field == "nodejs_home"):
+            output[field] = home
+    packages = data.get("nodejs_packages")
+    if (isinstance(packages, dict) and packages.keys() == {"status"}
+            and packages["status"] in ("complete", "partial", "error", "unavailable")):
+        output["nodejs_packages"] = {"status": packages["status"]}
+    return output
+
+
+def _windows_rows(data, name, warnings):
+    """An omitted optional array is distinct from an unreadable array or a partial list."""
+    rows = data.get(name, [])
+    valid = []
+    if isinstance(rows, list):
+        if name == "updates":
+            valid = [value for row in rows if (value := text(row, 80))]
+        else:
+            with_sources = "software_coverage" in data
+            valid = [row for row in rows if isinstance(row, dict) and text(row.get("name"))
+                     and (not with_sources or (isinstance(row.get("source"), str)
+                                               and row["source"] in WINDOWS_SOURCES))]
+    if not isinstance(rows, list) or len(valid) != len(rows):
+        warning = f"{name}_rows_invalid" if valid else f"{name}_unavailable"
+        if warning not in warnings:
+            warnings.append(warning)
+    return valid
+
+
+def _limit_software_coverage(coverage, rows, warnings):
+    if any(flag in warnings for flag in ("software_unavailable", "software_truncated", "software_rows_invalid")):
+        unavailable = not rows and "software_unavailable" in warnings
+        for section in coverage.values():
+            if section["status"] in ("complete", "partial"):
+                section["status"] = "unavailable" if unavailable else "partial"
+    scopes = {"appx": "current-user", "msi": "machine/current-user"}
+    for row in rows:
+        source = row["source"]
+        if source in scopes and row.get("scope") == scopes[source]:
+            if coverage[source]["status"] in ("complete", "partial"):
+                coverage[source].update(scope=scopes[source], status="partial")
+
+
 def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=False):
     data = json_document(raw)
     if not isinstance(data, dict) or data.get("platform") != "windows" or not text(data.get("os")):
         raise CatalogError("Ответ Windows не содержит идентификацию ОС.")
     report = {field: text(data.get(field)) for field in ("host", "os", "release", "build", "architecture", "manager")}
+    report.update(_application_facts(data))
     if facts := windows_registry_facts(data.get("registry_facts")):
         report["registry_facts"] = facts
     if data.get("os_source") in ("cim", "wmi", "registry"):
@@ -940,18 +1085,13 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
     if display_version := text(data.get("display_version"), 32):
         report["display_version"] = display_version
     warnings = data.get("warnings")
-    report["warnings"] = [warning for warning in warnings if warning in (
-        "software_unavailable", "updates_unavailable"
-    )] if isinstance(warnings, list) else []
-    # A missing optional array is valid. A malformed result must never be read as a sequence of characters.
-    for name in ("updates", "software"):
-        if name in data and not isinstance(data[name], list):
-            data[name] = []
-            warning = f"{name}_unavailable"
-            if warning not in report["warnings"]:
-                report["warnings"].append(warning)
-    updates = sorted({value for item in data.get("updates", []) if (value := text(item, 80))})
-    if len(updates) > 4096:
+    report["warnings"] = list(dict.fromkeys(warning for warning in warnings if warning in (
+        "software_unavailable", "updates_unavailable", "software_truncated", "updates_truncated",
+        "software_rows_invalid", "updates_rows_invalid",
+    ))) if isinstance(warnings, list) else []
+    updates = sorted(set(_windows_rows(data, "updates", report["warnings"])))
+    software = _windows_rows(data, "software", report["warnings"])
+    if len(updates) > 4096 and "updates_truncated" not in report["warnings"]:
         report["warnings"].append("updates_truncated")
     report["updates"] = updates[:4096]
     if rpc and data.get("update_scope") == "wmi_qfe":
@@ -961,10 +1101,12 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
     if with_sources:
         platform = windows_platform.from_report(report)
         coverage = windows_coverage(data["software_coverage"], platform)
+        _limit_software_coverage(coverage, software, report["warnings"])
         report["software_coverage"] = coverage
     report["software"] = windows_software(
-        data.get("software", []), with_sources,
+        software, with_sources,
         install_location_capability="install_location" in coverage.get("registry", {}).get("capabilities", ()),
+        modern_windows=report["release"].startswith("10.0."),
     )
     if with_sources:
         if file_walk_scope is not None:
@@ -972,7 +1114,7 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
         if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):
             report["warnings"].append("windows_software_incomplete")
     if report["host"]:
-        report["node_identity"] = node_identity.snapshot_names(data, report["host"])
+        report["node_identity"] = windows_node_identity(data, report["host"])
     if rpc:
         observed = data.get("rpc_sections")
         documents = [observed] if isinstance(observed, dict) else []
@@ -1046,7 +1188,7 @@ def inventory_receipt(report, transport):
                          for name, row in report["software_coverage"].items()})
     elif "software" in report:
         sections["software"] = ("unavailable" if "software_unavailable" in warnings else
-                                "partial" if "software_truncated" in warnings else "collected")
+                                "partial" if warnings & {"software_rows_invalid", "software_truncated"} else "collected")
     audit = report.get("audit", {}).get("sections", {})
     sections.update({name: row["status"] for name, row in audit.items()})
     if smb := report.get("smb_file_search"):
@@ -1055,9 +1197,9 @@ def inventory_receipt(report, transport):
     if registry := report.get("wmi_registry"):
         sections["registry.wmi"] = {"complete": "collected"}.get(registry["status"], registry["status"])
     if "updates" in report and report.get("os_source"):
+        partial = warnings & {"updates_rows_invalid", "updates_truncated"} or report.get("update_scope") == "wmi_qfe"
         sections["updates"] = ("unavailable" if "updates_unavailable" in warnings else
-                                "partial" if "updates_truncated" in warnings or report.get("update_scope") == "wmi_qfe"
-                                else "collected")
+                               "partial" if partial else "collected")
     receipt = {"protocol": managed_collectors.INVENTORY_PROTOCOL, "transport": transport, "sections": sections}
     sample = windows_audit.section_value(audit, "system_files")
     if sample.get("scope") == "system_sample":

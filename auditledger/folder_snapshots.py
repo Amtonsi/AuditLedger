@@ -181,14 +181,18 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
     else:
         raise CatalogError("Версия формата снимка Windows не поддерживается.")
     host = report["host"]
-    identity = node_identity.snapshot_names(doc, host)
+    identity = managed_inventory.windows_node_identity(doc, host, doc.get("inventory"))
     if not host:
         raise CatalogError("Имя Windows в снимке не соответствует источнику.")
     if expected_hostname:
         observed = {node_identity.dns_name(value) or value.rstrip(".").casefold()
                     for value in (host, identity["dns_name"], identity["netbios_name"]) if value}
         expected = node_identity.dns_name(expected_hostname) or expected_hostname.rstrip(".").casefold()
-        if expected not in observed:
+        # A registered short name can match the first label of a validated DNS name.
+        dns = identity["dns_name"]
+        short_match = (node_identity.netbios_name(expected_hostname) and "." in dns
+                       and node_identity.dns_name(expected_hostname) == dns.split(".", 1)[0])
+        if expected not in observed and not short_match:
             raise CatalogError("Имя Windows в снимке не соответствует источнику.")
     report["node_identity"] = identity
     platform = windows_platform.from_report(report)

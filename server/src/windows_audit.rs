@@ -122,7 +122,7 @@ fn complete_hardware(value: &Map<String, Value>) -> bool {
 
 // A damaged entry is not an empty account or an empty successful table.
 // Preserve the provider's scope, valid rows and explicit unavailable statuses.
-pub(crate) fn normalize_rpc_tables(sections: &mut Value) {
+pub(crate) fn normalize_tables(sections: &mut Value, rpc: bool) {
     for (name, key) in [
         ("local_accounts", "accounts"),
         ("services", "entries"),
@@ -134,6 +134,11 @@ pub(crate) fn normalize_rpc_tables(sections: &mut Value) {
         ("firewall", "profiles"),
         ("disk_protection", "volumes"),
     ] {
+        // The offline process table retains provider-specific observations
+        // for path coverage, which are handled by normalize_processes.
+        if !rpc && name == "processes" {
+            continue;
+        }
         let Some(section) = sections.get_mut(name) else {
             continue;
         };

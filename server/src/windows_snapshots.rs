@@ -200,10 +200,31 @@ fn text(value: Option<&Value>) -> String {
         .unwrap_or_default()
 }
 
-fn identity(document: &Value, host: &str) -> Value {
-    let supplied_netbios = netbios_name(document.get("netbios_name").and_then(Value::as_str));
-    json!({"dns_name": dns_name(document.get("dns_name").and_then(Value::as_str)),
-        "netbios_name": if supplied_netbios.is_empty() { netbios_name(Some(host)) } else { supplied_netbios }})
+fn identity(document: &Value, host: &str) -> Result<Value, AuthError> {
+    let mut netbios = netbios_name(document.get("netbios_name").and_then(Value::as_str));
+    let mut dns = dns_name(document.get("dns_name").and_then(Value::as_str));
+    let nested = &document["inventory"];
+    if netbios.is_empty() {
+        netbios = netbios_name(nested.get("netbios_name").and_then(Value::as_str));
+    }
+    if netbios.is_empty() {
+        netbios = netbios_name(Some(host));
+    }
+    for observed in [
+        dns_name(nested.get("dns_name").and_then(Value::as_str)),
+        dns_name(Some(host)),
+    ] {
+        if observed.contains('.') {
+            if dns.contains('.') && dns != observed {
+                return Err(invalid("Полные имена Windows в снимке противоречат друг другу."));
+            }
+            dns = observed;
+        }
+    }
+    if dns.is_empty() {
+        dns = dns_name(nested.get("dns_name").and_then(Value::as_str));
+    }
+    Ok(json!({"dns_name":dns, "netbios_name":netbios}))
 }
 
 fn expected_name(expected: &str, host: &str, identity: &Value) -> bool {
@@ -236,62 +257,6 @@ fn expected_name(expected: &str, host: &str, identity: &Value) -> bool {
         })
 }
 
-fn normalize_modern_file_versions(facts: &mut Value) {
-    if !facts
-        .get("release")
-        .and_then(Value::as_str)
-        .is_some_and(|release| release.starts_with("10.0."))
-    {
-        return;
-    }
-    let parts = |value: &str| -> Option<[u32; 4]> {
-        let values = value
-            .split('.')
-            .map(str::parse::<u32>)
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        values.try_into().ok()
-    };
-    for row in facts
-        .get_mut("software")
-        .and_then(Value::as_array_mut)
-        .into_iter()
-        .flatten()
-    {
-        let Some(row) = row.as_object_mut() else {
-            continue;
-        };
-        if row.get("source").and_then(Value::as_str) != Some("files")
-            || !row
-                .get("vendor")
-                .and_then(Value::as_str)
-                .is_some_and(|vendor| vendor.eq_ignore_ascii_case("Microsoft Corporation"))
-        {
-            continue;
-        }
-        let version = row.get("version").and_then(Value::as_str).unwrap_or("");
-        let product_version = row
-            .get("product_version")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let (Some(version_parts), Some(product_parts)) = (parts(version), parts(product_version))
-        else {
-            continue;
-        };
-        // Windows 10+ может вернуть compatibility FileVersion 6.2; reference сюда не передаётся.
-        if version_parts[..2] != [6, 2]
-            || product_parts[..2] != [10, 0]
-            || version_parts[2] != product_parts[2]
-        {
-            continue;
-        }
-        let version = version.to_string();
-        let product_version = product_version.to_string();
-        row.entry("file_version").or_insert_with(|| json!(version));
-        row.insert("version".into(), json!(product_version));
-    }
-}
-
 fn modern(
     document: &Value,
     file_walk_scope: Option<&str>,
@@ -308,9 +273,7 @@ fn modern(
             "В снимке отсутствуют сведения об инвентаризации или разделах аудита.",
         ));
     }
-    let mut normalized_facts = facts.clone();
-    normalize_modern_file_versions(&mut normalized_facts);
-    let mut report = inventory::windows_report(&normalized_facts)?;
+    let mut report = inventory::windows_report(facts)?;
     if let Some(scope) = file_walk_scope {
         file_inventory::apply_pass(
             &mut report,
@@ -501,6 +464,7 @@ fn legacy(document: &Value) -> Result<Value, AuthError> {
         document.get("software"),
         true,
         false,
+        false,
     ));
     if document
         .get("software_coverage")
@@ -639,7 +603,14 @@ fn complete_build_section(sections: &mut Value, report: &Value) {
             && seen != top
             && !(key == "build" && seen.is_u64() && top.as_str() == Some(seen.to_string().as_str()))
     });
-    if conflict {
+    let conflicting_release = value.get("display_version")
+        .and_then(Value::as_str)
+        .zip(report.get("display_version").and_then(Value::as_str))
+        .is_some_and(|(a, b)| {
+            let (a, b) = (a.trim(), b.trim());
+            !a.is_empty() && !b.is_empty() && !a.eq_ignore_ascii_case(b)
+        });
+    if conflict || conflicting_release {
         section["status"] = json!("partial");
         return;
     }
@@ -730,7 +701,9 @@ fn normalize_rpc_sample(document: &Value, section: &mut Value) {
     if sample
         .get("source")
         .is_some_and(|s| s != "WMI:CIM_DataFile")
-        || sample.get("scope").is_some_and(|s| s != "system_sample")
+        || sample.get("scope").is_some_and(|s| {
+            !s.is_null() && s.as_str().is_none_or(|v| !v.trim().is_empty() && v != "system_sample")
+        })
         || sample
             .get("additional_observations")
             .is_some_and(|s| !s.is_array())
@@ -809,7 +782,7 @@ fn rpc_audit_sections(document: &Value, report: &Value) -> Value {
     if let Some(sections) = supplied.as_object_mut() {
         normalize_registry_flags(sections, platform.as_ref().is_some_and(|p| p.major < 6), false);
     }
-    windows_audit::normalize_rpc_tables(&mut supplied);
+    windows_audit::normalize_tables(&mut supplied, true);
     if let Some(processes) = supplied.get_mut("processes") {
         let status = processes["status"].as_str();
         if matches!(status, Some("partial" | "collected")) {
@@ -847,7 +820,7 @@ pub(crate) fn parse_rpc(
     if host.is_empty() {
         return Err(invalid("Имя Windows в снимке не соответствует источнику."));
     }
-    let identity = identity(document, host);
+    let identity = identity(document, host)?;
     if expected_hostname.is_some_and(|expected| !expected_name(expected, host, &identity)) {
         return Err(invalid("Имя Windows в снимке не соответствует источнику."));
     }
@@ -856,17 +829,6 @@ pub(crate) fn parse_rpc(
     let warnings = report["warnings"]
         .as_array_mut()
         .ok_or_else(|| invalid("Некорректные предупреждения Windows."))?;
-    // An explicitly unreadable list is not the same as an observed empty list.
-    for (field, warning) in [
-        ("updates", "updates_unavailable"),
-        ("software", "software_unavailable"),
-    ] {
-        if document.get(field).is_some_and(|rows| !rows.is_array())
-            && !warnings.iter().any(|row| row.as_str() == Some(warning))
-        {
-            warnings.push(json!(warning));
-        }
-    }
     if sections.as_object().is_some_and(|rows| {
         rows.values()
             .any(|row| matches!(row["status"].as_str(), Some("partial" | "unavailable")))
@@ -900,7 +862,7 @@ pub(crate) fn parse(
     if host.is_empty() {
         return Err(invalid("Имя Windows в снимке не соответствует источнику."));
     }
-    let identity = identity(&document, host);
+    let identity = identity(&document, host)?;
     if expected_hostname.is_some_and(|expected| !expected_name(expected, host, &identity)) {
         return Err(invalid("Имя Windows в снимке не соответствует источнику."));
     }
@@ -916,8 +878,11 @@ pub(crate) fn parse(
             report["_sections"].clone()
         };
     let platform = windows_platform::from_report(&report);
-    if platform.is_some() && document["format"] == "auditledger-windows-offline/1" {
-        complete_build_section(&mut supplied_sections, &report);
+    if document["format"] == "auditledger-windows-offline/1" {
+        windows_audit::normalize_tables(&mut supplied_sections, false);
+        if platform.is_some() {
+            complete_build_section(&mut supplied_sections, &report);
+        }
     }
     let sections = windows_audit::complete(&supplied_sections, &role, platform.as_ref());
     if sections.as_object().is_some_and(|rows| {
@@ -1453,6 +1418,179 @@ mod tests {
             rpc[key] = doc[key].clone();
         }
         (doc, rpc)
+    }
+
+    fn paired_reports(doc: &Value, rpc: &Value) -> [Value; 2] {
+        [
+            super::parse(&serde_json::to_vec(doc).unwrap(), "192.0.2.44", None, None, None).unwrap(),
+            super::parse_rpc(rpc, "192.0.2.44", None).unwrap(),
+        ]
+    }
+
+    #[test]
+    fn nonempty_bad_rows_cannot_become_successful_empty_inventories() {
+        let item = json!({"source":"registry","name":"Valid"});
+        for (software, updates, state, warning, length) in [
+            (Value::Null, Value::Null, "unavailable", "unavailable", 0),
+            (json!([null, {"name":"No source"}]), json!([null, " "]), "unavailable", "unavailable", 0),
+            (json!([item, false, {"name":"X","source":[]}]), json!(["KB1",42]), "partial", "rows_invalid", 1),
+        ] {
+            let (mut doc, mut rpc) = paired_windows_fixture();
+            for data in [&mut doc["inventory"], &mut rpc] {
+                data["software"] = software.clone();
+                data["updates"] = updates.clone();
+            }
+            for report in paired_reports(&doc, &rpc) {
+                let receipt = crate::inventory::inventory_receipt(&report, "test");
+                for key in ["software", "updates"] {
+                    let flag = json!(format!("{key}_{warning}"));
+                    assert!(report["warnings"].as_array().unwrap().contains(&flag));
+                    assert_eq!(report[key].as_array().unwrap().len(), length);
+                }
+                assert_eq!(receipt["sections"]["software.registry"], state);
+                assert_eq!(receipt["sections"]["updates"], state);
+            }
+        }
+    }
+
+    #[test]
+    fn explicit_errors_without_coverage_do_not_make_preserved_rows_authoritative() {
+        let (mut doc, mut rpc) = paired_windows_fixture();
+        for data in [&mut doc["inventory"], &mut rpc] {
+            data.as_object_mut().unwrap().remove("software_coverage");
+            data["warnings"] = json!(["updates_unavailable", "software_unavailable"]);
+        }
+        for report in paired_reports(&doc, &rpc) {
+            let receipt = crate::inventory::inventory_receipt(&report, "test");
+            assert_eq!(receipt["sections"]["updates"], "unavailable");
+            assert_eq!(receipt["sections"]["software"], "unavailable");
+            assert!(!report["updates"].as_array().unwrap().is_empty());
+            assert!(!report["software"].as_array().unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn package_level_limit_downgrades_complete_source_on_both_paths() {
+        for (key, scope) in [("msi", "machine/current-user"), ("appx", "current-user")] {
+            let (mut doc, mut rpc) = paired_windows_fixture();
+            for data in [&mut doc["inventory"], &mut rpc] {
+                data["software"] = json!([{"source":key,"scope":scope,"name":"Test"}]);
+                data["software_coverage"][key] = json!({"status":"complete","records":1});
+            }
+            for report in paired_reports(&doc, &rpc) {
+                assert_eq!(report["software_coverage"][key],
+                           json!({"scope":scope,"status":"partial","records":1}));
+            }
+        }
+    }
+
+    #[test]
+    fn application_metadata_and_file_versions_agree_without_unchecked_paths() {
+        for (vendor, version, normalized) in [
+            ("Microsoft Corporation", "6.2.22631.7", true),
+            ("Test", "6.2.22631.7", false),
+            ("Microsoft Corporation", "6.2.22000.7", false),
+            ("Microsoft Corporation", "6.2.22631.+4", false),
+            ("Microsoft Corporation", "6.2.22631.4294967296", false),
+        ] {
+            let (mut doc, mut rpc) = paired_windows_fixture();
+            for data in [&mut doc["inventory"], &mut rpc] {
+                data["program_files"] = json!({"directory":"C:\\Test", "directory_x86":"C:\\X\u{7f}Y"});
+                data["java_home"] = json!("C:\\J\u{0}ava");
+                data["thunderbird_home"] = json!("C:\\Thunderbird");
+                data["software"] = json!([{"name":"Test","source":"files","version":version,
+                    "vendor":vendor,"reference":"C:\\Test\\file.dll","product_version":"10.0.22631.5"}]);
+            }
+            for report in paired_reports(&doc, &rpc) {
+                assert_eq!(report["program_files"], json!({"directory":"C:\\Test"}));
+                assert!(report.get("java_home").is_none());
+                assert_eq!(report["thunderbird_home"], "C:\\Thunderbird");
+                let row = &report["software"][0];
+                assert_eq!(row["version"], if normalized { "10.0.22631.5" } else { version });
+                assert_eq!(row["evidence"][0].get("file_version").and_then(Value::as_str),
+                           normalized.then_some(version));
+            }
+        }
+    }
+
+    #[test]
+    fn both_paths_keep_full_dns_and_reject_incompatible_suffixes() {
+        let (mut doc, mut rpc) = paired_windows_fixture();
+        for input in [&mut doc, &mut rpc] {
+            input.as_object_mut().unwrap().remove("dns_name");
+            input.as_object_mut().unwrap().remove("netbios_name");
+        }
+        doc["inventory"]["host"] = json!("QA-WIN11.Example.Invalid.");
+        rpc["host"] = doc["inventory"]["host"].clone();
+        for report in paired_reports(&doc, &rpc) {
+            assert_eq!(report["node_identity"], json!({"dns_name":"qa-win11.example.invalid","netbios_name":""}));
+        }
+        assert!(super::parse_rpc(&rpc, "192.0.2.44", Some("QA-WIN11")).is_ok());
+        assert!(super::parse_rpc(&rpc, "192.0.2.44", Some("QA-WIN11.other.invalid")).is_err());
+        doc["inventory"]["dns_name"] = json!("qa-win11.other.invalid");
+        rpc["dns_name"] = doc["inventory"]["dns_name"].clone();
+        assert!(super::parse_rpc(&rpc, "192.0.2.44", None).is_err());
+        assert!(super::parse(&serde_json::to_vec(&doc).unwrap(), "192.0.2.44", None, None, None).is_err());
+    }
+
+    #[test]
+    fn contradictory_display_versions_remain_partial_without_header_enrichment() {
+        for (value, expected) in [(json!("22H2"),"partial"), (json!(" 23h2 "), "collected"), (Value::Null, "collected")] {
+            let (mut doc, mut rpc) = paired_windows_fixture();
+            let section = json!({"status":"collected","value":{"display_version":value}});
+            doc["sections"]["build"] = section.clone();
+            rpc["rpc_sections"]["build"] = section.clone();
+            for report in paired_reports(&doc, &rpc) {
+                let build = &report["audit"]["sections"]["build"];
+                assert_eq!(build["status"], expected);
+                assert_eq!(build["value"]["display_version"], value);
+                if expected == "partial" {
+                    assert_eq!(build["value"], section["value"]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn offline_partial_tables_keep_valid_entries_and_do_not_hide_data_loss() {
+        for (name, key) in [
+            ("services","entries"), ("local_accounts","accounts"), ("tcp","entries"),
+            ("udp","entries"), ("system_files","files"), ("system_files","folders"),
+            ("disk_protection","volumes"), ("firewall","profiles"),
+        ] {
+            let (mut doc, _) = paired_windows_fixture();
+            let saved = doc["sections"][name]["value"][key][0].clone();
+            assert!(saved.is_object());
+            for raw in [Value::Null, json!([null, saved]), json!("broken")] {
+                doc["sections"][name] = json!({"status":"collected","value":{(key):raw}});
+                let report = super::parse(&serde_json::to_vec(&doc).unwrap(), "192.0.2.44", None, None, None).unwrap();
+                let section = &report["audit"]["sections"][name];
+                assert_eq!(section["status"], "partial", "{name}.{key}");
+                assert_eq!(section["value"][key].as_array().unwrap().len(), usize::from(raw.is_array()));
+                assert_eq!(report["audit"]["sections"]["hardware"], doc["sections"]["hardware"]);
+            }
+        }
+    }
+
+    #[test]
+    fn blank_rpc_scope_can_only_expand_an_independently_identified_plan() {
+        for scope in [Value::Null, json!(""), json!("\t"), json!(" ")] {
+            for valid in [true, false] {
+                let (_, mut rpc) = paired_windows_fixture();
+                let files = if valid {
+                    json!([{"relative_path":super::RPC_SYSTEM_FILES[0]}])
+                } else { json!([]) };
+                rpc["rpc_sections"]["system_files"] = json!({"status":"collected","value":{
+                    "source":"WMI:CIM_DataFile","scope":scope,"files":files
+                }});
+                let report = super::parse_rpc(&rpc, "192.0.2.44", None).unwrap();
+                let sample = &report["audit"]["sections"]["system_files"];
+                assert_eq!(sample["value"]["files"].as_array().unwrap().len(), if valid { 6 } else { 0 });
+                if valid {
+                    assert_eq!(sample["status"], "partial");
+                }
+            }
+        }
     }
 
     #[test]
