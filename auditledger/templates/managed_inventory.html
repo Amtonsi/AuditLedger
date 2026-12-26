@@ -4,6 +4,7 @@
 {% set root = "/projects/" ~ project.id %}
 {% set base = root ~ "/network/managed-inventory" %}
 {% macro software_table(records, title, show_sources=false) %}
+  {% from "managed_audit_export.html" import file_version_details %}
   {% set limit = 300 if show_sources else 100 %}
   <div class="scroll" tabindex="0" role="region" aria-label="{{ title }}"><table>
     <thead><tr><th scope="col">Название</th><th scope="col">Версия</th><th scope="col">{{ "Издатель" if selected.platform == "windows" else "Архитектура" }}</th>
@@ -18,7 +19,8 @@
               {% if item.scope and item.scope != "machine" %} · {{ item.scope }}{% endif %}
               {% if item.observed_at %} · <time datetime="{{ item.observed_at }}">{{ item.observed_at }}</time>{% endif %}
               {% if item.previous_pass %} · предыдущий проход{% endif %}
-              {% if item.registrations %} · регистраций: {{ item.registrations }}{% endif %}</li>
+              {% if item.registrations %} · регистраций: {{ item.registrations }}{% endif %}
+              {{ file_version_details(item) }}</li>
           {% endfor %}</ul>
         </details></td>
         {% endif %}

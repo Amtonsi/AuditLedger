@@ -17,6 +17,12 @@
     {% endif %}
   {% endif %}
 {%- endmacro %}
+{% macro file_version_details(item) -%}
+  {% if item.source == "files" %}
+    {% if item.file_version %}<br>Версия файла (исходный текст) · <code>{{ item.file_version }}</code>{% endif %}
+    {% if item.product_version %}<br>Версия продукта · <code>{{ item.product_version }}</code>{% endif %}
+  {% endif %}
+{%- endmacro %}
 {% macro msi_diagnostics(msi) -%}
   {{ "Собрано частично" if msi.status == "partial" else "Недоступно" }}
   {% if msi.status == "partial" and msi.records is integer and msi.records >= 0 %} · записей {{ msi.records }}{% endif %}
@@ -324,7 +330,7 @@
     {% endfor %}{% endif %}
     <div class="scroll"><table><thead><tr><th>Продукт</th><th>Версия</th><th>Путь обнаружения</th><th>БДУ и CVE</th></tr></thead><tbody>
       {% for row in files %}{% set result=assessment_for(row) %}{% if result.ids or result.bdu_ids %}
-      <tr><td>{{ row.name }}</td><td>{{ row.version }}</td><td>{% for item in row.evidence or [] %}<code>{{ item.reference }}</code>{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{{ identifiers(result.ids,result.bdu_ids) }}</td></tr>
+      <tr><td>{{ row.name }}</td><td>{{ row.version }}</td><td>{% for item in row.evidence or [] %}<code>{{ item.reference }}</code>{{ file_version_details(item) }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{{ identifiers(result.ids,result.bdu_ids) }}</td></tr>
       {% endif %}{% endfor %}
     </tbody></table></div>
     <p>Все позиции файлового сбора включены в <a href="#file-inventory">полную инвентаризацию</a>.</p>
@@ -340,7 +346,7 @@
     {% for row in software %}{% set result=assessment_for(row) %}
     <tr><td>{{ row.name }}</td><td>{{ row.version or "—" }}</td><td>{% for item in row.evidence or [] %}<code>{{ item.reference }}</code>
     {% if item.observed_at %} · <time datetime="{{ item.observed_at }}">{{ item.observed_at }}</time>{% endif %}
-    {% if item.previous_pass %} · предыдущий проход{% endif %}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{{ identifiers(result.ids,result.bdu_ids,application_state[result.status]) }}</td></tr>
+    {% if item.previous_pass %} · предыдущий проход{% endif %}{{ file_version_details(item) }}{% if not loop.last %}<br>{% endif %}{% endfor %}</td><td>{{ identifiers(result.ids,result.bdu_ids,application_state[result.status]) }}</td></tr>
     {% endfor %}
     </tbody></table></div>
   </div></details>

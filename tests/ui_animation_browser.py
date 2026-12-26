@@ -111,6 +111,19 @@ def render_pages(destination: Path) -> dict[str, bytes]:
               dict(id="empty", name="Снимки офиса", status="completed", empty_collection=True,
                    created_at=run.created_at, finished_at=run.created_at)],
     ).encode("utf-8")
+    # Keep enough content after the last section to exercise anchor positioning
+    # without the document's bottom edge limiting how far Chrome can scroll.
+    report = dict(os="Windows", warnings=["windows_oval_incomplete"], audit={"sections": {"hardware": {}}},
+                  software_coverage={"registry": {"status": "complete", "records": 16}},
+                  software=[dict(name=f"Program {i}", kind="application", evidence=[]) for i in range(16)])
+    pages["/snapshot.html"] = environment.get_template("managed_inventory.html").render(
+        request=ns({"url": {"path": INVENTORY}}), user=user, project=project, role=project.role,
+        selected=dict(vars(row), address=row.asset, report=report), rows=[row], snapshot_sort="recent",
+        managed_native_exports=False, report_encryption_required=lambda: False,
+        audit_coverage_rows=[dict(label="Оборудование", observations=["WMI"], status="Собрано")],
+        software_groups={"application": "Программы"}, software_sources={"registry": "Общесистемный реестр"},
+        software_coverage_labels={"complete": "Собрано"},
+    ).encode("utf-8")
     pages["/login.html"] = environment.get_template("login.html").render(
         request=ns({"url": {"path": "/"}}), user=None, message="",
     ).encode("utf-8")
@@ -300,6 +313,42 @@ def check_task_history(cdp: CDP, base: str, checks: dict) -> None:
                         return cell.left >= rect.left - 1 && cell.right <= rect.right + 1;
                     });
             })()""")
+    finally:
+        cdp.call("Emulation.setDeviceMetricsOverride", metrics)
+
+
+def check_snapshot_links(cdp: CDP, base: str, checks: dict, diagnostics: dict) -> None:
+    metrics = {"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": False}
+    probes = diagnostics["snapshot_navigation"] = {}
+    try:
+        for width in (320, 1440):
+            cdp.call("Emulation.setDeviceMetricsOverride", dict(metrics, width=width))
+            # A fresh document starts with the audit disclosure closed at both widths.
+            cdp.call("Page.navigate", {"url": base + f"/snapshot.html?width={width}"})
+            ready = f"location.search === '?width={width}' && document.fonts.status === 'loaded' && !!document.querySelector('.snapshot-card')"
+            if not page_ready(cdp, "/snapshot.html", ready):
+                checks[f"snapshot_ready_{width}"] = False
+                continue
+            gaps = []
+            sections = ("oval-heading", "coverage", "sources", "programs")
+            for section in sections:
+                key = f"snapshot_{section.replace('-', '_')}_{width}"
+                anchor = "#snapshot-" + section
+                cdp.click(f'.snapshot-sections a[href="{anchor}"]')
+                if not wait_until(cdp, f"location.hash === '{anchor}' && document.querySelector(':target')?.getClientRects().length > 0"):
+                    checks[key] = False
+                    continue
+                probe = probes[key] = cdp.evaluate("""(() => {
+                    const target = document.querySelector(':target');
+                    const heading = target.closest('details')?.querySelector('summary') || target;
+                    const header = document.querySelector('.site').getBoundingClientRect();
+                    const box = heading.getBoundingClientRect();
+                    return {gap:box.top-header.bottom, bottom:box.bottom, height:innerHeight,
+                            target:target.getBoundingClientRect().top};
+                })()""")
+                checks[key] = probe["gap"] >= 0 and max(probe["bottom"], probe["target"]) < probe["height"]
+                gaps.append(probe["gap"])
+            checks[f"snapshot_headings_aligned_{width}"] = len(gaps) == len(sections) and max(gaps) - min(gaps) <= 1
     finally:
         cdp.call("Emulation.setDeviceMetricsOverride", metrics)
 
@@ -552,6 +601,8 @@ def main() -> None:
             checks["reduced_welcome"] = wait_until(cdp, "document.getElementById('welcome-continue')?.hidden===true && !document.documentElement.classList.contains('assembling') && document.querySelector('[data-supernova]').dataset.supernovaRunning==='false' && window.__uiAnimationMetrics().pending===0")
             phases[len(cdp.events)] = "task_history"
             check_task_history(cdp, base, checks)
+            phases[len(cdp.events)] = "snapshot_navigation"
+            check_snapshot_links(cdp, base, checks, diagnostics)
             check_workspace(cdp, base, checks, diagnostics, phases)
             outside_fixture = {
                 event["params"]["requestId"] for event in cdp.events

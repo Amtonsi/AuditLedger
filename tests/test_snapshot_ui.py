@@ -62,7 +62,7 @@ def card(saved, *, native=True, encrypted=False, rows=(), **options):
         user=False, url_for=lambda name, path: "/static" + path, selected=saved, rows=rows, snapshot_sort="recent",
         report_encryption_required=lambda: encrypted, report_encryption_available=lambda: True,
         managed_native_exports=not native, can_reassess=False, can_manage_agents=False,
-        software_sources=managed_inventory.WINDOWS_SOURCES, software_groups={},
+        software_sources=managed_inventory.WINDOWS_SOURCES, software_groups=managed_inventory.WINDOWS_SOFTWARE_GROUPS,
         software_coverage_labels=managed_inventory.SOFTWARE_COVERAGE_LABELS,
         audit_coverage_rows=snapshot_supplement.coverage_rows(saved["report"], saved["transport"]) if saved else [],
         **options,
@@ -412,6 +412,29 @@ class SnapshotUiTests(TestCase):
             self.assertEqual(row["status"], "Собрано частично")
             self.assertEqual(row["observations"], ["WinRM HTTPS · Собрано частично", expected])
             report["wmi_registry"].pop("status", None)
+
+    def test_file_versions_are_separate_from_the_display_version_and_escaped(self):
+        saved = snapshot()
+        saved["report"]["software_coverage"] = {"files": {"status": "complete", "records": 2}}
+        saved["report"]["software"] = [
+            dict(kind="file", name="Archive", version="4.5", evidence=[
+                dict(source="files", reference="archive.exe", file_version="4, 5 <build> & rc", product_version="4.5 <Pro>"),
+                dict(source="files", reference="other.exe"),
+            ]),
+            dict(kind="application", name="Viewer", version="2.0", evidence=[
+                dict(source="registry", reference="Viewer", file_version="PRIVATE_FILE", product_version="PRIVATE_PRODUCT"),
+            ]),
+        ]
+        for render in (card, managed_audit_report.render_html):
+            with self.subTest(renderer=render.__name__):
+                html = render(saved)
+                self.assertIn("<td>Archive</td><td>4.5</td>", html)
+                self.assertIn("Версия файла (исходный текст) · <code>4, 5 &lt;build&gt; &amp; rc</code>", html)
+                self.assertIn("Версия продукта · <code>4.5 &lt;Pro&gt;</code>", html)
+                self.assertEqual(html.count("Версия файла (исходный текст)"), 1)
+                self.assertEqual(html.count("Версия продукта ·"), 1)
+                self.assertNotIn("PRIVATE_FILE", html)
+                self.assertNotIn("PRIVATE_PRODUCT", html)
 
     def test_current_user_software_sources_are_labelled_and_not_promoted(self):
         raw = {"msi": {"status": "partial", "records": 2, "errors": 1, "native_status": 5,
