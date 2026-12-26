@@ -1087,23 +1087,56 @@ fn hardware_section(connection: &WMIConnection) -> Value {
         let processors = query::<ProcessorRecord>(
             connection,
             "SELECT Name, NumberOfCores, NumberOfLogicalProcessors FROM Win32_Processor",
-        )?
+        )?;
+        let disks =
+            query::<DiskDriveRecord>(connection, "SELECT Model, Size FROM Win32_DiskDrive")?;
+        let interfaces = query::<NetworkAdapterRecord>(connection, "SELECT Description, IPAddress, DHCPEnabled FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=True")?;
+        Ok(hardware_from_records(system, bios, processors, disks, interfaces))
+    })();
+    result.unwrap_or_else(|_: String| unavailable())
+}
+
+fn hardware_from_records(
+    system: ComputerSystemRecord,
+    bios: Option<String>,
+    processors: Vec<ProcessorRecord>,
+    disks: Vec<DiskDriveRecord>,
+    interfaces: Vec<NetworkAdapterRecord>,
+) -> Value {
+    // Check optional fields before the compatibility form maps a missing address list to [].
+    let complete = system.memory.is_some_and(|bytes| bytes > 0)
+        && !processors.is_empty()
+        && disks.iter().all(|disk| disk.size.is_some_and(|bytes| bytes > 0))
+        && interfaces
+            .iter()
+            .all(|nic| nic.dhcp.is_some() && nic.addresses.is_some());
+    let processors = processors
         .into_iter()
         .map(|row| json!({"name":row.name, "cores":row.cores, "threads":row.threads}))
         .collect::<Vec<_>>();
-        let disks =
-            query::<DiskDriveRecord>(connection, "SELECT Model, Size FROM Win32_DiskDrive")?
-                .into_iter()
-                .map(|row| json!({"model":row.model, "size":row.size}))
-                .collect::<Vec<_>>();
-        let interfaces = query::<NetworkAdapterRecord>(connection, "SELECT Description, IPAddress, DHCPEnabled FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=True")?
-            .into_iter().map(|row| json!({"description":row.description, "addresses":row.addresses.unwrap_or_default(), "dhcp":row.dhcp})).collect::<Vec<_>>();
-        Ok(collected(json!({
-            "manufacturer":system.manufacturer, "model":system.model, "memory":system.memory,
-            "bios":bios, "processors":processors, "disks":disks, "interfaces":interfaces,
-        })))
-    })();
-    result.unwrap_or_else(|_: String| unavailable())
+    let disks = disks
+        .into_iter()
+        .map(|row| json!({"model":row.model, "size":row.size}))
+        .collect::<Vec<_>>();
+    let interfaces = interfaces
+        .into_iter()
+        .map(|row| {
+            json!({
+                "description":row.description,
+                "addresses":row.addresses.unwrap_or_default(),
+                "dhcp":row.dhcp,
+            })
+        })
+        .collect::<Vec<_>>();
+    let value = json!({
+        "manufacturer":system.manufacturer, "model":system.model, "memory":system.memory,
+        "bios":bios, "processors":processors, "disks":disks, "interfaces":interfaces,
+    });
+    if complete {
+        collected(value)
+    } else {
+        partial(value)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1137,7 +1170,7 @@ fn service_entries(rows: &[ServiceRecord]) -> Value {
 
 fn process_section(rows: Vec<ProcessRecord>, services: &BTreeMap<u32, Vec<String>>) -> Value {
     let total = rows.len();
-    let mut entries = rows
+    let entries = rows
         .into_iter()
         .take(4096)
         .enumerate()
@@ -1161,7 +1194,7 @@ fn process_section(rows: Vec<ProcessRecord>, services: &BTreeMap<u32, Vec<String
                 .flatten()
             };
             json!({
-                "pid":pid, "parent":process.parent.unwrap_or(0), "name":process.name,
+                "pid":pid, "parent":process.parent, "name":process.name,
                 "path":path, "path_status":path_status,
                 "vendor":evidence.as_ref().map(|row| row.vendor.clone()),
                 "product":evidence.as_ref().map(|row| row.name.clone()),
@@ -1171,9 +1204,15 @@ fn process_section(rows: Vec<ProcessRecord>, services: &BTreeMap<u32, Vec<String
             })
         })
         .collect::<Vec<_>>();
+    finish_process_section(total, entries)
+}
+
+fn finish_process_section(total: usize, mut entries: Vec<Value>) -> Value {
     entries.sort_by_key(|row| row["pid"].as_u64().unwrap_or(0));
     let incomplete = total != entries.len()
-        || entries.iter().any(|row| row["path_status"] == "unavailable");
+        || entries
+            .iter()
+            .any(|row| row["pid"].as_u64().is_none() || row["path_status"] == "unavailable");
     let value = json!({"total":total, "entries":entries});
     if incomplete {
         partial(value)
@@ -2062,6 +2101,91 @@ mod tests {
         assert_eq!(value["unavailable"], json!([r"System32\ntoskrnl.exe"]));
         assert_eq!(value["expected"].as_array().unwrap().len(), 16);
         assert_eq!(value["absent"].as_array().unwrap().len(), 14);
+    }
+
+    #[test]
+    fn hardware_sample_preserves_fields_without_overstating_partial_measurements() {
+        let sample = |memory, cpu_count, size, dhcp, addresses| {
+            hardware_from_records(
+                ComputerSystemRecord {
+                    part_of_domain: None,
+                    manufacturer: Some("Example".into()),
+                    model: None,
+                    memory,
+                },
+                Some("1.0".into()),
+                (0..cpu_count)
+                    .map(|_| ProcessorRecord {
+                        name: Some("CPU".into()),
+                        cores: None,
+                        threads: None,
+                    })
+                    .collect(),
+                vec![
+                    DiskDriveRecord { model: None, size: Some(100) },
+                    DiskDriveRecord { model: Some("Disk".into()), size },
+                ],
+                vec![NetworkAdapterRecord {
+                    description: Some("Adapter".into()),
+                    addresses,
+                    dhcp,
+                }],
+            )
+        };
+        let ips = || Some(vec!["192.0.2.1".into(), "2001:db8::1".into()]);
+        let all = sample(Some(1024), 1, Some(u64::MAX), Some(false), ips());
+        assert_eq!(all["status"], "collected");
+        assert_eq!(all["value"]["disks"][1]["size"], u64::MAX);
+        assert_eq!(all["value"]["interfaces"][0]["dhcp"], false);
+        assert_eq!(all["value"]["interfaces"][0]["addresses"], json!(ips()));
+        let empty = sample(Some(1024), 1, Some(512), Some(true), Some(vec![]));
+        assert_eq!(empty["status"], "collected");
+        let absent = sample(Some(1024), 1, None, None, None);
+        assert_eq!(absent["status"], "partial");
+        assert_eq!(absent["value"]["disks"][1].get("size"), Some(&Value::Null));
+        let nic = &absent["value"]["interfaces"][0];
+        assert_eq!(nic.get("dhcp"), Some(&Value::Null));
+        assert_eq!(nic["addresses"], json!([]));
+        for row in [
+            sample(None, 1, Some(512), Some(false), ips()),
+            sample(Some(0), 1, Some(512), Some(false), ips()),
+            sample(Some(1024), 0, Some(512), Some(false), ips()),
+            sample(Some(1024), 1, None, Some(false), ips()),
+            sample(Some(1024), 1, Some(0), Some(false), ips()),
+            sample(Some(1024), 1, Some(512), None, ips()),
+            sample(Some(1024), 1, Some(512), Some(false), None),
+        ] {
+            assert_eq!(row["status"], "partial");
+            assert_eq!(row["value"]["disks"][0]["size"], 100);
+            assert_eq!(row["value"]["disks"][1]["model"], "Disk");
+            assert_eq!(row["value"]["manufacturer"], "Example");
+            assert_eq!(row["value"]["bios"], "1.0");
+        }
+    }
+
+    #[test]
+    fn process_sample_distinguishes_missing_parent_from_zero() {
+        let row = |pid, parent| ProcessRecord { pid: Some(pid), parent, path: None, name: None };
+        let report = process_section(vec![row(4, Some(0)), row(0, None)], &BTreeMap::new());
+        assert_eq!(report["status"], "collected");
+        let entries = &report["value"]["entries"];
+        assert_eq!(entries[0]["pid"], 0);
+        assert_eq!(entries[0].get("parent"), Some(&Value::Null));
+        assert_eq!(entries[1]["pid"], 4);
+        assert_eq!(entries[1]["parent"], 0);
+    }
+
+    #[test]
+    fn process_sample_with_a_path_still_requires_all_process_ids_and_rows() {
+        let row = json!({"pid":null, "name":"app", "path":"app.exe", "path_status":"collected"});
+        let unknown = finish_process_section(1, vec![row.clone()]);
+        assert_eq!(unknown["status"], "partial");
+        assert_eq!(unknown["value"]["entries"][0], row);
+        let unreadable = json!({"pid":"?", "path_status":"collected"});
+        assert_eq!(finish_process_section(1, vec![unreadable])["status"], "partial");
+        let known = json!({"pid":42, "path_status":"collected"});
+        assert_eq!(finish_process_section(1, vec![known.clone()])["status"], "collected");
+        assert_eq!(finish_process_section(2, vec![known])["status"], "partial");
     }
 
     #[test]

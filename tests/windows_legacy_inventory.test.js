@@ -49,16 +49,18 @@ function collect(overrides = {}) {
     function queryRows(statement) {
         if (statement.includes('Win32_OperatingSystem')) {
             return [row({Caption: 'Microsoft Windows XP Professional', Version: '5.1.2600', BuildNumber: '2600',
-                ServicePackMajorVersion: 3, ProductType: 1})];
+                ServicePackMajorVersion: 'servicePack' in overrides ? overrides.servicePack : 3, ProductType: 1})];
         }
         if (statement.includes('Win32_ComputerSystem')) {
-            return [row({Manufacturer: 'Test vendor', Model: 'XP VM', TotalPhysicalMemory: 1073741824})];
+            return [row({Manufacturer: 'Test vendor', Model: 'XP VM', TotalPhysicalMemory: 'memory' in overrides ? overrides.memory : 1073741824})];
         }
-        if (statement.includes('Win32_Processor')) { return [row({Name: 'Test CPU'})]; }
-        if (statement.includes('Win32_DiskDrive')) { return [row({Model: 'Test disk', Size: 10737418240})]; }
+        if (statement.includes('Win32_Processor')) { return (overrides.processors || [{Name: 'Test CPU'}]).map(row); }
+        if (statement.includes('Win32_DiskDrive')) { return (overrides.disks || [{Model: 'Test disk', Size: 10737418240}]).map(row); }
         if (statement.includes('Win32_NetworkAdapterConfiguration')) {
-            return [row({Description: 'Test NIC', IPAddress: ['192.0.2.10'], DHCPEnabled: false})];
+            return (overrides.nics || [{Description: 'Test NIC', IPAddress: ['192.0.2.10'], DHCPEnabled: false}]).map(row);
         }
+        if (statement.includes('Win32_Service')) { return (overrides.services || []).map(row); }
+        if (statement.includes('Win32_UserAccount')) { return (overrides.accounts || []).map(row); }
         if (statement.includes('Win32_Process')) { return processes.map(row); }
         return [];
     }
@@ -75,7 +77,8 @@ function collect(overrides = {}) {
         OpenTextFile() { throw new Error('Export unavailable'); },
         FileExists() { return false; },
         DeleteFile() {},
-        Drives: []
+        Drives: [],
+        ...overrides.output
     };
     const shell = {
         RegRead(name) {
@@ -87,7 +90,7 @@ function collect(overrides = {}) {
         },
         ExpandEnvironmentStrings(value) { return value.replace(/%WINDIR%/g, 'C:\\Windows'); },
         Run() { return 1; },
-        Exec() { return {Status: 1, ExitCode: 0, StdOut: {ReadAll() { return ''; }}}; }
+        Exec() { return {Status: 1, ExitCode: 0, StdOut: {ReadAll() { return overrides.netstat || ''; }}}; }
     };
     const provider = {
         Methods_: {Item() { return {InParameters: {SpawnInstance_() { return {}; }}}; }},
@@ -97,12 +100,13 @@ function collect(overrides = {}) {
             return {ReturnValue: 0, sValue: ''};
         }
     };
+    const args = overrides.args || (overrides.legacy ? [] : ['--snapshot']);
     const context = {
         Enumerator: enumerator,
         VBArray: function VBArray(value) { return {toArray() { return value; }}; },
         GetObject() { return {ExecQuery(statement) { return queryRows(statement); }}; },
         WScript: {
-            Arguments: {length: 1, Item() { return '--snapshot'; }},
+            Arguments: {length: args.length, Item(i) { return args[i]; }},
             CreateObject(name) {
                 if (name === 'WScript.Shell') { return shell; }
                 if (name === 'WScript.Network') { return {ComputerName: 'XP-TEST'}; }
@@ -124,6 +128,7 @@ function collect(overrides = {}) {
         }
     };
     vm.runInNewContext(collector, context, {filename: 'windows_legacy_inventory.js'});
+    if (overrides.output) { assert.equal(echoes.length, 0); return; }
     assert.equal(echoes.length, 1);
     return JSON.parse(echoes[0]);
 }
@@ -352,4 +357,124 @@ test('a fallback HRESULT must not be attributed to an earlier failure without a 
     assert.equal(msi.failed_operation, 'ProductsEx');
     assert.equal(msi.errors, 2);
     assert.equal(msi.hresult, undefined);
+});
+
+test('both formats reject missing Service Pack identity without fabricating SP0', () => {
+    for (const legacy of [true, false]) {
+        for (const servicePack of [undefined, null, '', 'unknown', false, -1, 1.5, 4, Infinity]) {
+            assert.throws(() => collect({legacy, servicePack}), /WMI identification|Service Pack/);
+        }
+        for (const servicePack of [0, '0', '3']) {
+            const doc = collect({legacy, servicePack});
+            assert.equal((doc.inventory || doc).service_pack, Number(servicePack));
+        }
+    }
+});
+
+test('unknown service and account fields stay null and retain other rows in both formats', () => {
+    const tcpip = 'HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\';
+    for (const legacy of [true, false]) {
+        const doc = collect({
+            legacy, registry: {[tcpip + 'Hostname']: null, [tcpip + 'Domain']: null},
+            services: [{Name: 'abc', DisplayName: 'Служба', ProcessId: 0},
+                {Name: 'def', ProcessId: ''}, {Name: 'ghi', get ProcessId() { throw Error('denied'); }},
+                {Name: 'jkl', ProcessId: '4294967295'}, {Name: 'mno', ProcessId: 4294967296}],
+            accounts: [{Name: 'А', SID: 'S-1-5-21-101-102-103-501', PasswordExpires: false},
+                {Name: 'Б', SID: 'malformed-500', Disabled: false, Lockout: true, PasswordRequired: false}]
+        });
+        const inv = doc.inventory || doc;
+        assert.equal(inv.dns_name, undefined);
+        assert.deepEqual(inv.services.map(s => s.pid), [0, null, null, 4294967295, null]);
+        assert.equal(inv.coverage.services, 'partial');
+        assert.equal(inv.coverage.local_accounts, 'partial');
+        assert.equal(inv.local_accounts[0].locked, null);
+        assert.equal(inv.local_accounts[0].password_expires, false);
+        assert.equal(inv.local_accounts[1].password_required, false);
+        if (!legacy) {
+            const accounts = doc.sections.local_accounts.value.accounts;
+            assert.equal(accounts[0].builtin_rid, 501);
+            assert.equal(accounts[1].builtin_rid, null);
+            assert.equal(accounts[0].enabled, null);
+            assert.equal(accounts[1].enabled, true);
+            assert.equal(doc.sections.services.value.entries[0].pid, 0);
+            assert.equal(doc.sections.services.value.entries[1].pid, null);
+        }
+    }
+});
+
+test('bad WMI measurements and missing adapter flags never become complete or damage JSON', () => {
+    for (const missing of [null, undefined, 0, '', 'unknown', Infinity, NaN, false, 1.5, '1e3', '9007199254740993']) {
+        const rows = collect({memory: missing, disks: [{Model: 'Диск', Size: missing}, {Model: 'Второй', Size: '2048'}],
+            nics: [{Description: 'Сеть', IPAddress: ['192.0.2.2', '2001:db8::1']}]}).sections.hardware;
+        assert.equal(rows.status, 'partial');
+        assert.equal(rows.value.memory, null);
+        assert.equal(rows.value.disks[0].size, null);
+        assert.equal(rows.value.disks[1].size, 2048);
+        assert.deepEqual(rows.value.interfaces[0].addresses, ['192.0.2.2', '2001:db8::1']);
+        assert.equal(rows.value.interfaces[0].dhcp, null);
+    }
+    const system = collect({memory: '2147483648', nics: []}).sections.hardware;
+    assert.equal(system.status, 'collected');
+    assert.equal(system.value.memory, 2147483648);
+    assert.equal(collect({disks: [{get Size() { throw Error('denied'); }}]}).sections.hardware.status, 'partial');
+    assert.equal(collect({processors: []}).sections.hardware.status, 'partial');
+    assert.equal(collect({nics: [{IPAddress: null, DHCPEnabled: false}]}).sections.hardware.status, 'partial');
+});
+
+test('malformed localized socket rows do not hide intact rows or mix TCP and UDP completeness', () => {
+    const netstat = 'Статистика\r\nTCP 192.0.2.2:42 0.0.0.0:0 Прослушивание 101\r\n' +
+        'TCP 192.0.2.2:5 0.0.0.0:0 Прослушивание\r\nTCP 192.0.2.2:44 192.0.2.3:12 ESTABLISHED 19\r\n' +
+        'UDP [::]:53 *:* 41\r\n';
+    const first = collect({netstat}).sections;
+    assert.equal(first.tcp.status, 'partial');
+    assert.deepEqual(first.tcp.value.entries, [{ip: '192.0.2.2', port: 42, pid: 101}]);
+    assert.equal(first.udp.status, 'collected');
+    assert.deepEqual(first.udp.value.entries, [{ip: '::', port: 53, pid: 41}]);
+    const second = collect({netstat: 'UDP 192.0.2.2:70000 *:* 4\r\nUDP 192.0.2.2:13 *:* -1\r\n'}).sections;
+    assert.equal(second.tcp.status, 'collected');
+    assert.equal(second.udp.status, 'partial');
+    assert.deepEqual(second.udp.value.entries, []);
+});
+
+test('failed writes remove only their own temporary output and never replace an existing snapshot', () => {
+    for (const failure of ['create', 'write', 'close', 'move', '']) {
+        const files = new Map([['prior.json', 'original']]);
+        const target = 'snapshot.json';
+        const pending = target + '.legacy-test';
+        if (failure === 'move') { files.set(target, 'keep'); }
+        if (failure === 'create') { files.set(pending, 'other writer'); }
+        const output = {
+            CreateTextFile(name, overwrite) {
+                assert.equal(name, pending);
+                assert.equal(overwrite, false);
+                if (files.has(name)) { throw Error('create'); }
+                files.set(name, '');
+                return {
+                    Write(data) {
+                        files.set(name, data);
+                        if (failure === 'write') { throw Error('write'); }
+                    },
+                    Close() { if (failure === 'close') { throw Error('close'); } }
+                };
+            },
+            MoveFile(from, to) {
+                if (files.has(to)) { throw Error('move'); }
+                files.set(to, files.get(from));
+                files.delete(from);
+            },
+            DeleteFile(name) {
+                assert.equal(name, pending);
+                files.delete(name);
+            }
+        };
+        const run = () => collect({output, args: ['--snapshot', '--files', '--output', target]});
+        if (failure) { assert.throws(run, new RegExp(failure)); }
+        else {
+            run();
+            assert.equal(JSON.parse(files.get(target)).format, 'auditledger-windows-offline/1');
+        }
+        assert.equal(files.get('prior.json'), 'original');
+        assert.equal(files.get(pending), failure === 'create' ? 'other writer' : undefined);
+        if (failure) { assert.equal(files.get(target), failure === 'move' ? 'keep' : undefined); }
+    }
 });

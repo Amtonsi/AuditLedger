@@ -18,14 +18,15 @@ var inventory = {
 // DNS-суффикс TCP/IP отличается от имени домена или рабочей группы в WMI.
 try {
     var tcpip = "HKLM\\SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters\\";
-    var dnsHost = String(shell.RegRead(tcpip + "Hostname"));
+    var dnsHost = text(shell.RegRead(tcpip + "Hostname"), 255);
     var dnsSuffix = "";
-    try { dnsSuffix = String(shell.RegRead(tcpip + "Domain")); } catch (error) { /* Рабочая группа без DNS-суффикса. */ }
+    try { dnsSuffix = text(shell.RegRead(tcpip + "Domain"), 255); } catch (error) { /* Рабочая группа без DNS-суффикса. */ }
     if (dnsHost) { inventory.dns_name = dnsSuffix ? dnsHost + "." + dnsSuffix : dnsHost; }
 } catch (error) { /* NetBIOS и остальные разделы инвентаризации остаются доступными. */ }
 
 function json(value) {
-    if (value === null) { return "null"; }
+    if (value === null || typeof value === "undefined" ||
+        (typeof value === "number" && !isFinite(value))) { return "null"; }
     if (typeof value === "boolean" || typeof value === "number") { return String(value); }
     if (typeof value === "string") {
         return '"' + value.replace(/[\\\x00-\x1f"\x7f-\uffff]/g, function (character) {
@@ -34,7 +35,7 @@ function json(value) {
         }) + '"';
     }
     var values = [], i, key;
-    if (value instanceof Array) {
+    if (Object.prototype.toString.call(value) === "[object Array]") {
         for (i = 0; i < value.length; i++) { values.push(json(value[i])); }
         return "[" + values.join(",") + "]";
     }
@@ -73,6 +74,34 @@ function field(row, name) {
     return row.Properties_.Item(name).Value;
 }
 
+// WMI может вернуть VT_NULL, пустой вариант или десятичную строку.
+// Number(null) и Number("") подменяют отсутствие реальным нулём.
+function unsigned(value, limit) {
+    if (typeof value === "string" && /^[0-9]{1,16}$/.test(value)) { value = Number(value); }
+    if (typeof value !== "number" || !isFinite(value) || value < 0 ||
+        value > limit || Math.floor(value) !== value) { return null; }
+    return value;
+}
+
+function optionalField(row, name) {
+    try { return field(row, name); }
+    catch (error) { return null; }
+}
+
+function flagField(row, name) {
+    var value = optionalField(row, name);
+    return typeof value === "boolean" ? value : null;
+}
+
+function localAccountRid(sid) {
+    var match = /^S-1-5-21-([0-9]{1,10})-([0-9]{1,10})-([0-9]{1,10})-([0-9]{1,10})$/.exec(sid);
+    if (!match) { return null; }
+    for (var k = 1; k <= 4; k++) {
+        if (unsigned(match[k], 4294967295) === null) { return null; }
+    }
+    return Number(match[4]);
+}
+
 var wmi;
 function registryNumber(path) {
     try {
@@ -92,7 +121,8 @@ try {
         inventory.os = text(field(row, "Caption"), 200);
         inventory.release = text(field(row, "Version"), 40);
         inventory.build = text(field(row, "BuildNumber"), 20);
-        inventory.service_pack = Number(field(row, "ServicePackMajorVersion"));
+        inventory.service_pack = unsigned(field(row, "ServicePackMajorVersion"), 3);
+        if (inventory.service_pack === null) { throw new Error("Missing Service Pack"); }
         var productType = Number(field(row, "ProductType"));
         inventory.role = ({1: "workstation", 2: "domain_controller", 3: "server"})[productType] || "unknown";
     });
@@ -306,31 +336,39 @@ readSection("updates", inventory.updates, function () {
         if (/^KB[0-9]+$/i.test(id)) { inventory.updates.push(id.toUpperCase()); }
     });
 });
+var incompleteServices = false, incompleteAccounts = false;
 readSection("services", inventory.services, function () {
     query("SELECT Name, DisplayName, State, StartMode, StartName, PathName, ProcessId FROM Win32_Service", function (row) {
         var name = text(field(row, "Name"), 256), display = text(field(row, "DisplayName"), 256);
         var command = text(field(row, "PathName"), 512);
         var binary = /^\s*"?([^"]+?\.exe)(?:"|\s|$)/i.exec(command);
         var state = text(field(row, "State"), 40);
+        var pid = unsigned(optionalField(row, "ProcessId"), 4294967295);
+        if (pid === null) { incompleteServices = true; }
         inventory.services.push({name: name, display_name: display, state: state,
             start_mode: text(field(row, "StartMode"), 40), identity: text(field(row, "StartName"), 256),
-            binary: binary ? binary[1] : "", pid: Number(field(row, "ProcessId"))});
+            binary: binary ? binary[1] : "", pid: pid});
         if (display && name) {
             inventory.software.push({name: display, source: "services", reference: name, scope: state});
         }
     });
 });
+if (incompleteServices) { inventory.coverage.services = "partial"; }
 if (inventory.role === "domain_controller") {
     inventory.coverage.local_accounts = "not_applicable";
 } else {
 readSection("local_accounts", inventory.local_accounts, function () {
     query("SELECT Name, SID, Disabled, Lockout, PasswordExpires, PasswordRequired FROM Win32_UserAccount WHERE LocalAccount=True",
         function (row) {
-            inventory.local_accounts.push({name: text(field(row, "Name"), 256), sid: text(field(row, "SID"), 128),
-                disabled: field(row, "Disabled"), locked: field(row, "Lockout"),
-                password_expires: field(row, "PasswordExpires"), password_required: field(row, "PasswordRequired")});
+            var account = {name: text(field(row, "Name"), 256), sid: text(field(row, "SID"), 128),
+                disabled: flagField(row, "Disabled"), locked: flagField(row, "Lockout"),
+                password_expires: flagField(row, "PasswordExpires"), password_required: flagField(row, "PasswordRequired")};
+            if (account.disabled === null || account.locked === null ||
+                account.password_expires === null || account.password_required === null) { incompleteAccounts = true; }
+            inventory.local_accounts.push(account);
         });
 });
+if (incompleteAccounts) { inventory.coverage.local_accounts = "partial"; }
 }
 
 var server = "SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters\\";
@@ -565,7 +603,7 @@ function offlineSnapshot() {
         value: {files: inventory.system_files, source: "FileSystemObject.GetFileVersion",
             scope: "system_sample", expected: systemFilePaths.slice(0), missing: systemFilesMissing}
     };
-    var serviceEntries = [], accounts = [], item, rid, defender = null;
+    var serviceEntries = [], accounts = [], item, defender = null;
     for (i = 0; i < inventory.services.length; i++) {
         item = inventory.services[i];
         serviceEntries.push({name: item.name, display: item.display_name, state: item.state, startup: item.start_mode,
@@ -574,10 +612,9 @@ function offlineSnapshot() {
     }
     for (i = 0; i < inventory.local_accounts.length; i++) {
         item = inventory.local_accounts[i];
-        rid = /-(\d+)$/.exec(item.sid);
         accounts.push({name: item.name, sid: item.sid, enabled: typeof item.disabled === "boolean" ? !item.disabled : null,
             locked: item.locked, password_expires_flag: item.password_expires, password_required: item.password_required,
-            builtin_rid: rid ? Number(rid[1]) : null});
+            builtin_rid: localAccountRid(item.sid)});
     }
     sections.services = {status: inventory.coverage.services, value: {entries: serviceEntries}};
     if (inventory.coverage.services === "collected") {
@@ -609,9 +646,15 @@ function offlineSnapshot() {
         return evidence({profiles: profiles}, false);
     });
     collect("hardware", function () {
+        var partial = false;
+        function bytes(row, name) {
+            var value = unsigned(optionalField(row, name), 9007199254740991);
+            if (!value) { partial = true; return null; }
+            return value;
+        }
         var systems = sectionRows("SELECT Manufacturer, Model, TotalPhysicalMemory FROM Win32_ComputerSystem", function (row) {
             return {manufacturer: text(field(row, "Manufacturer"), 200), model: text(field(row, "Model"), 200),
-                memory: Number(field(row, "TotalPhysicalMemory"))};
+                memory: bytes(row, "TotalPhysicalMemory")};
         });
         if (!systems.length) { throw new Error("No hardware data"); }
         var system = systems[0];
@@ -619,20 +662,26 @@ function offlineSnapshot() {
             return {name: text(field(row, "Name"), 200)};
         });
         system.disks = sectionRows("SELECT Model, Size FROM Win32_DiskDrive", function (row) {
-            return {model: text(field(row, "Model"), 200), size: Number(field(row, "Size"))};
+            return {model: text(field(row, "Model"), 200), size: bytes(row, "Size")};
         });
         system.interfaces = sectionRows("SELECT Description, IPAddress, DHCPEnabled FROM Win32_NetworkAdapterConfiguration WHERE IPEnabled=True", function (row) {
-            return {description: text(field(row, "Description"), 200),
-                addresses: variantArray(field(row, "IPAddress")), dhcp: field(row, "DHCPEnabled")};
+            var raw = optionalField(row, "IPAddress"), addresses = [], dhcp = flagField(row, "DHCPEnabled");
+            if (raw === null || typeof raw === "undefined" || dhcp === null) { partial = true; }
+            try {
+                var list = variantArray(raw);
+                for (var j = 0; j < list.length; j++) {
+                    if (typeof list[j] === "string") { addresses.push(list[j]); }
+                    else { partial = true; }
+                }
+            } catch (error) { partial = true; }
+            return {description: text(field(row, "Description"), 200), addresses: addresses, dhcp: dhcp};
         });
-        return evidence(system, false);
+        return evidence(system, partial || !system.processors.length);
     });
     collect("processes", function () {
         var total = 0, rows = [], missing = [], notApplicable = [];
         function processId(row, fieldName) {
-            var value = text(field(row, fieldName), 32);
-            if (!/^[0-9]+$/.test(value) || Number(value) > 4294967295) { return null; }
-            return Number(value);
+            return unsigned(optionalField(row, fieldName), 4294967295);
         }
         query("SELECT Name, ProcessId, ParentProcessId, ExecutablePath FROM Win32_Process", function (row) {
             total++;
@@ -667,21 +716,23 @@ function offlineSnapshot() {
         var output = netstat.StdOut.ReadAll();
         for (var attempt = 0; netstat.Status === 0 && attempt < 10; attempt++) { WScript.Sleep(25); }
         if (netstat.Status !== 1 || netstat.ExitCode !== 0) { throw new Error("netstat failed"); }
-        var tcp = [], udp = [], socket, end;
+        var tcp = [], udp = [], incomplete = {TCP: false, UDP: false}, end;
         var lines = output.split(/\r?\n/);
         for (var index = 0; index < lines.length; index++) {
             var fields = lines[index].replace(/^\s+|\s+$/g, "").split(/\s+/);
             var protocol = fields[0];
-            if ((protocol !== "TCP" && protocol !== "UDP") || fields.length < 4) { continue; }
-            end = /^(.+):(\d+)$/.exec(fields[1]);
+            if (protocol !== "TCP" && protocol !== "UDP") { continue; }
+            if (fields.length < (protocol === "TCP" ? 5 : 4)) { incomplete[protocol] = true; continue; }
             // Внешняя конечная точка прослушивателя имеет нулевой порт независимо от языка отображения.
-            if (!end || (protocol === "TCP" && !/:0$/.test(fields[2]))) { continue; }
-            socket = {ip: end[1].replace(/^\[|\]$/g, ""), port: Number(end[2]),
-                pid: Number(fields[fields.length - 1])};
-            if (socket.port > 0) { (protocol === "TCP" ? tcp : udp).push(socket); }
+            if (protocol === "TCP" && !/:0$/.test(fields[2])) { continue; }
+            end = /^(.+):(\d+)$/.exec(fields[1]);
+            var port = end ? unsigned(end[2], 65535) : null;
+            var pid = unsigned(fields[fields.length - 1], 4294967295);
+            if (!port || pid === null) { incomplete[protocol] = true; continue; }
+            (protocol === "TCP" ? tcp : udp).push({ip: end[1].replace(/^\[|\]$/g, ""), port: port, pid: pid});
         }
-        sections.udp = evidence({entries: udp}, false);
-        return evidence({entries: tcp}, false);
+        sections.udp = evidence({entries: udp}, incomplete.UDP);
+        return evidence({entries: tcp}, incomplete.TCP);
     });
     return {format: "auditledger-windows-offline/1", platform: "windows", inventory: inventory,
         sections: sections, captured_at: utcNow(), netbios_name: inventory.netbios_name,
@@ -708,9 +759,16 @@ if (outputPath) {
     var destination = WScript.CreateObject("Scripting.FileSystemObject");
     var pending = outputPath + "." + destination.GetTempName();
     var outputFile = destination.CreateTextFile(pending, false, false);
-    try { outputFile.Write(serialized); }
-    finally { outputFile.Close(); }
-    destination.MoveFile(pending, outputPath);
+    // После успешного CreateTextFile удаляем при ошибке только свой временный файл.
+    try {
+        try { outputFile.Write(serialized); }
+        finally { outputFile.Close(); }
+        destination.MoveFile(pending, outputPath);
+    } catch (writeError) {
+        try { destination.DeleteFile(pending); }
+        catch (cleanupError) { WScript.StdErr.WriteLine("Could not remove the temporary inventory file."); }
+        throw writeError;
+    }
 } else {
     WScript.Echo(serialized);
 }
