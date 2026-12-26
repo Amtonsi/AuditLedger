@@ -102,6 +102,9 @@ def render_pages(destination: Path) -> dict[str, bytes]:
         ).encode("utf-8")
         destination.joinpath("welcome.html" if welcome else template + ".html").write_bytes(data)
         pages[path] = data
+    pages["/login.html"] = environment.get_template("login.html").render(
+        request=ns({"url": {"path": "/"}}), user=None, message="",
+    ).encode("utf-8")
     return pages
 
 
@@ -124,12 +127,30 @@ def fixture_routes(output: Path) -> dict[str, bytes]:
 
 
 def fixture_handler(routes: dict[str, bytes], served: set[str]) -> type[FixtureHandler]:
+    signed_out = threading.Event()
+
     class Handler(FixtureHandler):
         protocol_version = "HTTP/1.1"
+
+        def do_POST(self):
+            # The real sign-out flow returns 303 to the same "/" as the authenticated workspace.
+            expected = b"csrf=qa-design-csrf"
+            if (self.path != "/logout" or self.headers.get("Content-Length") != str(len(expected))
+                    or self.rfile.read(len(expected)) != expected):
+                self.send_error(400)
+                return
+            signed_out.set()
+            self.send_response(303)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def send_head(self):
             # SimpleHTTPRequestHandler uses this for both GET and HEAD.
             route = unquote(self.path.partition("?")[0])
+            if route == "/" and (signed_out.is_set() or self.path == "/?session=expired"):
+                route = "/login.html"
+                signed_out.clear()
             content = routes.get(route)
             if content is None:
                 self.send_error(404)
@@ -245,6 +266,27 @@ def check_compact_layout(cdp: CDP, mode: str, checks: dict) -> None:
     )""")
 
 
+def check_sign_out(cdp: CDP, base: str, checks: dict, diagnostics: dict, phases: dict) -> None:
+    for reason in ("logout", "session_expired"):
+        phases[len(cdp.events)] = reason
+        if reason == "logout":
+            cdp.click('form[action="/logout"] button')
+        else:
+            cdp.call("Page.navigate", {"url": base + PROJECT})
+            if not page_ready(cdp, PROJECT, "window.__reveal?.finished"):
+                checks[reason] = False
+                return
+            cdp.evaluate("location.replace('/?session=expired')")
+        login = "window.__reveal?.finished && !!document.querySelector('#login-title')"
+        checks[reason] = page_ready(cdp, "/", login)
+        if checks[reason]:
+            probe = cdp.evaluate("window.__reveal")
+            diagnostics["navigation"][reason] = probe
+            origin = INVENTORY if reason == "logout" else PROJECT
+            checks[reason] = (not probe["ready"] and not probe["parts"]
+                              and (probe.get("previous") or {}).get("path") == origin)
+
+
 def check_workspace(cdp: CDP, base: str, checks: dict, diagnostics: dict, phases: dict) -> None:
     # Browser animation events also cover the interval before a page is ready
     # and remain observable with page scripts disabled.
@@ -319,6 +361,8 @@ def check_workspace(cdp: CDP, base: str, checks: dict, diagnostics: dict, phases
             if mode in ("normal", "no_js") and path == INVENTORY:
                 check_compact_layout(cdp, mode, checks)
             previous = path
+        if mode == "normal" and checks.get("normal_inventory"):
+            check_sign_out(cdp, base, checks, diagnostics, phases)
         if mode == "paused":
             cdp.click("[data-motion-toggle]")
     checks["no_js_without_transitions"] = all(

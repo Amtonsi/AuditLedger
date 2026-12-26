@@ -91,11 +91,21 @@ sync();
 
 // Only project workspaces opt into cross-document transitions. Do not keep a
 // captured form visible on sign-out, session expiry, or when a secret is typed.
+// A POST that ends the session redirects to the same URL as the project list.
+let endingSession = false;
+document.addEventListener("submit", (event) => {
+  if (!event.defaultPrevented) {
+    endingSession = event.target.matches('form[action="/logout"], form[action="/account/sessions"]');
+  }
+});
+window.addEventListener("pageshow", () => { endingSession = false; });
 window.addEventListener("pageswap", (event) => {
   if (!event.viewTransition) return;
   const next = event.activation?.entry?.url;
-  const path = next && new URL(next, location.href).pathname;
-  if (paused || match.matches || !path || !(path === "/" || path.startsWith("/projects/"))
+  const destination = next ? new URL(next, location.href) : null;
+  const path = destination?.pathname;
+  if (endingSession || destination?.searchParams.get("session") === "expired"
+      || paused || match.matches || !path || !(path === "/" || path.startsWith("/projects/"))
       || document.querySelector('input[type="password"]')) {
     event.viewTransition.skipTransition();
   }
