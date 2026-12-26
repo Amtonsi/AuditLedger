@@ -18,6 +18,10 @@ from auditledger.sources.base import json_document
 MAX_EXPORT = 256 * 1024 * 1024
 SNAPSHOT_LIMIT = folder_snapshots.MAX_BYTES
 WARNING = "windows_audit_incomplete"
+MSI_WARNING = "msi_ex_unavailable"
+SOFTWARE_WARNINGS = {"software_unavailable", "software_truncated", "software_rows_invalid",
+                     "windows_software_incomplete"}
+UPDATE_WARNINGS = {"updates_unavailable", "updates_truncated", "updates_rows_invalid"}
 APPLICATION_FIELDS = ("program_files", "java_home", "thunderbird_home", "firefox_home",
                       "nodejs_home", "nodejs_packages")
 
@@ -82,7 +86,9 @@ def audit(report):
     sections, warnings = report["audit"]["sections"], report["warnings"]
     require(isinstance(sections, dict) and isinstance(warnings, list)
             and all(isinstance(item, str) for item in warnings))
-    return sections, WARNING in warnings
+    # Importers preserve these availability flags. Server-only advisories
+    # added by later catalog/OVAL assessment are outside this comparison.
+    return sections, set(warnings) & ({WARNING, MSI_WARNING} | SOFTWARE_WARNINGS | UPDATE_WARNINGS)
 
 
 def registry(report):
@@ -104,8 +110,10 @@ def _compare(raw, exported):
     original = pairs(source["software"])
     # Parsing uses a documentation address, with port probing disabled by the importer.
     local = folder_snapshots.parse(raw, "192.0.2.1")
-    left, local_warning = audit(local)
-    right, server_warning = audit(server)
+    left, local_warnings = audit(local)
+    right, server_warnings = audit(server)
+    incoming_warnings = source.get("warnings", [])
+    msi_fallback = isinstance(incoming_warnings, list) and MSI_WARNING in incoming_warnings
     expected = windows_audit.SECTIONS.keys()
     require(left.keys() == expected)
     common = expected & right.keys()
@@ -123,7 +131,8 @@ def _compare(raw, exported):
         "node_identity_match": typed(local.get("node_identity")) == typed(server.get("node_identity")),
         "application_fields_match": typed(applications(local)) == typed(applications(server)),
         "updates_match": (Counter(map(typed, local["updates"])) == Counter(map(typed, server["updates"]))
-                          and local.get("update_scope") == server.get("update_scope")),
+                          and local.get("update_scope") == server.get("update_scope")
+                          and (local_warnings & UPDATE_WARNINGS) == (server_warnings & UPDATE_WARNINGS)),
         "host_match": text(source["host"]) == text(local["host"]) == text(server["host"]),
         # Both importers trim the WMI caption. Exported fields must already have their final form.
         "os_match": (text(source["os"]).strip(" ") == text(local["os"]) == text(server["os"])
@@ -131,7 +140,7 @@ def _compare(raw, exported):
                              for key in ("release", "build", "architecture"))),
         "timestamp_match": (instant(doc["captured_at"]) == instant(local["facts_captured_at"])
                             == instant(server["facts_captured_at"]) and server.get("facts_time_source") != "received"),
-        "warning_match": local_warning == server_warning,
+        "warning_match": (local_warnings == server_warnings and msi_fallback == (MSI_WARNING in local_warnings)),
         "registry_match": registry(source) == registry(local) == registry(server),
         "software_match": software(local["software"]) == software(server["software"]),
         "coverage_match": typed(local["software_coverage"]) == typed(server["software_coverage"]),

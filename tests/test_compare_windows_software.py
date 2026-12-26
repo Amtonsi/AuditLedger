@@ -36,6 +36,88 @@ def pair():
 
 
 class SoftwareParityTests(unittest.TestCase):
+    def test_msi_fallback_does_not_invent_a_warning_on_the_other_side(self):
+        a, b = pair()
+        a["inventory"]["warnings"] = ["msi_ex_unavailable"]
+        result = tool.compare(encode(a), encode(b))
+        self.assertTrue(result["same_limits"])
+        self.assertTrue(result["software_and_updates_match"])
+        self.assertFalse(result["same_warnings"])
+        self.assertFalse(result["exact_observations"])
+        self.assertEqual(result["collection_warnings"], {"agent": ["msi_ex_unavailable"], "agentless": []})
+        self.assertEqual(result["warning_counts"]["agent_only"], 1)
+        b["warnings"].append("msi_ex_unavailable")
+        self.assertTrue(tool.compare(encode(a), encode(b))["exact_observations"])
+
+    def test_warning_messages_are_private_but_comparison_is_strict(self):
+        a, b = pair()
+        del b["warnings"]
+        result = tool.compare(encode(a), encode(b))
+        self.assertEqual(result["warnings_reported"], {"agent": True, "agentless": False})
+        self.assertFalse(result["same_warnings"])
+        self.assertFalse(result["exact_observations"])
+        a["inventory"]["warnings"] = ["PRIVATE_A", "PRIVATE_B"]
+        for warnings, same in ((["PRIVATE_B", "PRIVATE_A"], True), (["PRIVATE_A", "PRIVATE_C"], False),
+                               (["PRIVATE_A", "PRIVATE_B", "PRIVATE_B"], False)):
+            b["warnings"] = warnings
+            result = tool.compare(encode(a), encode(b))
+            self.assertEqual(result["same_warnings"], same)
+            self.assertEqual(result["exact_observations"], same)
+            self.assertNotIn("PRIVATE", json.dumps(result))
+        for value in (None, 0, False, "", "  ", {}, []):
+            b["warnings"] = [value]
+            with self.assertRaises(ValueError):
+                tool.compare(encode(a), encode(b))
+
+    def test_equal_rows_do_not_conceal_reduced_collection(self):
+        for warning in ("software_unavailable", "software_truncated", "software_rows_invalid",
+                        "updates_unavailable", "updates_truncated", "updates_rows_invalid"):
+            with self.subTest(warning=warning):
+                a, b = pair()
+                b["warnings"].append(warning)
+                result = tool.compare(encode(a), encode(b))
+                self.assertTrue(result["same_rows"])
+                self.assertFalse(result["software_and_updates_match"])
+                self.assertFalse(result["exact_observations"])
+        a, b = pair()
+        b["update_scope"] = "wmi_qfe"
+        result = tool.compare(encode(a), encode(b))
+        self.assertFalse(result["same_updates"])
+        self.assertFalse(result["exact_observations"])
+
+    def test_empty_missing_and_partial_are_distinguishable_without_private_data(self):
+        a, b = pair()
+        for raw in (a["inventory"], b):
+            raw.update(updates=[], java_home=None, program_files={}, nodejs_packages={"status": "unavailable"})
+        b["warnings"].extend(["updates_rows_invalid", "PRIVATE_TIP"])
+        result = tool.compare(encode(a), encode(b))
+        self.assertFalse(result["exact_observations"])
+        self.assertEqual((result["updates"]["agent_status"], result["updates"]["agentless_status"]),
+                         ("complete", "partial"))
+        states = result["application_states"]["agent"]
+        self.assertEqual((states["java_home"], states["program_files"], states["nodejs_packages"],
+                          states["firefox_home"]), ("null", "empty", "unavailable", "omitted"))
+        self.assertNotIn("PRIVATE", json.dumps(result))
+        a["inventory"]["warnings"] = ["PRIVATE_TIP", "updates_rows_invalid"]
+        self.assertTrue(tool.compare(encode(a), encode(b))["exact_observations"])
+        for raw in (a["inventory"], b):
+            raw["warnings"] = ["updates_unavailable"]
+        result = tool.compare(encode(a), encode(b))
+        self.assertEqual(result["updates"]["agent_status"], "unavailable")
+        self.assertFalse(result["exact_observations"])
+
+    def test_equal_rows_with_different_enumeration_scope_are_not_equivalent(self):
+        for source, extra in (("user_registry", {"profiles_unloaded": 1}),
+                              ("registry", {"capabilities": ["install_location"]}),
+                              ("files", {"roots": ["PRIVATE_PATH"]})):
+            with self.subTest(source=source):
+                a, b = pair()
+                b["software_coverage"][source].update(extra)
+                result = tool.compare(encode(a), encode(b))
+                self.assertFalse(result["same_limits"])
+                self.assertFalse(result["exact_observations"])
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_matching_partial_inputs_do_not_claim_coverage_or_emit_private_values(self):
         a, b = pair()
         result = tool.compare(encode(a), encode(b))

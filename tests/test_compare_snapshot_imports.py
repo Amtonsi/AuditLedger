@@ -33,6 +33,56 @@ def example(version="10.0.19045", caption="Windows 10 Pro", arch="x64"):
 
 
 class CompareImports(TestCase):
+    def test_msi_warning_in_offline_snapshot_reaches_the_import_comparison(self):
+        raw, export = example()
+        source = raw["inventory"]
+        source["warnings"] = ["msi_ex_unavailable"]
+        source["software_coverage"]["msi"] = {"status": "complete", "records": 0}
+        report = tool.folder_snapshots.parse(encode(raw), "192.0.2.1")
+        self.assertIn("msi_ex_unavailable", report["warnings"])
+        self.assertEqual(report["software_coverage"]["msi"]["status"], "partial")
+        export["report"] = report
+        self.assertTrue(tool.compare(encode(raw), encode(export))["exact"])
+        report["warnings"].remove("msi_ex_unavailable")
+        self.assertFalse(tool.compare(encode(raw), encode(export))["warning_match"])
+
+    def test_msi_warning_cannot_be_lost_by_both_importers_or_invented(self):
+        code = "msi_ex_unavailable"
+        for original, local, server in ((True, True, True), (True, True, False), (True, False, True),
+                                        (True, False, False), (False, True, True)):
+            with self.subTest(original=original, local=local, server=server):
+                raw, export = example()
+                raw["inventory"]["warnings"] = [code] if original else []
+                parsed = tool.folder_snapshots.parse(encode(raw), "192.0.2.1")
+                for report, enabled in ((parsed, local), (export["report"], server)):
+                    report["warnings"] = [w for w in report["warnings"] if w != code]
+                    if enabled:
+                        report["warnings"].append(code)
+                with mock.patch.object(tool.folder_snapshots, "parse", return_value=parsed):
+                    result = tool.compare(encode(raw), encode(export))
+                self.assertEqual(result["warning_match"], original == local == server)
+                self.assertEqual(result["exact"], original == local == server)
+
+    def test_imported_collection_warnings_cannot_disappear_or_appear_unnoticed(self):
+        for warning in ("updates_unavailable", "updates_rows_invalid", "updates_truncated",
+                        "software_unavailable", "software_rows_invalid", "software_truncated",
+                        "windows_software_incomplete", "msi_ex_unavailable"):
+            with self.subTest(warning=warning):
+                raw, export = example()
+                report = export["report"]
+                if warning in report["warnings"]:
+                    report["warnings"].remove(warning)
+                else:
+                    report["warnings"].append(warning)
+                result = tool.compare(encode(raw), encode(export))
+                self.assertFalse(result["warning_match"])
+                self.assertFalse(result["exact"])
+        raw, export = example()
+        export["report"]["warnings"].extend(["PRIVATE_DETAIL", "windows_bdu_unavailable", "windows_cve_unavailable"])
+        result = tool.compare(encode(raw), encode(export))
+        self.assertTrue(result["exact"])
+        self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_application_fields_node_identity_and_updates_cannot_be_silently_discarded(self):
         raw, _ = example()
         raw["inventory"].update(program_files={"directory": r"C:\PRIVATE"},
