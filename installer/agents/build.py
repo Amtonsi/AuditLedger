@@ -1,10 +1,14 @@
 """Собирает автономные установщики агентов без профилей регистрации."""
 
 import argparse
+import gzip
 from hashlib import sha256
 from io import BytesIO
+import os
 from pathlib import Path
+import stat
 import subprocess
+from runpy import run_path
 import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
@@ -13,6 +17,7 @@ from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+LINUX_FILES = ("auditledger-linux-agent", "install_endpoint_agent_linux.sh", "linux_inventory.sh")
 
 NOTICE = (
     "Агент AuditLedger собирает инвентаризацию на компьютере, где он установлен.\n"
@@ -20,10 +25,31 @@ NOTICE = (
 )
 
 
+def linux_payload(directory, names):
+    if (directory.is_symlink() or directory.is_junction() or not directory.is_dir()
+            or {entry.name for entry in directory.iterdir()} != set(names)):
+        raise ValueError("Incomplete or unexpected Linux agent payload.")
+    paths = [directory / name for name in names]
+    for path in paths:
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or (os.name == "nt" and info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT)):
+            raise ValueError("Linux agent payload must contain only ordinary, unlinked files.")
+    return paths
+
+
 def stage_agent(directory, platform, encoding, server):
+    # Keep direct script invocation independent of the Python application.
+    check_release_paths = run_path(str(HERE.parent / "build_paths.py"))["check_release_paths"]
+
     subprocess.run([server, "agent-payload", directory, platform], check=True)
-    (directory / "terms.txt").write_text(NOTICE + (ROOT / "LICENSE").read_text(encoding="utf-8"),
-                                         encoding=encoding)
+    if platform == "linux":
+        # Reject links before opening the binary or writing the license.
+        linux_payload(directory, LINUX_FILES)
+    binary = "auditledger-agent.exe" if platform == "windows" else "auditledger-linux-agent"
+    check_release_paths(directory / binary)
+    with (directory / "terms.txt").open("x", encoding=encoding, newline="\n" if platform == "linux" else None) as terms:
+        terms.write(NOTICE + (ROOT / "LICENSE").read_text(encoding="utf-8"))
 
 
 def build_windows(staging, output, version, nsis, server):
@@ -38,9 +64,17 @@ def build_windows(staging, output, version, nsis, server):
 def build_linux(staging, output, server):
     stage_agent(staging, "linux", "utf-8", server)
     payload = BytesIO()
-    with tarfile.open(fileobj=payload, mode="w:gz", format=tarfile.USTAR_FORMAT) as archive:
-        for source in sorted(staging.iterdir()):
-            archive.add(source, arcname=source.name)
+    with (
+        gzip.GzipFile(filename="", fileobj=payload, mode="wb", mtime=0) as compressed,
+        tarfile.open(fileobj=compressed, mode="w", format=tarfile.USTAR_FORMAT) as archive,
+    ):
+        for source in linux_payload(staging, (*LINUX_FILES, "terms.txt")):
+            # A fresh header never looks up the builder's uid, gid or account names.
+            member = tarfile.TarInfo(source.name)
+            member.mode = 0o644 if source.name == "terms.txt" else 0o755
+            with source.open("rb") as stream:
+                member.size = os.fstat(stream.fileno()).st_size
+                archive.addfile(member, stream)
     header = (HERE / "linux.sh").read_bytes().replace(b"\r\n", b"\n")
     with output.open("xb") as script:
         script.write(header.rstrip(b"\n") + b"\n")
