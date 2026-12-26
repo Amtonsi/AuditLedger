@@ -120,6 +120,47 @@ fn complete_hardware(value: &Map<String, Value>) -> bool {
         })
 }
 
+// A damaged entry is not an empty account or an empty successful table.
+// Preserve the provider's scope, valid rows and explicit unavailable statuses.
+pub(crate) fn normalize_rpc_tables(sections: &mut Value) {
+    for (name, key) in [
+        ("local_accounts", "accounts"),
+        ("services", "entries"),
+        ("tcp", "entries"),
+        ("udp", "entries"),
+        ("processes", "entries"),
+        ("system_files", "files"),
+        ("system_files", "folders"),
+        ("firewall", "profiles"),
+        ("disk_protection", "volumes"),
+    ] {
+        let Some(section) = sections.get_mut(name) else {
+            continue;
+        };
+        if !matches!(section["status"].as_str(), Some("collected" | "partial")) {
+            continue;
+        }
+        let Some(value) = section.get_mut("value").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if let Some(rows) = value.get_mut(key).and_then(Value::as_array_mut) {
+            let original = rows.len();
+            rows.retain(Value::is_object);
+            if rows.len() == original {
+                continue;
+            }
+        } else if value.contains_key(key) || name == "local_accounts" {
+            value.insert(key.into(), json!([]));
+        } else {
+            continue;
+        }
+        if name == "processes" && value.contains_key("total") {
+            value.insert("enumeration".into(), json!("partial"));
+        }
+        section["status"] = json!("partial");
+    }
+}
+
 pub(crate) fn normalize(document: &Value, role: &str) -> Value {
     let mut sections = Map::new();
     for name in SECTIONS {
@@ -609,10 +650,13 @@ mod tests {
                 json!({"status": "collected", "value": {}}),
             );
         }
-        // Keep hardware complete so warnings come from the section under test.
+        // Keep unrelated measurements complete so only the section under test can cause a warning.
         sections.insert("hardware".into(), json!({"status": "collected", "value": {
             "memory": 1073741824, "processors": [{"name": "CPU"}], "disks": [], "interfaces": []
         }}));
+        sections.insert("local_accounts".into(), json!({"status":"collected","value":{"accounts":[]}}));
+        sections.insert("smb".into(), json!({"status":"collected","value":{"server_sign":true,"client_sign":true}}));
+        sections.insert("remote_desktop".into(), json!({"status":"collected","value":{"enabled":false,"nla":true}}));
         sections.insert(name.into(), section);
         let document = json!({
             "protocol": "auditledger-inventory/1", "platform": "windows", "host": "WORKSTATION",
@@ -624,6 +668,55 @@ mod tests {
             "rpc_sections": Value::Object(sections)
         });
         crate::windows_snapshots::parse_rpc(&document, "192.0.2.10", None).unwrap()
+    }
+
+    #[test]
+    fn rpc_incomplete_lists_do_not_invent_records_or_lose_other_rows() {
+        for (name, field) in [
+            ("local_accounts", "accounts"),
+            ("services", "entries"),
+            ("tcp", "entries"),
+            ("udp", "entries"),
+            ("processes", "entries"),
+            ("system_files", "files"),
+            ("system_files", "folders"),
+            ("firewall", "profiles"),
+            ("disk_protection", "volumes"),
+        ] {
+            let section = |rows: Value| {
+                let report = rpc_section_report(
+                    name,
+                    json!({"status":"collected","value":{(field):rows,"scope":"test"}}),
+                );
+                report["audit"]["sections"][name].clone()
+            };
+            let rows = section(json!([{"name":"one"}, null, "damaged", {"name":"two"}]));
+            assert_eq!(rows["status"], "partial", "{name}.{field}");
+            assert_eq!(rows["value"]["scope"], "test");
+            let entries = &rows["value"][field];
+            assert_eq!(entries.as_array().unwrap().len(), 2);
+            assert_eq!(entries[0]["name"], "one");
+            assert_eq!(entries[1]["name"], "two");
+            let invalid = section(json!({"not":"an array"}));
+            assert_eq!(invalid["status"], "partial");
+            assert_eq!(invalid["value"][field], json!([]));
+            assert_eq!(section(json!([]))["status"], "collected");
+        }
+        let missing =
+            rpc_section_report("local_accounts", json!({"status":"collected","value":{}}));
+        assert_eq!(
+            missing["audit"]["sections"]["local_accounts"]["status"],
+            "partial"
+        );
+    }
+
+    #[test]
+    fn rpc_empty_registry_measurements_are_not_a_complete_audit() {
+        for name in ["smb", "remote_desktop"] {
+            let report = rpc_section_report(name, json!({"status":"collected","value":{}}));
+            assert_eq!(report["audit"]["sections"][name]["status"], "unavailable");
+            assert!(report["warnings"].as_array().unwrap().contains(&json!("windows_audit_incomplete")));
+        }
     }
 
     fn rpc_secure_boot_report(secure_boot: Value) -> Value {

@@ -21,7 +21,7 @@ from psycopg.types.json import Jsonb
 from pydantic import Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo, model_validator
 
 from . import audit_accounts, auth, linux_cpe, managed_collectors, managed_linux_oval, managed_services, node_sources, snapshot_storage, windows_audit
-from . import file_inventory, smb_file_search, windows_platform
+from . import file_inventory, node_identity, smb_file_search, windows_platform
 from .db import connect
 from .model import StrictModel, canonical, sha256
 from .sources.base import CatalogError, json_document
@@ -693,11 +693,13 @@ def windows_coverage(raw, platform=None):
                 section[field] = value
         if item.get("limited") is True:
             section["limited"] = True
-        if source == "msi" and item.get("status") in ("partial", "unavailable"):
+        if source == "msi" and status == "complete" and item.get("scope") == "machine/current-user":
+            section["status"] = "partial"
+        if source == "msi" and (item.get("status") in ("partial", "unavailable") or section["status"] == "partial"):
             for field, allowed in (
                 ("stage", ("CreateObject", "ProductsEx")),
-                ("failed_operation", ("CreateObject", "ProductsEx", "Enumerator", "Product")),
-                ("fallback", ("Installer.Products",)),
+                ("failed_operation", ("CreateObject", "ProductsEx", "Enumerator", "Product", "MsiEnumProductsExW")),
+                ("fallback", ("Installer.Products", "Installer.ProductsEx", "MsiEnumProductsExW")),
                 ("scope", ("machine/current-user",)),
             ):
                 if item.get(field) in allowed:
@@ -705,6 +707,11 @@ def windows_coverage(raw, platform=None):
             hr = item.get("hresult")
             if type(hr) is int and -(2**31) <= hr < 2**32:
                 section["hresult"] = hr
+            code = item.get("native_status")
+            if type(code) is int and 0 < code < 2**32:
+                section["native_status"] = code
+        if source == "appx" and item.get("scope") == "current-user" and status in ("complete", "partial"):
+            section.update(scope="current-user", status="partial")
         if source == "msi":
             _copy_failures(item, section, _msi_failure, 32, 2**32 - 1)
         if source == "files":
@@ -767,7 +774,8 @@ def windows_software(rows, with_sources, *, install_location_capability=False):
                 if version := text(item.get(field), 160):
                     evidence[field] = version
         architecture = text(item.get("architecture"), 12).lower()
-        if source in ("appx", "files") and architecture in windows_audit.APPLICATION_ARCHITECTURES:
+        if ((source in ("appx", "files") and architecture in windows_audit.APPLICATION_ARCHITECTURES)
+                or (source == "appx" and architecture == "neutral")):
             evidence["architecture"] = architecture
         if scope := text(item.get("scope"), 192):
             evidence["scope"] = scope
@@ -793,33 +801,80 @@ def windows_software(rows, with_sources, *, install_location_capability=False):
     return software
 
 
-def rpc_file_evidence(sections):
-    source = windows_audit.section_value(sections, "system_files")
-    rows = source.get("files", [])
-    observations = {}
-    if isinstance(rows, list):
-        for row in rows:
-            if isinstance(row, dict) and isinstance(row.get("relative_path"), str):
-                observations.setdefault(row["relative_path"].casefold(), []).append(row)
-    files = []
-    for name in managed_collectors.RPC_SYSTEM_FILES:
-        candidates = observations.get(name.casefold(), [])
-        row = candidates[0] if len(candidates) == 1 else {}
-        status = row.get("status")
-        path = text(row.get("path"), 384)
-        version = text(row.get("version"), 160)
-        if (not isinstance(status, str) or status not in windows_audit.FILE_COLLECTION_STATES or
-                not re.fullmatch(r"[A-Za-z]:\\[^\x00-\x1f]+", path) or
-                not path.casefold().endswith("\\" + name.casefold()) or (status == "collected" and not version)):
-            status, path = "unreported", name
-        record = {"relative_path": name, "path": path, "status": status}
-        if status == "collected":
-            record["version"] = version
-        size = row.get("size")
-        if status in ("collected", "no_version") and type(size) is int and 0 <= size < 2**63:
-            record["size"] = size
-        files.append(record)
-    return {"status": "partial", "value": {"scope": "system_sample", "source": "WMI:CIM_DataFile", "files": files}}
+def _rpc_file_text(value, limit):
+    if not isinstance(value, str):
+        return ""
+    value = value.strip()
+    if len(value) > limit or re.search(r"[\x00-\x1f\x7f-\x9f\ud800-\udfff]", value):
+        return ""
+    return value
+
+
+def _rpc_file_result(name, candidates):
+    missing = {"relative_path": name, "path": name, "status": "unreported"}
+    if not candidates:
+        return missing
+    row = candidates[0]
+    # JSON equality must distinguish a numeric size from a boolean flag.
+    if len(candidates) > 1:
+        first = canonical(row)
+        if any(canonical(other) != first for other in candidates[1:]):
+            return {**missing, "observations": candidates}
+    status = row.get("status")
+    path = _rpc_file_text(row.get("path"), 384)
+    version = _rpc_file_text(row.get("version"), 160)
+    normalized = status == "unreported" and path == name
+    suffix = path[-len(name) - 1:]
+    if not normalized and (
+        not isinstance(status, str) or status not in windows_audit.FILE_COLLECTION_STATES
+        or not re.fullmatch(r"[A-Za-z]:\\.+", path)
+        or not suffix.isascii() or suffix.lower() != "\\" + name.lower()
+        or (status == "collected" and not version)
+    ):
+        return {**missing, "observations": candidates}
+    record = {**row, "relative_path": name, "path": path}
+    record.pop("version", None)
+    record.pop("size", None)
+    if status == "collected":
+        record["version"] = version
+    size = row.get("size")
+    if status in ("collected", "no_version") and type(size) is int and 0 <= size < 2**63:
+        record["size"] = size
+    return record
+
+
+def rpc_file_evidence(section, document):
+    """Only reconcile an identified RPC sample. Never infer a file request from a protocol alone."""
+    if (document.get("protocol") != managed_collectors.INVENTORY_PROTOCOL or document.get("registry_only") is True
+            or section["status"] not in ("partial", "collected")):
+        return section
+    # An archived double envelope predates the direct RPC sample.
+    original = document["rpc_sections"]["system_files"]["value"]
+    value = section["value"]
+    tags = {"source": "WMI:CIM_DataFile", "scope": "system_sample"}
+    if (not isinstance(original.get("files"), list)
+            or not isinstance(value.get("additional_observations", []), list)
+            or any(key in value and value[key] != tag for key, tag in tags.items())):
+        return section
+    names = list(managed_collectors.RPC_SYSTEM_FILES)
+    explicit = [source[key] for source in (document, value) for key in ("system_file_plan", "expected") if key in source]
+    if any(plan != names for plan in explicit):
+        return section
+    observations = {name.lower(): [] for name in names}
+    extras = list(value.get("additional_observations", []))
+    for row in value["files"]:
+        relative = row.get("relative_path")
+        if isinstance(relative, str) and relative.isascii() and relative.lower() in observations:
+            observations[relative.lower()].append(row)
+        else:
+            extras.append(row)
+    if not (explicit or tags.keys() <= value.keys() or any(observations.values())):
+        return section
+    files = [_rpc_file_result(name, observations[name.lower()]) for name in names]
+    evidence = {**value, "scope": "system_sample", "files": files}
+    if extras:
+        evidence["additional_observations"] = extras
+    return {**section, "status": "partial", "value": evidence}
 
 
 def _registry_value(kind, value):
@@ -884,8 +939,17 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
         report["installation_type"] = installation_type
     if display_version := text(data.get("display_version"), 32):
         report["display_version"] = display_version
-    report["warnings"] = [warning for warning in data.get("warnings", [])
-                          if warning in ("software_unavailable", "updates_unavailable")]
+    warnings = data.get("warnings")
+    report["warnings"] = [warning for warning in warnings if warning in (
+        "software_unavailable", "updates_unavailable"
+    )] if isinstance(warnings, list) else []
+    # A missing optional array is valid. A malformed result must never be read as a sequence of characters.
+    for name in ("updates", "software"):
+        if name in data and not isinstance(data[name], list):
+            data[name] = []
+            warning = f"{name}_unavailable"
+            if warning not in report["warnings"]:
+                report["warnings"].append(warning)
     updates = sorted({value for item in data.get("updates", []) if (value := text(item, 80))})
     if len(updates) > 4096:
         report["warnings"].append("updates_truncated")
@@ -907,15 +971,13 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
             file_inventory.apply_pass(report, data.get("file_walk_progress"), file_walk_previous, file_walk_scope)
         if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):
             report["warnings"].append("windows_software_incomplete")
+    if report["host"]:
+        report["node_identity"] = node_identity.snapshot_names(data, report["host"])
     if rpc:
-        sections = {key: {"status": "unavailable"} for key in windows_audit.SECTIONS}
-        sections["build"] = {"status": "partial", "value": {"build": report["build"], "version": report["release"]}}
         observed = data.get("rpc_sections")
-        if isinstance(observed, dict):
-            sections.update(windows_audit.normalize_sections(observed))
-        if data.get("protocol") == managed_collectors.INVENTORY_PROTOCOL:
-            sections["system_files"] = rpc_file_evidence(sections)
-        windows_audit.mark_inapplicable_sections(sections, windows_platform.from_report(report))
+        documents = [observed] if isinstance(observed, dict) else []
+        sections = windows_audit.complete_agentless_sections(documents, report)
+        sections["system_files"] = rpc_file_evidence(sections["system_files"], data)
         if any(row["status"] in ("partial", "unavailable") for row in sections.values()):
             report["warnings"].append("windows_audit_incomplete")
         report["audit"] = {"sections": sections, "ports": [], "findings": windows_audit.findings(sections)}
@@ -999,8 +1061,15 @@ def inventory_receipt(report, transport):
     receipt = {"protocol": managed_collectors.INVENTORY_PROTOCOL, "transport": transport, "sections": sections}
     sample = windows_audit.section_value(audit, "system_files")
     if sample.get("scope") == "system_sample":
-        files = sample["files"]
-        receipt["system_files"] = {"requested": len(files), "outcomes": dict(Counter(row["status"] for row in files))}
+        files = sample.get("files")
+        files = files if isinstance(files, list) else []
+        outcomes = Counter()
+        for row in files:
+            status = row.get("status") if isinstance(row, dict) else None
+            if not isinstance(status, str) or status not in windows_audit.FILE_COLLECTION_STATES:
+                status = "unreported"
+            outcomes[status] += 1
+        receipt["system_files"] = {"requested": len(files), "outcomes": dict(outcomes)}
     return receipt
 
 
@@ -1016,11 +1085,19 @@ def supplement_wmi_registry(report, profile, candidate):
             result["status"] = status
             return
         registry = windows_report(raw)
-        from . import node_identity, snapshot_supplement
+        from . import snapshot_supplement
 
-        registry["node_identity"] = node_identity.snapshot_names({}, registry["host"])
-        if not snapshot_supplement.same_host(report, registry, candidate["computer"]):
+        # A shared short name cannot resolve conflicting fully qualified names.
+        names = (node_identity.dns_name(candidate["computer"]),
+                 report.get("node_identity", {}).get("dns_name", ""),
+                 registry.get("node_identity", {}).get("dns_name", ""))
+        host_identity = node_identity.snapshot_names({}, registry["host"])
+        if (len({name for name in names if "." in name}) > 1
+                or not snapshot_supplement.same_host(report, {**registry, "node_identity": host_identity},
+                                                     candidate["computer"])):
             result["status"] = "untrusted"
+            return
+        if "software_unavailable" in registry["warnings"]:
             return
         coverage = registry["software_coverage"]["registry"]
         records = [row for row in registry["software"] if row["kind"] == "application"
@@ -1031,20 +1108,30 @@ def supplement_wmi_registry(report, profile, candidate):
     except (CatalogError, Error, KeyError, TypeError, ValueError, OSError):
         result["status"] = "failed"
         return
-    result.update(status=coverage["status"], records=len(records))
-    if original != "unavailable" or coverage["status"] not in ("partial", "complete"):
+    result.update(status=coverage["status"], records=sum(len(row["evidence"]) for row in records))
+    if original not in ("partial", "unavailable") or coverage["status"] not in ("partial", "complete"):
         return
     # Сохранять существующие наблюдения приложений и присоединять независимые свидетельства реестра.
     packages = {(row["name"].casefold(), row["version"].casefold(), row["vendor"].casefold()): row
                 for row in report["software"] if row["kind"] == "application"}
+    added = 0
     for row in records:
         identity = row["name"].casefold(), row["version"].casefold(), row["vendor"].casefold()
         if current := packages.get(identity):
-            current["evidence"].extend(item for item in row["evidence"] if item not in current["evidence"])
+            extra = [item for item in row["evidence"] if item not in current["evidence"]]
+            current["evidence"].extend(extra)
+            added += len(extra)
         else:
             report["software"].append(row)
-    sources["registry"] = coverage
-    result["used"] = True
+            added += len(row["evidence"])
+    # A second provider may fill gaps, but does not certify the first provider's scope.
+    if original == "partial" and not added:
+        return
+    if original == "unavailable":
+        sources["registry"] = coverage
+    observed = sum(item["source"] == "registry" for row in report["software"] for item in row["evidence"])
+    sources["registry"]["records"] = max(sources["registry"]["records"], observed)
+    result.update(used=True, added_records=added)
     if all(entry["status"] not in ("partial", "unavailable") for entry in sources.values()):
         report["warnings"] = [warning for warning in report["warnings"] if warning != "windows_software_incomplete"]
 
@@ -1163,11 +1250,10 @@ def collect_host(candidate, profiles, networks, linux_profiles=(), *, file_walk_
                                 if local_https else managed_collectors.read_winrm(profile, target, script=script, use_http=True))
 
                     report["audit"] = windows_audit.collect_sections(read_facts, candidate["asset"], report["host"],
-                                                                     probe_ports=not local_https)
+                                                                     probe_ports=not local_https, inventory=report)
                 else:
-                    report["audit"] = windows_audit.collect(profile, target, report["host"])
+                    report["audit"] = windows_audit.collect(profile, target, report["host"], inventory=report)
                 audit_sections = report["audit"]["sections"]
-                windows_audit.mark_inapplicable_sections(audit_sections, windows_platform.from_report(report))
                 if any(item["status"] in ("partial", "unavailable") for item in audit_sections.values()):
                     report["warnings"].append("windows_audit_incomplete")
             if len(report["software"]) > MAX_SOFTWARE:

@@ -639,8 +639,7 @@ fn read_rpc(
     let request = json!({
         "protocol": PROTOCOL, "request_id": request_id, "address": candidate.address,
         "computer": candidate.computer, "username": group.username, "secret": password,
-        "system_file_plan": ["System32\\netapi32.dll", "System32\\drivers\\mrxsmb.sys", "System32\\wintrust.dll",
-            "System32\\crypt32.dll", "System32\\ntoskrnl.exe", "System32\\ntdll.dll"]
+        "system_file_plan": windows_snapshots::RPC_SYSTEM_FILES
     });
     let payload = Zeroizing::new(serde_json::to_vec(&request).map_err(|_| AuthError::Unavailable)?);
     let script = rpc_script();

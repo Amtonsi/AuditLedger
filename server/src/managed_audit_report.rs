@@ -349,7 +349,32 @@ impl InventoryAssessment {
     }
 }
 
+pub(crate) fn password_fields() -> Value {
+    json!({
+        "MinimumPasswordLength":"Минимальная длина, символов",
+        "PasswordHistorySize":"История паролей, записей",
+        "PasswordComplexity":"Требование сложности (1 = включено)",
+        "ClearTextPassword":"Обратимое шифрование (1 = включено)",
+        "MaximumPasswordAge":"Максимальный возраст, дней",
+        "MinimumPasswordAge":"Минимальный возраст, дней",
+        "LockoutBadCount":"Порог блокировки, попыток",
+        "LockoutDuration":"Длительность блокировки, минут",
+        "ResetLockoutCount":"Сброс счётчика, минут"
+    })
+}
+
+pub(crate) fn file_collection_states() -> Value {
+    json!({
+        "collected":"Версия получена", "partial":"Частично", "unavailable":"Ошибка чтения",
+        "skipped":"Истекло время сбора", "absent":"Файл не найден",
+        "no_version":"Файл без версии", "unreported":"Нет результата запроса"
+    })
+}
+
 fn section_value(sections: &Value, name: &str) -> Value {
+    if matches!(sections[name]["status"].as_str(), Some("unavailable" | "not_applicable")) {
+        return json!({});
+    }
     crate::windows_audit::section_value(sections, name)
         .cloned()
         .map(Value::Object)
@@ -987,6 +1012,65 @@ pub(crate) fn snapshot_coverage(snapshot: &Value) -> Vec<Value> {
     coverage_rows(report, snapshot["transport"].as_str().unwrap_or("offline"))
 }
 
+fn observation_reason(reason: &str) -> &'static str {
+    match reason {
+        "access_denied" => "Windows отказала в чтении через WMI",
+        "provider_unavailable" => "Провайдер WMI недоступен",
+        "timeout" => "Истекло время чтения",
+        "read_error" => "Ошибка при чтении данных",
+        "firmware_type" => "Не удалось определить тип встроенного ПО",
+        "secure_boot_variable" => "Не удалось прочитать переменную Secure Boot",
+        "dism_initialize" => "Не удалось запустить DISM",
+        "dism_open_session" => "Не удалось открыть сеанс DISM",
+        "dism_get_packages" => "Не удалось получить список пакетов DISM",
+        "esu_query" => "Не удалось проверить ESU",
+        "cbs_reboot" => "Не удалось определить, требуется ли перезагрузка CBS",
+        _ => "",
+    }
+}
+
+fn coverage_counts(key: &str, entry: &Value) -> Vec<String> {
+    if !matches!(string(entry, "status"), "partial" | "collected") {
+        return vec![];
+    }
+    let fields: &[(&str, &str)] = match key {
+        "hardware" => &[("processors", "Процессоры"), ("disks", "Диски"), ("interfaces", "Интерфейсы")],
+        "services" => &[("entries", "Службы")],
+        "local_accounts" => &[("accounts", "Учётные записи")],
+        "processes" => &[("entries", "Процессы")],
+        _ => return vec![],
+    };
+    let value = &entry["value"];
+    let mut counts = Vec::new();
+    for &(field, label) in fields {
+        let Some(rows) = value[field].as_array() else { continue };
+        let n = rows.iter().filter(|row| row.is_object()).count();
+        if !rows.is_empty() && n == 0 {
+            continue;
+        }
+        let mut text = format!("{label} · {n}");
+        if key == "processes" {
+            if let Some(total) = value["total"].as_u64().filter(|&total| total > n as u64) {
+                text.push_str(&format!(" из {total}"));
+            }
+        }
+        counts.push(text);
+        if key == "processes" {
+            for (status, label) in [
+                ("collected", "Путь доступен"),
+                ("unavailable", "Путь недоступен"),
+                ("not_applicable", "Путь неприменим"),
+            ] {
+                let n = rows.iter().filter(|row| row["path_status"] == status).count();
+                if n > 0 {
+                    counts.push(format!("{label} · {n}"));
+                }
+            }
+        }
+    }
+    counts
+}
+
 fn coverage_rows(report: &Value, transport: &str) -> Vec<Value> {
     let receipt = report
         .get("collection")
@@ -1004,7 +1088,7 @@ fn coverage_rows(report: &Value, transport: &str) -> Vec<Value> {
         .get("original")
         .cloned()
         .unwrap_or_else(|| current.clone());
-    let source = transport_label(string(&receipt, "transport"));
+    let source = transport_label(receipt["transport"].as_str().filter(|s| !s.is_empty()).unwrap_or(transport));
     let signed = supplement
         .get("sections")
         .cloned()
@@ -1045,9 +1129,14 @@ fn coverage_rows(report: &Value, transport: &str) -> Vec<Value> {
     ];
     let mut result = Vec::new();
     for (key, label) in labels {
-        let Some(current_value) = current.get(key) else {
+        // Older receipts can omit sections still present in the sealed report.
+        let entry = &audit[key];
+        let Some(current_value) = current.get(key).or_else(|| entry.get("status").filter(|status| {
+            matches!(status.as_str(), Some("collected" | "partial" | "unavailable" | "not_applicable"))
+        })) else {
             continue;
         };
+        let adopted = strings(supplement.get("adopted")).iter().any(|item| item == key);
         let transport_name = match key {
             "files.smb" => "SMB",
             "registry.wmi" => "WMI/RPC",
@@ -1062,7 +1151,7 @@ fn coverage_rows(report: &Value, transport: &str) -> Vec<Value> {
         {
             wmi_registry.get("original").unwrap_or(&Value::Null)
         } else {
-            original.get(key).unwrap_or(&Value::Null)
+            original.get(key).unwrap_or(if adopted { &Value::Null } else { current_value })
         };
         let mut observations = vec![format!(
             "{transport_name} · {}",
@@ -1073,40 +1162,40 @@ fn coverage_rows(report: &Value, transport: &str) -> Vec<Value> {
         {
             observations.push(format!(
                 "WMI/RPC · {}",
-                status_label(current_value.as_str().unwrap_or(""))
+                status_label(wmi_registry["status"].as_str().filter(|s| !s.is_empty())
+                    .or_else(|| current_value.as_str()).unwrap_or(""))
             ));
         }
         if let Some(status) = signed.get(key).and_then(Value::as_str) {
             observations.push(format!("Подписанный снимок · {}", status_label(status)));
         }
-        let entry = audit.get(key).cloned().unwrap_or_else(|| json!({}));
-        let mut note = match string(&entry, "reason") {
-            "access_denied" => "Windows отказала в чтении через WMI",
-            "provider_unavailable" => "Провайдер WMI недоступен",
-            "timeout" => "Истекло время чтения",
-            "read_error" => "Ошибка при чтении данных",
+        let stage = string(entry, "reason");
+        let reason = observation_reason(stage);
+        let native_code = if entry["status"] == "unavailable" && !reason.is_empty()
+            && !matches!(stage, "access_denied" | "provider_unavailable" | "timeout" | "read_error")
+        {
+            entry["code"].as_i64().filter(|&code| (i32::MIN as i64..=u32::MAX as i64).contains(&code))
+                .map(|code| format!("Код Windows · {code}"))
+        } else {
+            None
+        };
+        let scope_note = match entry.pointer("/value/scope").and_then(Value::as_str) {
+            Some("registry_sample") => "Список из реестра. Текущее состояние служб недоступно.",
+            Some("system_sample") => "Контрольная выборка системных файлов.",
             _ => "",
+        };
+        let mut notes: Vec<_> = [reason, native_code.as_deref().unwrap_or_default(), scope_note]
+            .into_iter().filter(|s| !s.is_empty()).map(str::to_owned).collect();
+        if key == "software.appx" && report["software_coverage"]["appx"]["scope"] == "current-user" {
+            notes.push("Только текущий пользователь".to_owned());
         }
-        .to_owned();
-        match entry.pointer("/value/scope").and_then(Value::as_str) {
-            Some("registry_sample") => {
-                note = "Список из реестра. Текущее состояние служб недоступно.".into();
-            }
-            Some("system_sample") => {
-                note = "Контрольная выборка системных файлов.".into();
-            }
-            _ => {}
-        }
+        notes.extend(coverage_counts(key, entry));
+        let mut note = notes.join(" · ");
         let original_reason = supplement
             .pointer(&format!("/original_reasons/{key}"))
             .and_then(Value::as_str)
-            .map(|reason| match reason {
-                "access_denied" => "Windows отказала в чтении через WMI",
-                "provider_unavailable" => "Провайдер WMI недоступен",
-                "timeout" => "Истекло время чтения",
-                "read_error" => "Ошибка при чтении данных",
-                _ => reason,
-            });
+            .map(observation_reason)
+            .filter(|reason| !reason.is_empty());
         if let Some(reason) = original_reason {
             note = [format!("{source}: {reason}"), note]
                 .into_iter()
@@ -1114,9 +1203,6 @@ fn coverage_rows(report: &Value, transport: &str) -> Vec<Value> {
                 .collect::<Vec<_>>()
                 .join(" · ");
         }
-        let adopted = strings(supplement.get("adopted"))
-            .iter()
-            .any(|item| item == key);
         result.push(json!({
             "label": label, "observations": observations,
             "status": status_label(current_value.as_str().unwrap_or("")),
@@ -1232,6 +1318,8 @@ pub(crate) fn render_html(snapshot: &Value) -> Result<Vec<u8>, AuthError> {
             "not_configured": "Не настроено", "not_applicable": "Неприменимо",
         },
         "audit_coverage_rows": coverage,
+        "file_collection_states": file_collection_states(),
+        "password_fields": password_fields(),
         "applicability_labels": {
             "confirmed": "Подтверждено", "probable": "Вероятно",
             "insufficient": "Недостаточно данных", "not_applicable": "Неприменимо",
@@ -1325,6 +1413,86 @@ mod tests {
         let html = String::from_utf8(render_html(&unavailable).unwrap()).unwrap();
         assert!(html.contains("SSH · Недоступно"));
         assert!(!html.contains("SSH · Собрано</td>"));
+    }
+
+    #[test]
+    fn coverage_retains_unlisted_counts_and_separates_secondary_source_status() {
+        let report = json!({
+            "collection": {"transport":"winrm","sections":{"software.registry":"partial"}},
+            "wmi_registry": {"used":true, "original":"partial", "status":"complete"},
+            "audit":{"sections":{
+                "processes":{"status":"partial","value":{"total":4,"entries":[
+                    {"pid":4,"path_status":"not_applicable"},{"pid":5,"path_status":"unavailable"},
+                    {"pid":7,"path_status":"collected"}
+                ]}},
+                "hardware":{"status":"partial","value":{"processors":[{}],"interfaces":[]}},
+                "services":{"status":"partial","reason":"timeout",
+                    "value":{"entries":[{"name":"example"}],"scope":"registry_sample"}}
+            }}
+        });
+        let rows = coverage_rows(&report, "offline");
+        assert_eq!(rows.len(), 4);
+        let notes = rows.iter().map(|row| string(row, "note")).collect::<Vec<_>>().join(" ");
+        for text in ["Процессы · 3 из 4", "Путь доступен · 1", "Путь недоступен · 1",
+                     "Путь неприменим · 1", "Процессоры · 1", "Интерфейсы · 0",
+                     "Истекло время чтения", "Службы · 1", "Список из реестра"] {
+            assert!(notes.contains(text), "{text} missing from {notes}");
+        }
+        assert!(!notes.contains("Диски · 0"));
+        let registry = rows.iter().find(|row| row["observations"].get(1).is_some()).unwrap();
+        assert_eq!(registry["observations"], json!(["WinRM HTTPS · Собрано частично","WMI/RPC · Собрано"]));
+        assert_eq!(registry["status"], "Собрано частично");
+    }
+
+    #[test]
+    fn coverage_reports_only_recorded_native_failure_codes_and_known_stages() {
+        let mut report = json!({
+            "software_coverage":{"appx":{"status":"partial", "scope":"current-user"}},
+            "audit":{"sections":{
+                "secure_boot":{"status":"unavailable","reason":"secure_boot_variable","code":5}
+            }}
+        });
+        let notes = |report: &Value| {
+            coverage_rows(report, "offline").iter().map(|row| string(row, "note"))
+                .collect::<Vec<_>>().join(" ")
+        };
+        let text = notes(&report);
+        assert!(text.contains("Не удалось прочитать переменную Secure Boot"));
+        assert!(text.contains("Код Windows · 5"));
+        assert!(text.contains("Только текущий пользователь"));
+        for code in [json!(true), json!(4294967296_i64), json!(-2147483649_i64), json!("PRIVATE")] {
+            report["audit"]["sections"]["secure_boot"]["code"] = code;
+            let text = notes(&report);
+            assert!(!text.contains("Код Windows") && !text.contains("PRIVATE"));
+        }
+        report["audit"]["sections"]["secure_boot"] = json!({"reason":"PRIVATE","status":"unavailable","code":1});
+        report["collection"] = json!({"transport":"rpc","sections":{"secure_boot":"unavailable"},
+            "supplement":{"original_reasons":{"secure_boot":"PRIVATE"}}});
+        assert!(!notes(&report).contains("PRIVATE"));
+    }
+
+    #[test]
+    fn export_distinguishes_unknown_policy_absence_and_missing_file_result() {
+        let mut snapshot = rich_snapshot();
+        let sections = &mut snapshot["report"]["audit"]["sections"];
+        sections["password_policy"]["value"]["values"]["LockoutBadCount"] = Value::Null;
+        sections["system_files"]["value"]["files"] = json!([
+            {"path":"control-a","status":"collected","signature":"Verified<Example>","version":"1"},
+            {"path":"control-b","status":"absent"},{"path":"control-c","status":"no_version"},
+            {"path":"control-d","status":"unreported"}
+        ]);
+        let html = String::from_utf8(render_html(&snapshot).unwrap()).unwrap();
+        for expected in ["Verified&lt;Example&gt;", "Файл не найден", "Нет результата запроса",
+                         "Файл без версии", "MinimumPasswordLength</td><td>0</td>", "LockoutBadCount</td><td>—</td>"] {
+            assert!(html.contains(expected), "missing {expected}");
+        }
+        for key in ["system_files","password_policy"] {
+            snapshot["report"]["audit"]["sections"][key]["status"] = json!("unavailable");
+            snapshot["report"]["collection"]["sections"][key] = json!("unavailable");
+        }
+        let html = String::from_utf8(render_html(&snapshot).unwrap()).unwrap();
+        assert!(!html.contains("MinimumPasswordLength</td>"));
+        assert!(!html.contains("control-a"));
     }
 
     #[test]

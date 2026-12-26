@@ -31,11 +31,24 @@ SEVERITY = {"critical": "Критический", "high": "Высокий", "med
             "low": "Низкий", "info": "Информация"}
 SECTION_STATUS = {"collected": "Собрано", "partial": "Собрано частично",
                   "unavailable": "Недоступно", "not_applicable": "Неприменимо"}
-SECTION_REASON = {"access_denied": "Windows отказала в чтении через WMI",
-                  "provider_unavailable": "Провайдер WMI недоступен", "timeout": "Истекло время чтения",
-                  "read_error": "Ошибка при чтении данных"}
+NATIVE_SECTION_REASON = {
+    "firmware_type": "Не удалось определить тип встроенного ПО",
+    "secure_boot_variable": "Не удалось прочитать переменную Secure Boot",
+    "dism_initialize": "Не удалось запустить DISM",
+    "dism_open_session": "Не удалось открыть сеанс DISM",
+    "dism_get_packages": "Не удалось получить список пакетов DISM",
+    "esu_query": "Не удалось проверить ESU",
+    "cbs_reboot": "Не удалось определить, требуется ли перезагрузка CBS",
+}
+SECTION_REASON = {
+    "access_denied": "Windows отказала в чтении через WMI",
+    "provider_unavailable": "Провайдер WMI недоступен",
+    "timeout": "Истекло время чтения",
+    "read_error": "Ошибка при чтении данных",
+    **NATIVE_SECTION_REASON,
+}
 FILE_COLLECTION_STATES = {
-    "collected": "Версия получена", "absent": "WMI не вернул файл", "no_version": "Файл без версии",
+    "collected": "Версия получена", "absent": "Файл не найден", "no_version": "Файл без версии", "partial": "Частично",
     "unavailable": "Ошибка чтения", "skipped": "Истекло время сбора", "unreported": "Нет результата запроса",
 }
 CONFIGURATION_FIXES = {
@@ -292,13 +305,13 @@ def findings(sections):
     return result
 
 
-def collect(profile, candidate, host):
+def collect(profile, candidate, host, *, inventory=None):
     def reader(script):
         if profile.transport == "winrm":
             return managed_collectors.read_winrm(profile, candidate, script=script)
         return managed_collectors.read_ssh(profile, candidate, "windows", script=script)
 
-    return collect_sections(reader, candidate["asset"], host)
+    return collect_sections(reader, candidate["asset"], host, inventory=inventory)
 
 
 def _complete_hardware(value):
@@ -318,7 +331,68 @@ def _complete_hardware(value):
     )
 
 
-def normalize_sections(document, *, role=None):
+def process_sample(section, value):
+    total = value.get("total")
+    if type(total) is not int or not 0 <= total < 2**64:
+        return section  # Other collectors may use a format without a process count.
+    rows = value.get("entries")
+    if not isinstance(rows, list):
+        return {**section, "status": "partial"}
+    listed = len(rows) == total and value.get("enumeration", "complete") == "complete"
+    entries, missing, inapplicable = [], [], []
+    for row in rows:
+        if not isinstance(row, dict):
+            listed = False
+            entries.append(row)
+            continue
+        pid, path = row.get("pid"), row.get("path")
+        if type(pid) is not int or not 0 <= pid < 2**32:
+            listed, pid = False, None
+        if isinstance(path, str) and path.strip():
+            status = "collected"
+        elif pid in (0, 4):
+            status = "not_applicable"
+            inapplicable.append(pid)
+        else:
+            status = "unavailable"
+            missing.append(pid)
+        entries.append({**row, "path_status": status})
+    return {**section, "status": "collected" if listed and not missing else "partial", "value": {
+        **value, "entries": entries, "enumeration": "complete" if listed else "partial",
+        "missing_executable_path": missing, "executable_path_not_applicable": inapplicable,
+    }}
+
+
+_AGENTLESS_LISTS = {
+    "local_accounts": ("accounts",), "services": ("entries",), "processes": ("entries",),
+    "tcp": ("entries",), "udp": ("entries",), "system_files": ("folders", "files"),
+    "firewall": ("profiles",), "disk_protection": ("volumes",),
+}
+
+
+def _agentless_rows(key, status, value):
+    """Keep readable rows even if another provider result is malformed."""
+    for field in _AGENTLESS_LISTS.get(key, ()):
+        if key != "local_accounts" and field not in value:
+            continue
+        rows = value.get(field)
+        if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+            continue
+        valid = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+        value = {**value, field: valid}
+        status = "partial"
+        if key == "processes" and "total" in value:
+            value["enumeration"] = "partial"
+    if key == "processes" and "total" in value:
+        if type(value["total"]) is not int or not 0 <= value["total"] < 2**64:
+            return "partial", {**value, "enumeration": "partial"}
+        sample = process_sample({"status": status, "value": value}, value)
+        # RPC may have enumerated a restricted set even if all returned paths are known.
+        return ("partial" if status == "partial" else sample["status"]), sample["value"]
+    return status, value
+
+
+def normalize_sections(document, *, role=None, agentless=False):
     sections = {}
     for key in SECTIONS.keys() & document.keys():
         entry = document[key]
@@ -327,6 +401,8 @@ def normalize_sections(document, *, role=None):
         status, value = _sample_fields(key, entry)
         reason = entry.get("reason")
         if status in ("collected", "partial") and isinstance(value, dict):
+            if agentless:
+                status, value = _agentless_rows(key, status, value)
             if key == "hardware" and status == "collected" and not _complete_hardware(value):
                 status = "partial"
             sections[key] = {"status": status, "value": normalize_accounts(value) if key == "local_accounts" else value}
@@ -335,8 +411,16 @@ def normalize_sections(document, *, role=None):
         elif status == "not_applicable" and (key == "secure_boot" or
                                              key == "local_accounts" and role == "domain_controller"):
             sections[key] = {"status": "not_applicable"}
-        if key in sections and isinstance(reason, str) and reason in SECTION_REASON:
-            sections[key]["reason"] = reason
+        if key not in sections or not isinstance(reason, str) or reason not in SECTION_REASON:
+            continue
+        if reason in NATIVE_SECTION_REASON:
+            if status != "unavailable":
+                continue
+            # Native Windows diagnostics may be a signed HRESULT or an unsigned DWORD.
+            code = entry.get("code")
+            if type(code) is int and -(2**31) <= code < 2**32:
+                sections[key]["code"] = code
+        sections[key]["reason"] = reason
     return sections
 
 
@@ -352,8 +436,71 @@ def mark_inapplicable_sections(sections, platform):
         sections["secure_boot"] = {"status": "not_applicable"}
 
 
-def collect_sections(reader, asset, host, *, probe_ports=True):
+def registry_sample(name, section, *, xp, legacy_sample=False):
+    """Assess the observed flags without claiming more coverage than the source supplied."""
+    value = section.get("value")
+    if section.get("status") not in ("partial", "collected") or not isinstance(value, dict):
+        return section
+    if name == "smb":
+        required = ("server_sign", "client_sign")
+        extra = any(type(value.get(key)) is bool for key in ("smb1", "guest"))
+    else:
+        required = ("enabled",) if xp else ("enabled", "nla")
+        extra = False
+        if xp:
+            value = {**value, "nla": "not_applicable"}
+    missing = [field for field in required if type(value.get(field)) is not bool]
+    if len(missing) == len(required) and not extra:
+        unavailable = {**section, "status": "unavailable"}
+        unavailable.pop("value")
+        return unavailable
+    # XP archives used partial as a placeholder pending validation of the supported flags.
+    partial = section["status"] == "partial" and not legacy_sample
+    return {**section, "status": "partial" if partial or missing else "collected",
+            "value": {**value, "missing": missing}}
+
+
+def build_section(section, report):
+    fields = {key: report[source] for key, source in (
+        ("build", "build"), ("version", "release"), ("service_pack", "service_pack"), ("revision", "revision")
+    ) if report.get(source) not in (None, "")}
+    if section is None:
+        return {"status": "partial", "value": fields}
+    if section["status"] not in ("partial", "collected"):
+        return section
+    observed = section["value"]
+    for key, expected in fields.items():
+        actual = observed.get(key)
+        if actual is None:
+            continue
+        if key == "build" and type(actual) is int:
+            actual = str(actual)
+        if type(actual) is not type(expected) or actual != expected:
+            return {**section, "status": "partial"}
+    # An explicit null indicates an unknown value from this provider.
+    return {**section, "value": {**fields, **observed}}
+
+
+def complete_agentless_sections(documents, inventory):
+    platform = windows_platform.from_report(inventory) if inventory else None
     sections = {}
+    for document in documents:
+        sections.update(normalize_sections(document, role=platform.role if platform else None, agentless=True))
+    xp = bool(platform and platform.build[0] < 6)
+    for name in ("smb", "remote_desktop"):
+        if name in sections:
+            sections[name] = registry_sample(name, sections[name], xp=xp)
+    if platform:
+        sections["build"] = build_section(sections.get("build"), inventory)
+        if platform.role == "domain_controller":
+            sections.setdefault("local_accounts", {"status": "not_applicable"})
+    result = {name: sections.get(name, {"status": "unavailable"}) for name in SECTIONS}
+    mark_inapplicable_sections(result, platform)
+    return result
+
+
+def collect_sections(reader, asset, host, *, probe_ports=True, inventory=None):
+    documents = []
     for script in (managed_collectors.WINDOWS_AUDIT, managed_collectors.WINDOWS_SYSTEM, managed_collectors.WINDOWS_ACCOUNTS):
         try:
             status, raw = reader(script)
@@ -362,10 +509,10 @@ def collect_sections(reader, asset, host, *, probe_ports=True):
             document = json_document(raw)
             if not isinstance(document, dict) or str(document.get("host", "")).casefold() != host.casefold():
                 continue
-            sections.update(normalize_sections(document))
+            documents.append(document)
         except (CatalogError, subprocess.TimeoutExpired, OSError, UnicodeError, TypeError, ValueError):
             continue
-    sections = {name: sections.get(name, {"status": "unavailable"}) for name in SECTIONS}
+    sections = complete_agentless_sections(documents, inventory)
     return {"sections": sections, "ports": describe_ports(sections, asset, probe=probe_ports), "findings": findings(sections)}
 
 

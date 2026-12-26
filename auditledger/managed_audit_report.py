@@ -175,6 +175,16 @@ def inventory_assessment(audit):
     return for_row
 
 
+def _report_section(sections, name):
+    entry = sections.get(name)
+    if isinstance(entry, dict) and entry.get("status") in ("unavailable", "not_applicable"):
+        return {}
+    value = windows_audit.section_value(sections, name)
+    if name == "password_policy" and not isinstance(value.get("values", {}), dict):
+        return {**value, "values": {}}
+    return value
+
+
 def audit_tables(report, order, assessment_for):
     audit = report.get("audit", {})
     entries = []
@@ -188,7 +198,7 @@ def audit_tables(report, order, assessment_for):
     service_products = {row["evidence"][0]["reference"].casefold(): row for row in software
                         if row.get("kind") == "service" and row.get("evidence")}
     services = []
-    values = {name: windows_audit.section_value(audit.get("sections", {}), name)
+    values = {name: _report_section(audit.get("sections", {}), name)
               for name in ("local_accounts", "system_files", "password_policy", "services")}
     file_findings = defaultdict(list)
     for finding in order.matches:
@@ -342,6 +352,8 @@ def render_html(snapshot):
         application_state=APPLICATION_STATE, process_state=PROCESS_STATE,
         **tables, port_state=PORT_STATE, assessment_for=assessment_for, windows_items=filter(windows_finding, matches),
         coverage_labels=managed_inventory.SOFTWARE_COVERAGE_LABELS,
+        file_collection_states=windows_audit.FILE_COLLECTION_STATES,
+        password_fields=windows_audit.PASSWORD_FIELDS,
         audit_coverage_rows=coverage,
         anchor=order.anchor, source_codes=source_codes, source_url=source_url,
         assignment_label=assignment_label, process_labels=process_labels, card_heading=card_heading,
@@ -386,7 +398,7 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
         return oval_export.pdf_story(linux_report_context(snapshot))
     audit = report.get("audit", {})
     sections = audit.get("sections", {})
-    value = lambda name: windows_audit.section_value(sections, name)
+    value = lambda name: _report_section(sections, name)
     build = value("build")
     cve_matches = audit.get("vulnerability_matches", [])
     order = FindingOrder(audit, anchor_prefix)
@@ -706,7 +718,8 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
     system = value("system_files")
     sampled = system.get("scope") == "system_sample"
     if sampled:
-        brief("WMI запрашивал версии и размеры выбранных системных файлов. Статус указан для каждого запроса.")
+        origin = "Источник WMI. " if system.get("source") == "WMI:CIM_DataFile" else ""
+        brief(origin + "Статус сбора указан для каждого файла из контрольной выборки.")
     else:
         brief("В таблице приведены полученные метаданные системных файлов. Разрешающая запись ACL требует оценки эффективных прав.")
     table(["Каталог", "Статус", "Файлов / бинарных", "Владелец / широкая запись"], [
@@ -718,9 +731,9 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
             not (row.get("broad_write") and not row["path"].lower().endswith("\\temp")), row["path"].casefold()))
     ], (177, 71, 82, 179))
     table(["Контрольный файл", "Версия и подпись", "Размер, дата и SHA-256", "БДУ / CVE"], [
-        (item["path"], f"{item.get('version', '—')} / " + (
-            windows_audit.FILE_COLLECTION_STATES.get(item.get("status"), "—") if sampled
-            else item.get("signature", item.get("status", "—"))),
+        (item["path"], " / ".join(filter(None, (
+            item.get("version") or "—", item.get("signature"),
+            windows_audit.FILE_COLLECTION_STATES.get(item.get("status"))))),
          f"{item.get('size', '—')} байт · {item.get('modified', '—')} · {item.get('sha256', '—')}",
          ", ".join(dict.fromkeys(code for match in item["findings"] for code in source_codes(match))))
         for item in tables["control_files"]

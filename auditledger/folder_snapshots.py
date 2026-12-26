@@ -42,38 +42,6 @@ def _sample_with_missing(section, value, expected, missing):
     return {**section, "status": status, "value": {**value, "missing": missing}}
 
 
-def _process_sample(section, value):
-    total = value.get("total")
-    if type(total) is not int or not 0 <= total < 2**64:
-        return section  # Other collectors may use a format without a process count.
-    rows = value.get("entries")
-    if not isinstance(rows, list):
-        return {**section, "status": "partial"}
-    listed = len(rows) == total and value.get("enumeration", "complete") == "complete"
-    entries, missing, inapplicable = [], [], []
-    for row in rows:
-        if not isinstance(row, dict):
-            listed = False
-            entries.append(row)
-            continue
-        pid, path = row.get("pid"), row.get("path")
-        if type(pid) is not int or not 0 <= pid < 2**32:
-            listed, pid = False, None
-        if isinstance(path, str) and path.strip():
-            status = "collected"
-        elif pid in (0, 4):
-            status = "not_applicable"
-            inapplicable.append(pid)
-        else:
-            status = "unavailable"
-            missing.append(pid)
-        entries.append({**row, "path_status": status})
-    return {**section, "status": "collected" if listed and not missing else "partial", "value": {
-        **value, "entries": entries, "enumeration": "complete" if listed else "partial",
-        "missing_executable_path": missing, "executable_path_not_applicable": inapplicable,
-    }}
-
-
 def _offline_sections(sections, *, xp):
     # Mirror the native snapshot importer. Never edit sections inherited from a previous walk.
     normalized = dict(sections)
@@ -84,7 +52,7 @@ def _offline_sections(sections, *, xp):
             continue
         if name == "processes":
             if section.get("status") in ("collected", "partial"):
-                normalized[name] = _process_sample(section, value)
+                normalized[name] = windows_audit.process_sample(section, value)
             continue
         if name == "system_files":
             expected = _LEGACY_SYSTEM_FILES
@@ -95,16 +63,9 @@ def _offline_sections(sections, *, xp):
             missing = [path for path in expected if not any(
                 isinstance(row, dict) and row.get("relative_path") == path
                 and isinstance(row.get("version"), str) and row["version"].strip() for row in rows)]
+            normalized[name] = _sample_with_missing(section, value, expected, missing)
         else:
-            if name == "smb":
-                expected = ("server_sign", "client_sign")
-            elif xp:
-                value = {**value, "nla": "not_applicable"}
-                expected = ("enabled",)
-            else:
-                expected = ("enabled", "nla")
-            missing = [field for field in expected if type(value.get(field)) is not bool]
-        normalized[name] = _sample_with_missing(section, value, expected, missing)
+            normalized[name] = windows_audit.registry_sample(name, section, xp=xp, legacy_sample=xp)
     return normalized
 
 
@@ -233,6 +194,8 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
     platform = windows_platform.from_report(report)
     sections = _offline_sections(sections, xp=bool(platform and platform.build[0] < 6))
     sections = windows_audit.normalize_sections(sections, role=role)
+    if doc.get("format") == COLLECTOR and platform is not None:
+        sections["build"] = windows_audit.build_section(sections.get("build"), report)
     # Отсутствующие свидетельства остаются недоступными. Чтение автономного экспорта никогда не должно обращаться по его адресу.
     sections = {key: sections.get(key, {"status": "unavailable"}) for key in windows_audit.SECTIONS}
     windows_audit.mark_inapplicable_sections(sections, platform)

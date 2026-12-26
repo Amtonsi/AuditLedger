@@ -21,6 +21,9 @@ from auditledger import smb_file_search
 
 def rpc_sections(*, empty_hardware=False):
     sections = {name: {"status": "collected", "value": {}} for name in windows_audit.SECTIONS}
+    sections["local_accounts"]["value"] = {"accounts": []}
+    sections["smb"]["value"] = {"server_sign": True, "client_sign": True}
+    sections["remote_desktop"]["value"] = {"enabled": False, "nla": True}
     if not empty_hardware:
         sections["hardware"]["value"] = {"memory": 1073741824, "processors": [{"name": "CPU"}],
                                          "disks": [], "interfaces": []}

@@ -1045,7 +1045,7 @@ pub(crate) fn page(
         audit_port_states => json!({"reachable":"Доступен с сервера", "refused":"Соединение отклонено",
             "unconfirmed":"Доступ не подтверждён", "unverified":"Локальное наблюдение", "local":"Только loopback"}),
         audit_levels => json!({"critical":"Критический", "high":"Высокий", "medium":"Средний", "low":"Низкий", "info":"Сведения"}),
-        file_collection_states => json!({"collected":"Собрано", "partial":"Частично", "unavailable":"Недоступно", "skipped":"Пропущено"}),
+        file_collection_states => crate::managed_audit_report::file_collection_states(),
         audit_coverage_rows => coverage,
         snapshot_rejection_labels => json!({
             "invalid":"не удалось прочитать снимок или проверить подпись",
@@ -1053,17 +1053,7 @@ pub(crate) fn page(
             "time":"время сбора отсутствует, снимок устарел или датирован будущим",
             "conflict":"есть разные снимки с одинаковым временем сбора"
         }),
-        password_fields => json!({
-            "MinimumPasswordLength":"Минимальная длина, символов",
-            "PasswordHistorySize":"История паролей, записей",
-            "PasswordComplexity":"Требование сложности (1 = включено)",
-            "ClearTextPassword":"Обратимое шифрование (1 = включено)",
-            "MaximumPasswordAge":"Максимальный возраст, дней",
-            "MinimumPasswordAge":"Минимальный возраст, дней",
-            "LockoutBadCount":"Порог блокировки, попыток",
-            "LockoutDuration":"Длительность блокировки, минут",
-            "ResetLockoutCount":"Сброс счётчика, минут"
-        }),
+        password_fields => crate::managed_audit_report::password_fields(),
         next_page => next_page, managed_native_exports => false
     ))
 }

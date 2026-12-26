@@ -123,14 +123,52 @@ def fill(report, outcome, observed_name, sources, *, read_warning=False, now=Non
     outcome["status"] = "partial" if report["warnings"] else "complete"
 
 
+def _coverage_counts(key, entry):
+    """Summarize only recorded rows, without inventing zeroes for absent lists."""
+    value = entry.get("value")
+    if entry.get("status") not in ("partial", "collected") or not isinstance(value, dict):
+        return []
+    fields = {
+        "hardware": (("processors", "Процессоры"), ("disks", "Диски"), ("interfaces", "Интерфейсы")),
+        "services": (("entries", "Службы"),),
+        "local_accounts": (("accounts", "Учётные записи"),),
+        "processes": (("entries", "Процессы"),),
+    }
+    counts = []
+    for field, name in fields.get(key, ()):
+        rows = value.get(field)
+        if not isinstance(rows, list):
+            continue
+        items = [item for item in rows if isinstance(item, dict)]
+        if rows and not items:
+            continue
+        text = f"{name} · {len(items)}"
+        if key == "processes":
+            total = value.get("total")
+            if type(total) is int and len(items) < total < 2**64:
+                text += f" из {total}"
+        counts.append(text)
+        if key == "processes":
+            for status, label in (("collected", "Путь доступен"), ("unavailable", "Путь недоступен"),
+                                  ("not_applicable", "Путь неприменим")):
+                n = sum(item.get("path_status") == status for item in items)
+                if n:
+                    counts.append(f"{label} · {n}")
+    return counts
+
+
 def coverage_rows(report, transport):
     receipt = report.get("collection") or managed_inventory.inventory_receipt(report, transport)
     supplement = receipt.get("supplement", {})
-    current = receipt["sections"]
-    original = supplement.get("original", current)
-    source = TRANSPORT_LABELS.get(receipt["transport"], receipt["transport"])
-    signed = supplement.get("sections", {})
     audit = report.get("audit", {}).get("sections", {})
+    # Older receipts can be missing rows that are still present in the sealed report.
+    current = {key: row["status"] for key, row in audit.items()
+               if isinstance(row, dict) and row.get("status") in windows_audit.SECTION_STATUS}
+    current.update(receipt.get("sections", {}))
+    original = supplement.get("original", {})
+    primary_transport = receipt.get("transport") or transport
+    source = TRANSPORT_LABELS.get(primary_transport, primary_transport)
+    signed = supplement.get("sections", {})
     labels = {**windows_audit.SECTIONS, "system": "Идентификация узла", "updates": "Установленные обновления",
               "software": "Инвентаризация ПО", "files.smb": "Файлы в общих папках",
               "registry.wmi": "Чтение реестра Windows",
@@ -145,19 +183,31 @@ def coverage_rows(report, transport):
                            "registry.wmi": TRANSPORT_LABELS["rpc"]}.get(key, source)
         wmi_registry = report.get("wmi_registry", {})
         primary_status = (wmi_registry["original"] if key == "software.registry" and wmi_registry.get("used")
-                          else original.get(key))
+                          else original.get(key, current[key] if key not in supplement.get("adopted", ()) else None))
         observations = [f"{transport_label} · {statuses.get(primary_status, '—')}"]
         if key == "software.registry" and wmi_registry.get("used"):
-            observations.append(f"WMI/RPC · {statuses.get(current[key], '—')}")
+            status = wmi_registry.get("status") or current[key]
+            observations.append(f"WMI/RPC · {statuses.get(status, '—')}")
         if key in signed:
             observations.append(f"{TRANSPORT_LABELS['offline']} · {statuses.get(signed[key], '—')}")
         entry = audit.get(key, {})
-        note = windows_audit.SECTION_REASON.get(entry.get("reason"), "")
-        scope = entry.get("value", {}).get("scope")
+        reason = entry.get("reason")
+        code = entry.get("code")
+        notes = [windows_audit.SECTION_REASON.get(reason, "") if isinstance(reason, str) else ""]
+        if (entry.get("status") == "unavailable" and isinstance(reason, str)
+                and reason in windows_audit.NATIVE_SECTION_REASON and type(code) is int and -(2**31) <= code < 2**32):
+            notes.append(f"Код Windows · {code}")
+        if key == "software.appx" and report.get("software_coverage", {}).get("appx", {}).get("scope") == "current-user":
+            notes.append("Только текущий пользователь")
+
+        value = entry.get("value")
+        scope = value.get("scope") if isinstance(value, dict) else None
         if scope == "registry_sample":
-            note = "Список из реестра. Текущее состояние служб недоступно."
+            notes.append("Список из реестра. Текущее состояние служб недоступно.")
         elif scope == "system_sample":
-            note = "Контрольная выборка системных файлов."
+            notes.append("Контрольная выборка системных файлов.")
+        notes.extend(_coverage_counts(key, entry))
+        note = " · ".join(filter(None, notes))
         adopted = key in supplement.get("adopted", ())
         original_reason = windows_audit.SECTION_REASON.get(supplement.get("original_reasons", {}).get(key))
         if original_reason:

@@ -1,12 +1,33 @@
-{# The inventory card imports this macro without a report context. #}
+{# Imported by the inventory card without a report context. Only known fields
+   and usable sections enter the summary. The raw snapshot is not changed. #}
+{% macro policy_rows(policy, fields, table) -%}
+  {% set saved = policy.value.get("values", {}) if policy.value is mapping else {} %}
+  {% if policy.status in ("collected", "partial") and saved is mapping and saved %}
+    {% set info = namespace(available=false) %}
+    {% for key in fields %}
+      {% if saved.get(key) is not none and saved.get(key) != "" %}{% set info.available = true %}{% endif %}
+    {% endfor %}
+    {% if info.available %}
+      {% for key, label in fields.items() %}
+        {% set item = saved.get(key) %}
+        {% set text = item if item is not none and item != "" else "—" %}
+        {% if table %}<tr><td>{{ key }}</td><td>{{ text }}</td></tr>
+        {% else %}<dt>{{ label }}</dt><dd>{{ text }}</dd>{% endif %}
+      {% endfor %}
+    {% endif %}
+  {% endif %}
+{%- endmacro %}
 {% macro msi_diagnostics(msi) -%}
   {{ "Собрано частично" if msi.status == "partial" else "Недоступно" }}
   {% if msi.status == "partial" and msi.records is integer and msi.records >= 0 %} · записей {{ msi.records }}{% endif %}
   {% if msi.errors is integer and msi.errors > 0 %} · ошибок {{ msi.errors }}{% endif %}
   {% if msi.stage in ("CreateObject", "ProductsEx") and msi.stage != msi.failed_operation %}<br>Этап · {{ msi.stage }}{% endif %}
-  {% if msi.failed_operation in ("CreateObject", "ProductsEx", "Enumerator", "Product") %}<br>Операция с ошибкой · {{ msi.failed_operation }}{% endif %}
+  {% if msi.failed_operation in ("CreateObject", "ProductsEx", "Enumerator", "Product", "MsiEnumProductsExW") %}<br>Операция с ошибкой · {{ msi.failed_operation }}{% endif %}
   {% if msi.hresult is integer and msi.hresult >= -2147483648 and msi.hresult <= 4294967295 %}<br>Код ошибки HRESULT · {{ msi.hresult }}{% endif %}
-  {% if msi.fallback == "Installer.Products" and msi.scope == "machine/current-user" %}
+  {% if msi.native_status is integer and msi.native_status > 0 and msi.native_status <= 4294967295 %}<br>Код Windows · {{ msi.native_status }}{% endif %}
+  {% if msi.fallback in ("MsiEnumProductsExW", "Installer.ProductsEx") and msi.scope == "machine/current-user" %}
+    <br>Повторный запрос MSI. Область сбора — компьютер и текущий пользователь.
+  {% elif msi.fallback == "Installer.Products" and msi.scope == "machine/current-user" %}
     <br>Резервный источник Installer.Products. Область сбора — компьютер и текущий пользователь.
   {% endif %}
 {%- endmacro %}
@@ -266,9 +287,12 @@
     </tbody></table></div>
     {% endif %}
     {% for item in findings %}<details><summary><span class="level {{ item.severity }}">{{ severity[item.severity] }}</span> {{ item.title }}</summary><p>{{ item.evidence }}</p><p>{{ item.remediation }}</p></details>{% endfor %}
+    {% set policy_content = policy_rows(audit.get("sections", {}).get("password_policy", {}), password_fields, true) %}
+    {% if policy_content | trim %}
     <div class="scroll"><table><thead><tr><th>Параметр</th><th>Значение</th></tr></thead><tbody>
-      {% for key,val in values.password_policy.get("values", {}).items() %}<tr><td>{{ key }}</td><td>{{ val }}</td></tr>{% endfor %}
+      {{ policy_content }}
     </tbody></table></div>
+    {% endif %}
   </div></details>
   <details id="accounts-services"><summary>Учётные записи и службы</summary><div class="interior">
     {% for title, entries in [("Локальные учётные записи",accounts),("Локальные группы",values.local_accounts.groups)] %}
@@ -306,7 +330,7 @@
     <p>Все позиции файлового сбора включены в <a href="#file-inventory">полную инвентаризацию</a>.</p>
     {% if control_files %}<details><summary>Подпись и SHA-256 контрольных системных файлов</summary>
       <div class="interior scroll"><table><thead><tr><th>Файл</th><th>Версия и подпись</th><th>SHA-256</th><th>БДУ / CVE</th></tr></thead><tbody>
-        {% for row in control_files %}<tr><td><code>{{ row.path }}</code></td><td>{{ row.version or '—' }} · {{ row.signature or row.status or '—' }}</td><td><code>{{ row.sha256 or '—' }}</code></td>
+        {% for row in control_files %}<tr><td><code>{{ row.path }}</code></td><td>{{ row.version or '—' }}{% if row.signature %} · {{ row.signature }}{% endif %}{% if row.status %} · {{ file_collection_states.get(row.status, '—') }}{% endif %}</td><td><code>{{ row.sha256 or '—' }}</code></td>
           <td>{% for finding in row.findings %}<a href="#{{ anchor(finding) }}">{{ card_heading(finding) }}</a>{% if not loop.last %}<br>{% endif %}{% else %}—{% endfor %}</td></tr>{% endfor %}
       </tbody></table></div>
     </details>{% endif %}

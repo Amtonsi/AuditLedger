@@ -13,7 +13,10 @@ fn invalid(message: &str) -> AuthError {
 
 const LEGACY_SYSTEM_FILES: [&str; 2] = ["System32\\netapi32.dll", "System32\\drivers\\mrxsmb.sys"];
 
-fn normalize_registry_section(section: &mut Value, required: &[&str]) {
+fn normalize_registry_section(section: &mut Value, required: &[&str], legacy_sample: bool) {
+    if !matches!(section["status"].as_str(), Some("collected" | "partial")) {
+        return;
+    }
     let Some(mut value) = section.get("value").and_then(Value::as_object).cloned() else {
         return;
     };
@@ -24,13 +27,15 @@ fn normalize_registry_section(section: &mut Value, required: &[&str]) {
         .collect::<Vec<_>>();
     let known = required.len() - missing.len();
     value.insert("missing".into(), Value::Array(missing));
-    section["status"] = json!(if known == required.len() {
-        "collected"
-    } else if known > 0 {
-        "partial"
-    } else {
-        "unavailable"
-    });
+    let other_flags = required.contains(&"server_sign")
+        && ["smb1", "guest"].iter().any(|key| value.get(*key).is_some_and(Value::is_boolean));
+    if known == 0 && !other_flags {
+        section["status"] = json!("unavailable");
+        section.as_object_mut().unwrap().remove("value");
+        return;
+    }
+    let partial = known < required.len() || (!legacy_sample && section["status"] == "partial");
+    section["status"] = json!(if partial { "partial" } else { "collected" });
     section["value"] = Value::Object(value);
 }
 
@@ -141,13 +146,9 @@ fn normalize_processes(section: &mut Value) {
     section["value"] = Value::Object(value);
 }
 
-fn normalize_offline_sections(document: Value, xp: bool) -> Value {
-    let mut sections = document.as_object().cloned().unwrap_or_default();
-    if let Some(section) = sections.get_mut("system_files") {
-        normalize_system_files(section);
-    }
+fn normalize_registry_flags(sections: &mut Map<String, Value>, xp: bool, legacy_sample: bool) {
     if let Some(section) = sections.get_mut("smb") {
-        normalize_registry_section(section, &["server_sign", "client_sign"]);
+        normalize_registry_section(section, &["server_sign", "client_sign"], legacy_sample);
     }
     if let Some(section) = sections.get_mut("remote_desktop") {
         if xp {
@@ -156,11 +157,19 @@ fn normalize_offline_sections(document: Value, xp: bool) -> Value {
                 value.insert("nla".into(), json!("not_applicable"));
                 section["value"] = Value::Object(value);
             }
-            normalize_registry_section(section, &["enabled"]);
+            normalize_registry_section(section, &["enabled"], legacy_sample);
         } else {
-            normalize_registry_section(section, &["enabled", "nla"]);
+            normalize_registry_section(section, &["enabled", "nla"], legacy_sample);
         }
     }
+}
+
+fn normalize_offline_sections(document: Value, xp: bool) -> Value {
+    let mut sections = document.as_object().cloned().unwrap_or_default();
+    if let Some(section) = sections.get_mut("system_files") {
+        normalize_system_files(section);
+    }
+    normalize_registry_flags(&mut sections, xp, xp);
     if let Some(section) = sections.get_mut("processes") {
         if matches!(section["status"].as_str(), Some("collected" | "partial")) {
             normalize_processes(section);
@@ -596,6 +605,232 @@ fn legacy(document: &Value) -> Result<Value, AuthError> {
     Ok(report)
 }
 
+fn has_rpc_value(section: &Value) -> bool {
+    matches!(section["status"].as_str(), Some("collected" | "partial"))
+        && section["value"].is_object()
+}
+
+fn complete_build_section(sections: &mut Value, report: &Value) {
+    let section = &mut sections["build"];
+    if section["status"] == "unavailable" {
+        return;
+    }
+    // A missing or malformed section does not invalidate the independently
+    // verified build fields. Do not claim a complete measurement in this case.
+    if !has_rpc_value(section) {
+        *section = json!({"status":"partial","value":{}});
+    }
+    let Some(value) = section.get_mut("value").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let fields = [
+        ("version", "release"),
+        ("build", "build"),
+        ("service_pack", "service_pack"),
+        ("revision", "revision"),
+    ];
+    // Never blend two conflicting measurements. A numeric build and its
+    // decimal string are equivalent, but the original field type is retained.
+    let conflict = fields.iter().any(|&(key, source)| {
+        let (Some(seen), Some(top)) = (value.get(key), report.get(source)) else {
+            return false;
+        };
+        !seen.is_null()
+            && seen != top
+            && !(key == "build" && seen.is_u64() && top.as_str() == Some(seen.to_string().as_str()))
+    });
+    if conflict {
+        section["status"] = json!("partial");
+        return;
+    }
+    for (key, source) in fields {
+        if let Some(observed) = report.get(source).filter(|v| !v.is_null() && v.as_str() != Some("")) {
+            value.entry(key).or_insert_with(|| observed.clone());
+        }
+    }
+}
+
+pub(crate) const RPC_SYSTEM_FILES: [&str; 6] = [
+    r"System32\netapi32.dll",
+    r"System32\drivers\mrxsmb.sys",
+    r"System32\wintrust.dll",
+    r"System32\crypt32.dll",
+    r"System32\ntoskrnl.exe",
+    r"System32\ntdll.dll",
+];
+
+fn rpc_file_index(row: &Value) -> Option<usize> {
+    let relative = row["relative_path"].as_str()?;
+    RPC_SYSTEM_FILES
+        .iter()
+        .position(|name| name.eq_ignore_ascii_case(relative))
+}
+
+fn rpc_file_observation(name: &str, rows: Vec<Value>) -> Value {
+    fn bounded(value: &Value, limit: usize) -> Option<&str> {
+        let text = value.as_str()?.trim();
+        (!text.is_empty() && text.chars().count() <= limit && !text.chars().any(char::is_control))
+            .then_some(text)
+    }
+    let mut missing = json!({"relative_path":name, "path":name, "status":"unreported"});
+    let Some(first) = rows.first() else {
+        return missing;
+    };
+    let status = first["status"].as_str().unwrap_or("");
+    let path = bounded(&first["path"], 384).unwrap_or("");
+    let version = bounded(&first["version"], 160);
+    let absolute = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && path.as_bytes()[1..].starts_with(b":\\")
+        && path
+            .to_ascii_lowercase()
+            .ends_with(&format!("\\{}", name.to_ascii_lowercase()));
+    if rows.iter().skip(1).any(|row| row != first)
+        || !matches!(
+            status,
+            "collected" | "absent" | "skipped" | "no_version" | "unavailable" | "unreported"
+        )
+        || !(absolute || (status == "unreported" && path == name))
+        || (status == "collected" && version.is_none())
+    {
+        missing["observations"] = Value::Array(rows);
+        return missing;
+    }
+    // Preserve provider detail (including a row's failure reason) without
+    // treating a version on a failed or absent file as evidence.
+    let mut result = first.clone();
+    result["relative_path"] = json!(name);
+    result["path"] = json!(path);
+    if let Some(fields) = result.as_object_mut() {
+        if status == "collected" {
+            fields.insert("version".into(), json!(version));
+        } else {
+            fields.remove("version");
+        }
+        if !matches!(status, "collected" | "no_version")
+            || !first["size"].as_i64().is_some_and(|n| n >= 0)
+        {
+            fields.remove("size");
+        }
+    }
+    result
+}
+
+fn normalize_rpc_sample(document: &Value, section: &mut Value) {
+    if document["protocol"] != "auditledger-inventory/1"
+        || document["registry_only"] == true
+        || !has_rpc_value(section)
+    {
+        return;
+    }
+    let sample = &mut section["value"];
+    let Some(files) = sample["files"].as_array() else {
+        return;
+    };
+    let mut known = sample["source"] == "WMI:CIM_DataFile" && sample["scope"] == "system_sample";
+    if sample
+        .get("source")
+        .is_some_and(|s| s != "WMI:CIM_DataFile")
+        || sample.get("scope").is_some_and(|s| s != "system_sample")
+        || sample
+            .get("additional_observations")
+            .is_some_and(|s| !s.is_array())
+    {
+        return;
+    }
+    // RPC v1 does not echo the plan. Never overwrite an explicit different
+    // plan, or infer the provider from an unlabelled, empty file table.
+    for source in [document, &*sample] {
+        for field in ["system_file_plan", "expected"] {
+            if let Some(plan) = source.get(field) {
+                if plan != &json!(RPC_SYSTEM_FILES) {
+                    return;
+                }
+                known = true;
+            }
+        }
+    }
+    if !known && !files.iter().any(|row| rpc_file_index(row).is_some()) {
+        return;
+    }
+    let mut groups: [Vec<Value>; RPC_SYSTEM_FILES.len()] = std::array::from_fn(|_| Vec::new());
+    let mut extra = Vec::new();
+    let Value::Array(files) = sample["files"].take() else {
+        return;
+    };
+    for row in files.into_iter().filter(Value::is_object) {
+        match rpc_file_index(&row) {
+            Some(index) => groups[index].push(row),
+            None => extra.push(row),
+        }
+    }
+    // Receipts count files.len() as requested. Unplanned evidence belongs
+    // alongside the sample so that it cannot inflate the request count.
+    if !extra.is_empty() {
+        if let Some(saved) = sample["additional_observations"].as_array_mut() {
+            saved.extend(extra);
+        } else {
+            sample["additional_observations"] = Value::Array(extra);
+        }
+    }
+    sample["files"] = Value::Array(
+        RPC_SYSTEM_FILES
+            .into_iter()
+            .zip(groups)
+            .map(|(name, rows)| rpc_file_observation(name, rows))
+            .collect(),
+    );
+    sample["scope"] = json!("system_sample");
+    section["status"] = json!("partial");
+}
+
+fn rpc_audit_sections(document: &Value, report: &Value) -> Value {
+    let mut supplied = document["rpc_sections"].clone();
+    let platform = windows_platform::from_report(report);
+    let role = platform
+        .as_ref()
+        .map(|item| item.role.as_str())
+        .unwrap_or("unknown");
+    if platform.is_some() {
+        complete_build_section(&mut supplied, report);
+        let accounts = &supplied["local_accounts"];
+        if role == "domain_controller"
+            && !has_rpc_value(accounts)
+            && !matches!(
+                accounts["status"].as_str(),
+                Some("unavailable" | "not_applicable")
+            )
+        {
+            supplied["local_accounts"] = json!({"status":"not_applicable"});
+        }
+    }
+    if let Some(sample) = supplied.get_mut("system_files") {
+        normalize_rpc_sample(document, sample);
+    }
+    if let Some(sections) = supplied.as_object_mut() {
+        normalize_registry_flags(sections, platform.as_ref().is_some_and(|p| p.major < 6), false);
+    }
+    windows_audit::normalize_rpc_tables(&mut supplied);
+    if let Some(processes) = supplied.get_mut("processes") {
+        let status = processes["status"].as_str();
+        if matches!(status, Some("partial" | "collected")) {
+            if processes["value"]
+                .get("total")
+                .is_some_and(|total| !total.is_u64())
+            {
+                processes["status"] = json!("partial");
+                processes["value"]["enumeration"] = json!("partial");
+            } else {
+                let partial = status == Some("partial");
+                normalize_processes(processes);
+                if partial {
+                    processes["status"] = json!("partial");
+                }
+            }
+        }
+    }
+    windows_audit::complete(&supplied, role, platform.as_ref())
+}
+
 pub(crate) fn parse_rpc(
     document: &Value,
     asset: &str,
@@ -617,17 +852,26 @@ pub(crate) fn parse_rpc(
         return Err(invalid("Имя Windows в снимке не соответствует источнику."));
     }
     report["node_identity"] = identity;
-    let role = report["role"].as_str().unwrap_or("unknown");
-    let platform = windows_platform::from_report(&report);
-    let sections = windows_audit::complete(&document["rpc_sections"], role, platform.as_ref());
+    let sections = rpc_audit_sections(document, &report);
+    let warnings = report["warnings"]
+        .as_array_mut()
+        .ok_or_else(|| invalid("Некорректные предупреждения Windows."))?;
+    // An explicitly unreadable list is not the same as an observed empty list.
+    for (field, warning) in [
+        ("updates", "updates_unavailable"),
+        ("software", "software_unavailable"),
+    ] {
+        if document.get(field).is_some_and(|rows| !rows.is_array())
+            && !warnings.iter().any(|row| row.as_str() == Some(warning))
+        {
+            warnings.push(json!(warning));
+        }
+    }
     if sections.as_object().is_some_and(|rows| {
         rows.values()
             .any(|row| matches!(row["status"].as_str(), Some("partial" | "unavailable")))
     }) {
-        report["warnings"]
-            .as_array_mut()
-            .ok_or_else(|| invalid("Некорректные предупреждения Windows."))?
-            .push(json!("windows_audit_incomplete"));
+        warnings.push(json!("windows_audit_incomplete"));
     }
     report["audit"] = json!({"sections": sections, "ports": windows_audit::ports(&sections, asset), "findings": windows_audit::findings(&sections)});
     Ok(report)
@@ -665,13 +909,16 @@ pub(crate) fn parse(
         .as_str()
         .unwrap_or("unknown")
         .to_owned();
-    let supplied_sections =
+    let mut supplied_sections =
         if document.get("format").and_then(Value::as_str) == Some("auditledger-windows-legacy/1") {
             report["_legacy_sections"].clone()
         } else {
             report["_sections"].clone()
         };
     let platform = windows_platform::from_report(&report);
+    if platform.is_some() && document["format"] == "auditledger-windows-offline/1" {
+        complete_build_section(&mut supplied_sections, &report);
+    }
     let sections = windows_audit::complete(&supplied_sections, &role, platform.as_ref());
     if sections.as_object().is_some_and(|rows| {
         rows.values()
@@ -1193,6 +1440,379 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn paired_windows_fixture() -> (Value, Value) {
+        let doc: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/windows_inventory_equivalence.json"
+        )).unwrap();
+        let mut rpc = doc["inventory"].clone();
+        rpc["protocol"] = json!("auditledger-inventory/1");
+        rpc["rpc_sections"] = doc["sections"].clone();
+        for key in ["dns_name", "netbios_name"] {
+            rpc[key] = doc[key].clone();
+        }
+        (doc, rpc)
+    }
+
+    #[test]
+    fn paired_agent_and_rpc_preserve_all_supplied_sections_and_receipts() {
+        let (doc, rpc) = paired_windows_fixture();
+        let mut offline = super::parse(&serde_json::to_vec(&doc).unwrap(), "192.0.2.44", Some("QA-WIN11"), None, None).unwrap();
+        let agentless = super::parse_rpc(&rpc, "192.0.2.44", Some("QA-WIN11")).unwrap();
+        let input = doc["sections"].as_object().unwrap();
+        assert_eq!(input.len(), 17);
+        let mut receipt = crate::inventory::inventory_receipt(&offline, "offline");
+        let other = crate::inventory::inventory_receipt(&agentless, "rpc");
+        for (name, source) in input {
+            assert_eq!(offline["audit"]["sections"][name], agentless["audit"]["sections"][name], "{name}");
+            assert_eq!(receipt["sections"][name], source["status"], "{name}");
+        }
+        assert_eq!(receipt["system_files"]["requested"], 6);
+        assert_eq!(receipt["transport"], "offline");
+        assert_eq!(other["transport"], "rpc");
+        receipt["transport"] = json!("rpc");
+        assert_eq!(receipt, other);
+        assert_eq!(offline["collector"], doc["format"]);
+        offline.as_object_mut().unwrap().remove("collector");
+        assert_eq!(offline, agentless);
+    }
+
+    #[test]
+    fn rpc_does_not_fill_gaps_from_a_different_collector_or_upgrade_a_partial() {
+        let (_, mut input) = paired_windows_fixture();
+        input["rpc_sections"].as_object_mut().unwrap().remove("hardware");
+        input["rpc_sections"]["remote_desktop"] = json!({"status":"partial","value":{"enabled":false,"nla":false}});
+        input["rpc_sections"]["smb"] = json!({"status":"collected","value":{"guest":false}});
+        let sections = rpc_sections(&input);
+        assert_eq!(sections["hardware"]["status"], "unavailable");
+        assert_eq!(sections["remote_desktop"]["status"], "partial");
+        assert_eq!(sections["remote_desktop"]["value"]["missing"], json!([]));
+        assert_eq!(sections["smb"]["status"], "partial");
+        assert_eq!(sections["smb"]["value"]["guest"], false);
+        input["rpc_sections"]["smb"]["value"] = json!({});
+        assert_eq!(rpc_sections(&input)["smb"]["status"], "unavailable");
+    }
+
+    fn rpc_fixture() -> Value {
+        let mut document = modern()["inventory"].clone();
+        document["service_pack"] = json!(0);
+        document["rpc_sections"] = json!({});
+        document
+    }
+
+    fn rpc_sections(document: &Value) -> Value {
+        super::parse_rpc(document, "192.0.2.10", None).unwrap()["audit"]["sections"].clone()
+    }
+
+    #[test]
+    fn rpc_system_files_keep_observations_without_inflating_requests() {
+        let mut data = rpc_fixture();
+        let names = super::RPC_SYSTEM_FILES;
+        data["protocol"] = json!("auditledger-inventory/1");
+        let row = |i: usize, status: &str| {
+            json!({
+                "relative_path":names[i], "path":format!(r"C:\Windows\{}",names[i]),
+                "status":status, "version":"10.0.1.2", "size":1024
+            })
+        };
+        let mut failed = row(2, "unavailable");
+        failed["reason"] = json!("access_denied");
+        let extra = json!({"relative_path":"other.dll","status":"skipped"});
+        data["rpc_sections"]["system_files"] = json!({"status":"collected","reason":"timeout","value":{
+            "folders":[{"path":"example"}],
+            "files":[row(0,"collected"),row(0,"collected"),row(1,"absent"),failed,
+                row(3,"skipped"),row(4,"collected"),row(4,"absent"),extra]
+        }});
+        let report = super::parse_rpc(&data, "192.0.2.10", None).unwrap();
+        let receipt = crate::inventory::inventory_receipt(&report, "rpc");
+        assert_eq!(
+            receipt["system_files"],
+            json!({
+                "requested":6, "outcomes":{"collected":1,"absent":1,"unavailable":1,"skipped":1,"unreported":2}
+            })
+        );
+        let section = &report["audit"]["sections"]["system_files"];
+        let value = &section["value"];
+        assert_eq!(section["status"], "partial");
+        assert_eq!(section["reason"], "timeout");
+        assert_eq!(value["scope"], "system_sample");
+        assert!(value.get("source").is_none());
+        assert_eq!(value["folders"][0]["path"], "example");
+        assert_eq!(value["additional_observations"], json!([extra]));
+        let files = value["files"].as_array().unwrap();
+        assert_eq!(files.len(), names.len());
+        for (i, status) in [
+            "collected",
+            "absent",
+            "unavailable",
+            "skipped",
+            "unreported",
+            "unreported",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(files[i]["relative_path"], names[i]);
+            assert_eq!(files[i]["status"], status);
+            assert_eq!(files[i].get("version").is_some(), i == 0);
+            assert_eq!(files[i].get("size").is_some(), i == 0);
+        }
+        assert_eq!(files[0], row(0, "collected"));
+        assert_eq!(files[2]["reason"], "access_denied");
+        assert_eq!(
+            files[4]["observations"],
+            json!([row(4, "collected"), row(4, "absent")])
+        );
+        assert_eq!(
+            files[5],
+            json!({"status":"unreported","relative_path":names[5],"path":names[5]})
+        );
+        data["rpc_sections"]["system_files"] = section.clone();
+        assert_eq!(rpc_sections(&data)["system_files"], *section);
+    }
+
+    #[test]
+    fn rpc_does_not_guess_file_plans_or_suppress_unavailability() {
+        let mut data = rpc_fixture();
+        let sample = json!({"scope":"system_sample","source":"WMI:CIM_DataFile","files":[]});
+        let key = "system_files";
+        data["rpc_sections"][key] = json!({"status":"partial","value":sample});
+        assert_eq!(rpc_sections(&data)[key]["value"], sample);
+        data["protocol"] = json!("auditledger-inventory/1");
+        let sections = rpc_sections(&data);
+        let files = sections[key]["value"]["files"].as_array().unwrap();
+        assert_eq!(files.len(), 6);
+        assert!(files.iter().all(|row| row["status"] == "unreported"));
+        for sample in [
+            json!({"files":[]}),
+            json!({"scope":"system_sample","source":"other","files":[]}),
+            json!({"scope":"other","source":"WMI:CIM_DataFile","files":[]}),
+            json!({"scope":"system_sample","source":"WMI:CIM_DataFile","expected":["other"],"files":[]}),
+            json!({"scope":"system_sample","source":"WMI:CIM_DataFile"}),
+        ] {
+            data["rpc_sections"][key]["value"] = sample.clone();
+            assert_eq!(rpc_sections(&data)[key]["value"], sample);
+        }
+        data["rpc_sections"][key]["value"] = sample.clone();
+        data["system_file_plan"] = json!([]);
+        assert_eq!(rpc_sections(&data)[key]["value"], sample);
+        data["system_file_plan"] = json!(super::RPC_SYSTEM_FILES);
+        data["registry_only"] = json!(true);
+        assert_eq!(rpc_sections(&data)[key]["value"], sample);
+        data["registry_only"] = json!(false);
+        let error = json!({"status":"unavailable","reason":"access_denied"});
+        data["rpc_sections"][key] = error.clone();
+        assert_eq!(rpc_sections(&data)[key], error);
+    }
+
+    #[test]
+    fn rpc_invalid_file_metadata_cannot_claim_a_present_or_absent_file() {
+        let names = super::RPC_SYSTEM_FILES;
+        let mut data = rpc_fixture();
+        data["protocol"] = json!("auditledger-inventory/1");
+        data["system_file_plan"] = json!(names);
+        data["rpc_sections"]["system_files"] = json!({"status":"partial","value":{"files":[
+            {"relative_path":names[0],"path":"wrong","status":"absent"},
+            {"relative_path":names[1],"path":format!(r"D:\Win\{}",names[1]),"status":"collected","version":" "},
+            {"relative_path":names[2],"path":format!(r"D:\Win\{}",names[2]),"status":"no_version","size":0},
+            {"relative_path":names[3],"path":format!(r"D:\Win\{}",names[3]),"status":"no_version","size":false},
+            {"relative_path":names[4],"path":format!(r"D:\Win\{}",names[4]),"status":"invalid"},
+            {"relative_path":names[5].to_ascii_uppercase(),"path":format!(r"D:\Win\{}",names[5]),"status":"no_version","size":9223372036854775808_u64}
+        ]}});
+        let sections = rpc_sections(&data);
+        let files = &sections["system_files"]["value"]["files"];
+        for i in [0usize, 1, 4] {
+            assert_eq!(files[i]["status"], "unreported");
+            assert_eq!(
+                files[i]["observations"][0],
+                data["rpc_sections"]["system_files"]["value"]["files"][i]
+            );
+        }
+        assert_eq!(files[2]["size"], 0);
+        for i in [3usize, 5] {
+            assert_eq!(files[i]["status"], "no_version");
+            assert!(files[i].get("size").is_none());
+        }
+    }
+
+    #[test]
+    fn rpc_build_preserves_zeroes_and_does_not_merge_conflicting_measurements() {
+        let mut data = rpc_fixture();
+        data["revision"] = json!(0);
+        let expected =
+            json!({"version":"10.0.19045", "build":"19045", "service_pack":0, "revision":0});
+        assert_eq!(
+            rpc_sections(&data)["build"],
+            json!({"status":"partial","value":expected})
+        );
+
+        data["rpc_sections"]["build"] = json!({"status":"collected","value":null});
+        assert_eq!(
+            rpc_sections(&data)["build"],
+            json!({"status":"partial","value":expected})
+        );
+        data["rpc_sections"]["build"] = json!({"status":"partial","value":{"build":19045}});
+        let before = data.clone();
+        let build = &rpc_sections(&data)["build"];
+        assert_eq!(data, before);
+        assert_eq!(build["status"], "partial");
+        assert_eq!(build["value"]["build"], 19045);
+        assert_eq!(build["value"]["service_pack"], 0);
+        assert_eq!(build["value"]["revision"], 0);
+
+        for conflict in [
+            json!({"build":"19044"}),
+            json!({"version":"10.0.19044"}),
+            json!({"service_pack":false}),
+            json!({"revision":1}),
+        ] {
+            data["rpc_sections"]["build"] = json!({"status":"collected","value":conflict});
+            assert_eq!(
+                rpc_sections(&data)["build"],
+                json!({"status":"partial","value":conflict})
+            );
+        }
+        data["rpc_sections"]["build"] = json!({"status":"partial","value":{"service_pack":null}});
+        assert_eq!(
+            rpc_sections(&data)["build"]["value"].get("service_pack"),
+            Some(&Value::Null)
+        );
+        data["rpc_sections"]["build"] = json!({"status":"unavailable","reason":"access_denied"});
+        assert_eq!(rpc_sections(&data)["build"], data["rpc_sections"]["build"]);
+        data["rpc_sections"] = json!({});
+        data["build"] = json!("12345");
+        assert_eq!(
+            rpc_sections(&data)["build"],
+            json!({"status":"unavailable"})
+        );
+    }
+
+    #[test]
+    fn rpc_only_marks_absent_local_accounts_inapplicable_for_verified_controllers() {
+        let mut data = rpc_fixture();
+        data["os"] = json!("Microsoft Windows Server 2019 Standard");
+        data["release"] = json!("10.0.17763");
+        data["build"] = json!("17763");
+        data["role"] = json!("server");
+        data["product_type"] = json!(2);
+        assert_eq!(
+            rpc_sections(&data)["local_accounts"]["status"],
+            "not_applicable"
+        );
+        for supplied in [
+            json!({"status":"not_applicable"}),
+            json!({"status":"unavailable","reason":"access_denied"}),
+            json!({"status":"partial","value":{"accounts":[]}}),
+        ] {
+            data["rpc_sections"]["local_accounts"] = supplied.clone();
+            assert_eq!(rpc_sections(&data)["local_accounts"], supplied);
+        }
+        data["rpc_sections"]["local_accounts"] = json!({"status":"not_applicable"});
+        data["product_type"] = json!(3);
+        assert_eq!(
+            rpc_sections(&data)["local_accounts"]["status"],
+            "unavailable"
+        );
+        data["product_type"] = json!(2);
+        data["build"] = json!("12345");
+        assert_eq!(
+            rpc_sections(&data)["local_accounts"]["status"],
+            "unavailable"
+        );
+    }
+
+    #[test]
+    fn rpc_distinguishes_malformed_missing_and_empty_top_level_lists() {
+        for (field, warning) in [
+            ("updates", "updates_unavailable"),
+            ("software", "software_unavailable"),
+        ] {
+            for (rows, expected) in [
+                (None, 0),
+                (Some(json!([])), 0),
+                (Some(Value::Null), 1),
+                (Some(json!("damaged")), 1),
+                (Some(json!({})), 1),
+            ] {
+                let mut data = rpc_fixture();
+                data.as_object_mut().unwrap().remove(field);
+                if let Some(value) = rows {
+                    if value.is_object() {
+                        data["warnings"] = json!([warning]);
+                    }
+                    data[field] = value;
+                }
+                let report = super::parse_rpc(&data, "192.0.2.10", None).unwrap();
+                assert_eq!(report[field], json!([]));
+                let occurrences = report["warnings"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row.as_str() == Some(warning))
+                    .count();
+                assert_eq!(occurrences, expected, "{field}");
+            }
+        }
+    }
+
+    #[test]
+    fn rpc_process_paths_keep_original_scope_and_enumeration_gaps() {
+        let mut data = rpc_fixture();
+        data["rpc_sections"]["processes"] = json!({
+            "status":"collected", "value":{"total":3,"entries":[
+                {"pid":0,"path":""},{"pid":4,"path":""},{"pid":99,"path":null}
+            ]}
+        });
+        let rows = &rpc_sections(&data)["processes"];
+        assert_eq!(rows["status"], "partial");
+        assert_eq!(rows["value"]["enumeration"], "complete");
+        assert_eq!(
+            rows["value"]["executable_path_not_applicable"],
+            json!([0, 4])
+        );
+        assert_eq!(rows["value"]["missing_executable_path"], json!([99]));
+        data["rpc_sections"]["processes"] = json!({
+            "status":"partial","value":{"total":1,"entries":[{"pid":4,"path":""}]}
+        });
+        assert_eq!(rpc_sections(&data)["processes"]["status"], "partial");
+        data["rpc_sections"]["processes"] = json!({
+            "status":"collected","value":{"total":1,"entries":[null,{"pid":4,"path":""}]}
+        });
+        let rows = &rpc_sections(&data)["processes"];
+        assert_eq!(rows["status"], "partial");
+        assert_eq!(rows["value"]["enumeration"], "partial");
+        assert_eq!(rows["value"]["entries"].as_array().unwrap().len(), 1);
+        for (supplied, expected) in [
+            (json!({"total":3}), json!({"total":3})),
+            (
+                json!({"total":3, "entries":null}),
+                json!({
+                    "total":3, "entries":[], "enumeration":"partial",
+                    "missing_executable_path":[], "executable_path_not_applicable":[]
+                }),
+            ),
+        ] {
+            data["rpc_sections"]["processes"] = json!({"status":"collected","value":supplied});
+            assert_eq!(
+                rpc_sections(&data)["processes"],
+                json!({"status":"partial","value":expected})
+            );
+        }
+        for invalid in [Value::Null, json!(true), json!(-1), json!("1")] {
+            data["rpc_sections"]["processes"] = json!({
+                "status":"collected","value":{"total":invalid,"entries":[{"pid":4}]}
+            });
+            let rows = &rpc_sections(&data)["processes"];
+            assert_eq!(rows["status"], "partial");
+            assert_eq!(rows["value"]["enumeration"], "partial");
+        }
+        data["rpc_sections"]["processes"] = json!({
+            "status":"collected","value":{"entries":[null,{"pid":4}]}
+        });
+        let rows = &rpc_sections(&data)["processes"];
+        assert_eq!(rows["status"], "partial");
+        assert_eq!(rows["value"], json!({"entries":[{"pid":4}]}));
     }
 
     #[test]

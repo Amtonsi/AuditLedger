@@ -151,10 +151,10 @@
   </details>
   {% endif %}
   {% set files = audit.sections.get('system_files', {}).get('value', {}) %}
-  {% if files.scope == 'system_sample' %}
+  {% if files.scope == 'system_sample' and audit.sections.system_files.status not in ("unavailable", "not_applicable") %}
   <details>
-    <summary>Системные файлы · {{ files.files | selectattr('status', 'equalto', 'collected') | list | length }} версий из {{ files.files | length }}</summary>
-    <p>Источник WMI. Список показывает выбранные системные файлы.</p>
+    <summary>Системные файлы · версий получено {{ files.files | selectattr('status', 'equalto', 'collected') | list | length }} из {{ files.files | length }}</summary>
+    <p>{% if files.source == 'WMI:CIM_DataFile' %}Источник WMI. {% endif %}Список показывает выбранные системные файлы.</p>
     <div class="scroll" role="region" aria-label="Контрольные системные файлы" tabindex="0"><table>
       <thead><tr><th scope="col">Файл</th><th scope="col">Статус сбора</th><th scope="col">Версия</th></tr></thead>
       <tbody>{% for file in files.files %}
@@ -187,15 +187,16 @@
     {% endfor %}
   </details>
   {% endif %}
-  {% if audit.sections.get("password_policy", {}).status == "collected" %}
+  {% from "managed_audit_export.html" import policy_rows %}
+  {% set policy = audit.sections.get("password_policy", {}) %}
+  {% set policy_content = policy_rows(policy, password_fields, false) %}
+  {% if policy_content | trim %}
   <details>
-    <summary>Парольная политика и блокировка</summary>
-    <dl class="metadata">{% for key, label in password_fields.items() %}
-      <dt>{{ label }}</dt><dd>{{ audit.sections.password_policy.value["values"].get(key, "—") }}</dd>
-    {% endfor %}</dl>
+    <summary>Парольная политика и блокировка{% if policy.status == "partial" %} · Собрано частично{% endif %}</summary>
+    <dl class="metadata">{{ policy_content }}</dl>
   </details>
   {% endif %}
-  {% if audit.sections.get("local_accounts", {}).value is defined %}
+  {% if audit.sections.get("local_accounts", {}).value is defined and audit.sections.local_accounts.status not in ("unavailable", "not_applicable") %}
   {% set local_accounts = audit.sections.local_accounts.value.accounts %}
   <details>
     <summary>Локальные учётные записи · {{ local_accounts | length }}</summary>
@@ -241,6 +242,7 @@
         {{ software_coverage_labels[item.status] }}{% if item.status in ("complete", "partial") %} · записей {{ item.records }}{% endif %}
         {% if item.profiles is defined %} · профилей {{ item.profiles }}, не прочитано {{ item.profiles_unloaded }}{% endif %}
         {% if item.profiles_offline_read %} · прочитано из выгруженных профилей {{ item.profiles_offline_read }}{% endif %}
+        {% if source == "appx" and item.scope == "current-user" %} · Только текущий пользователь{% endif %}
         {% if item.scope == "drive_roots" %} · проверены только корни дисков{% endif %}
         {% if item.scope == "wmi_directories" %} · корни и отдельные системные каталоги
           {% for directory in item.directories %}<br><code>{{ directory.path }}</code> · {{ {"collected": "Прочитан", "partial": "Частично", "unavailable": "Недоступен", "skipped": "Пропущен"}[directory.status] }} · записей {{ directory.records }}{% endfor %}{% endif %}

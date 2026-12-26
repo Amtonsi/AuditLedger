@@ -6,7 +6,7 @@ from urllib.parse import urlencode
 
 from jinja2 import Environment, PackageLoader, select_autoescape
 
-from auditledger import managed_audit_report, managed_inventory, snapshot_supplement
+from auditledger import managed_audit_report, managed_inventory, snapshot_supplement, windows_audit
 
 
 def snapshot():
@@ -240,3 +240,141 @@ class SnapshotUiTests(TestCase):
         report["warnings"] = []
         for render in (card, managed_audit_report.render_html):
             self.assertEqual(SnapshotPage(render(saved)).sections, 0)
+
+    def test_partial_policy_preserves_explicit_zero_and_hides_missing_values(self):
+        saved = snapshot()
+        report = saved["report"]
+        report["collection"]["transport"] = "rpc"
+        policy = {"status": "partial", "value": {"values": {
+            "LockoutBadCount": 0, "MinimumPasswordLength": 12, "PasswordHistorySize": None,
+        }}}
+        report["audit"]["sections"]["password_policy"] = policy
+        report["collection"]["sections"]["password_policy"] = "partial"
+        html = card(saved, password_fields=windows_audit.PASSWORD_FIELDS)
+        for fact in ("Парольная политика и блокировка · Собрано частично",
+                     "Порог блокировки, попыток</dt><dd>0</dd>",
+                     "Минимальная длина, символов</dt><dd>12</dd>",
+                     "История паролей, записей</dt><dd>—</dd>"):
+            self.assertIn(fact, html)
+        policy["value"]["values"]["UnknownProperty"] = "UNLISTED_POLICY"
+        exported = managed_audit_report.render_html(saved)
+        self.assertNotIn("UNLISTED_POLICY", exported)
+        self.assertIn("LockoutBadCount</td><td>0</td>", exported)
+        self.assertIn("PasswordHistorySize</td><td>—</td>", exported)
+        for status, value in (("partial", {}), ("partial", {"values": {}}),
+                              ("partial", {"values": {"PasswordHistorySize": None}}),
+                              ("partial", {"values": {"ExampleOnly": 1}}),
+                              ("unavailable", {"values": {"MinimumPasswordLength": 8}})):
+            policy.update(status=status, value=value)
+            report["collection"]["sections"]["password_policy"] = status
+            self.assertNotIn("Парольная политика и блокировка", card(saved, password_fields=windows_audit.PASSWORD_FIELDS))
+            self.assertNotIn("MinimumPasswordLength</td>", managed_audit_report.render_html(saved))
+        policy.update(status="collected", value={"values": {"MinimumPasswordLength": 12}})
+        report["collection"]["sections"]["password_policy"] = "collected"
+        self.assertIn("Парольная политика и блокировка</summary>", card(saved, password_fields=windows_audit.PASSWORD_FIELDS))
+
+    def test_system_file_card_does_not_invent_wmi_source_for_signed_sample(self):
+        saved = snapshot()
+        files = {"scope": "system_sample", "files": [
+            {"path": "file-a", "status": "collected", "version": "1", "signature": "Verified<Example>"},
+            {"path": "file-b", "status": "absent"}, {"path": "file-c", "status": "no_version"},
+            {"path": "file-d", "status": "unreported"}]}
+        saved["report"]["audit"]["sections"]["system_files"] = {"status": "partial", "value": files}
+        for source in ("", "WMI:CIM_DataFile"):
+            with self.subTest(source=source):
+                files["source"] = source
+                html = card(saved, file_collection_states=windows_audit.FILE_COLLECTION_STATES)
+                self.assertEqual("Источник WMI" in html, bool(source))
+                exported = managed_audit_report.render_html(saved)
+                self.assertIn("Verified&lt;Example&gt;", exported)
+                for text in ("Файл не найден", "Файл без версии", "Нет результата запроса"):
+                    self.assertIn(text, html)
+                    self.assertIn(text, exported)
+                self.assertNotIn(" · unreported", exported)
+        saved["report"]["audit"]["sections"]["system_files"]["status"] = "unavailable"
+        self.assertNotIn("file-a", card(saved, file_collection_states=windows_audit.FILE_COLLECTION_STATES))
+        self.assertNotIn("file-a", managed_audit_report.render_html(saved))
+
+    def test_agentless_coverage_keeps_unlisted_sections_and_partial_counts(self):
+        saved = snapshot()
+        report = saved["report"]
+        report["collection"]["transport"] = "winrm"
+        sections = report["audit"]["sections"]
+        sections.update({
+            "hardware": {"status": "partial", "value": {"processors": [{}], "interfaces": []}},
+            "services": {"status": "partial", "reason": "timeout",
+                         "value": {"entries": [{"name": "example"}], "scope": "registry_sample"}},
+            "processes": {"status": "partial", "value": {"total": 4, "entries": [
+                {"pid": 17, "name": "process", "path_status": "collected"},
+                {"pid": 4, "name": "system", "path_status": "not_applicable"},
+                {"pid": 12, "name": "example", "path_status": "unavailable"}]}},
+        })
+        before = str(report)
+        for render in (card, managed_audit_report.render_html):
+            with self.subTest(renderer=render.__name__):
+                html = render(saved)
+                for text in ("WinRM HTTPS · Собрано частично", "Процессоры · 1", "Интерфейсы · 0",
+                             "Истекло время чтения", "Список из реестра", "Службы · 1",
+                             "Процессы · 3 из 4", "Путь доступен · 1", "Путь недоступен · 1", "Путь неприменим · 1"):
+                    self.assertIn(text, html)
+                self.assertNotIn("Диски · 0", html)
+        self.assertEqual(str(report), before)
+
+    def test_secondary_registry_keeps_own_status_without_promoting_overall_result(self):
+        saved = snapshot()
+        report = saved["report"]
+        report["collection"] = {"transport": "winrm", "sections": {"software.registry": "partial"}}
+        report["wmi_registry"] = {"used": True, "original": "partial", "status": "complete"}
+        for expected in ("WMI/RPC · Собрано", "WMI/RPC · Собрано частично"):
+            rows = snapshot_supplement.coverage_rows(report, "offline")
+            row = next(row for row in rows if len(row["observations"]) == 2)
+            self.assertEqual(row["status"], "Собрано частично")
+            self.assertEqual(row["observations"], ["WinRM HTTPS · Собрано частично", expected])
+            report["wmi_registry"].pop("status", None)
+
+    def test_current_user_software_sources_are_labelled_and_not_promoted(self):
+        raw = {"msi": {"status": "partial", "records": 2, "errors": 1, "native_status": 5,
+                       "failed_operation": "MsiEnumProductsExW", "fallback": "MsiEnumProductsExW",
+                       "scope": "machine/current-user"},
+               "appx": {"status": "partial", "records": 7, "errors": 1, "scope": "current-user"}}
+        saved = snapshot()
+        report = saved["report"]
+        report.pop("collection")
+        report["software_coverage"] = managed_inventory.windows_coverage(raw)
+        for key in raw:
+            self.assertEqual(report["software_coverage"][key], raw[key])
+        for render in (card, managed_audit_report.render_html):
+            html = render(saved)
+            for text in ("MsiEnumProductsExW", "Код Windows · 5", "компьютер и текущий пользователь",
+                         "Только текущий пользователь"):
+                self.assertIn(text, html)
+
+    def test_com_msi_user_scope_cannot_claim_complete_coverage(self):
+        row = {"status": "complete", "records": 2, "scope": "machine/current-user",
+               "fallback": "Installer.ProductsEx", "failed_operation": "ProductsEx", "hresult": -2147467259}
+        saved = snapshot()
+        report = saved["report"]
+        report.pop("collection")
+        report["software_coverage"] = managed_inventory.windows_coverage({"msi": row})
+        self.assertEqual(report["software_coverage"]["msi"], {**row, "status": "partial"})
+        for render in (card, managed_audit_report.render_html):
+            html = render(saved)
+            for text in ("Операция с ошибкой · ProductsEx", "HRESULT · -2147467259",
+                         "компьютер и текущий пользователь"):
+                self.assertIn(text, html)
+
+    def test_native_reason_and_code_are_shown_only_for_allowed_unavailable_observations(self):
+        saved = snapshot()
+        section = {"status": "unavailable", "reason": "secure_boot_variable", "code": 5}
+        saved["report"]["audit"]["sections"]["secure_boot"] = section
+        for render in (card, managed_audit_report.render_html):
+            html = render(saved)
+            self.assertIn("Не удалось прочитать переменную Secure Boot", html)
+            self.assertIn("Код Windows · 5", html)
+        for change in ({"code": True}, {"code": -2147483649}, {"code": 4294967296},
+                       {"code": "PRIVATE_NATIVE_ERROR"}, {"reason": "PRIVATE_NATIVE_ERROR"}, {"status": "collected"}):
+            with self.subTest(case=change):
+                saved["report"]["audit"]["sections"]["secure_boot"] = {**section, **change}
+                html = card(saved)
+                self.assertNotIn("PRIVATE_NATIVE_ERROR", html)
+                self.assertNotIn("Код Windows ·", html)

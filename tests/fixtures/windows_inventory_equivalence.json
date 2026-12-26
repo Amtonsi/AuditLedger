@@ -1,0 +1,127 @@
+{
+  "format": "auditledger-windows-offline/1",
+  "platform": "windows",
+  "dns_name": "qa-win11.example.invalid",
+  "netbios_name": "QA-WIN11",
+  "inventory": {
+    "platform": "windows",
+    "host": "QA-WIN11",
+    "os": "Microsoft Windows 11 Pro",
+    "os_source": "wmi",
+    "release": "10.0.22631",
+    "build": "22631",
+    "revision": 0,
+    "service_pack": 0,
+    "architecture": "x64",
+    "display_version": "23H2",
+    "installation_type": "Client",
+    "product_type": 1,
+    "role": "workstation",
+    "manager": "registry",
+    "updates": ["KB5000002", "KB5000001"],
+    "warnings": [],
+    "registry_facts": {
+      "HKEY_LOCAL_MACHINE\\SOFTWARE\\Example\\Inventory!Counter": [
+        {"windows_view": "32_bit", "status": "absent"},
+        {"windows_view": "64_bit", "status": "complete", "type": "reg_dword", "value": "0"}
+      ]
+    },
+    "software_coverage": {
+      "registry": {"status": "complete", "records": 1, "errors": 0, "capabilities": ["install_location"]},
+      "user_registry": {"status": "complete", "records": 1, "profiles": 1, "profiles_unloaded": 0},
+      "msi": {"status": "partial", "records": 1, "errors": 1, "stage": "ProductsEx",
+              "failed_operation": "Enumerator", "hresult": -2147024891,
+              "fallback": "Installer.Products", "scope": "machine/current-user"},
+      "appx": {"status": "complete", "records": 1, "profiles": 1, "errors": 0},
+      "services": {"status": "complete", "records": 1, "errors": 0},
+      "files": {"status": "complete", "records": 1, "errors": 0, "roots": ["C:\\Example"],
+                "scope": "drive_roots", "access_denied": 0}
+    },
+    "software": [
+      {"name": "Example Suite", "version": "1.0", "vendor": "Example", "source": "registry",
+       "reference": "HKLM\\Software\\Example\\Suite", "registry_view": 64, "install_location": "C:\\Example"},
+      {"name": "Example Suite", "version": "1.1", "vendor": "Example", "source": "user_registry",
+       "reference": "HKCU\\Software\\Example\\Suite", "registry_view": 32, "scope": "user"},
+      {"name": "Example Suite", "version": "1.0", "vendor": "Example", "source": "msi",
+       "reference": "{00000000-0000-0000-0000-000000000001}", "scope": "machine"},
+      {"name": "Example.Viewer", "version": "2.0.0.0", "vendor": "Example", "source": "appx",
+       "reference": "Example.Viewer_2.0.0.0_x64__example", "architecture": "x64", "registrations": 1, "framework": false},
+      {"name": "Example Service", "version": "1.0", "vendor": "Example", "source": "services",
+       "reference": "ExampleSvc", "value": "C:\\Example\\example.exe"},
+      {"name": "Example Binary", "version": "1.0", "vendor": "Example", "source": "files",
+       "reference": "C:\\Example\\example.exe", "architecture": "x64", "file_version": "1.0.0.0", "product_version": "1.0"}
+    ]
+  },
+  "sections": {
+    "build": {"status": "collected", "value": {
+      "edition": "Professional", "display_version": "23H2", "build": 22631, "revision": 0,
+      "kernel": "10.0.22631.0", "boot": "2025-01-01T00:00:00Z"
+    }},
+    "servicing": {"status": "collected", "value": {
+      "packages": [{"name": "ExamplePackage", "state": "Installed", "type": "Update"}],
+      "esu_licensed": 0, "reboot_pending": false
+    }},
+    "password_policy": {"status": "collected", "value": {
+      "values": {"MinimumPasswordLength": 14, "LockoutBadCount": 5, "ClearTextPassword": 0}
+    }},
+    "firewall": {"status": "collected", "value": {
+      "profiles": [{"name": "Private", "enabled": true}, {"name": "Public", "enabled": true}]
+    }},
+    "smb": {"status": "collected", "value": {
+      "server_sign": true, "client_sign": true, "smb1": false, "guest": false
+    }},
+    "defender": {"status": "collected", "value": {"realtime": true}},
+    "remote_desktop": {"status": "collected", "value": {"enabled": false, "nla": true}},
+    "secure_boot": {"status": "unavailable", "reason": "secure_boot_variable", "code": 5},
+    "disk_protection": {"status": "collected", "value": {
+      "volumes": [{"volume": "C:", "protection": "On"}]
+    }},
+    "uac": {"status": "collected", "value": {"enabled": true}},
+    "hardware": {"status": "collected", "value": {
+      "manufacturer": "Example", "model": "Fixture", "memory": 8589934592,
+      "processors": [{"name": "Synthetic CPU", "cores": 2, "logical": 4}],
+      "disks": [{"model": "Synthetic Disk", "size": 68719476736}],
+      "interfaces": [{"name": "Test Adapter", "dhcp": false, "addresses": ["192.0.2.44"]}]
+    }},
+    "services": {"status": "collected", "value": {
+      "entries": [{"name": "ExampleSvc", "state": "Running", "startup": "Auto", "pid": 120,
+                   "binary": "C:\\Example\\example.exe", "unquoted_path": false}]
+    }},
+    "tcp": {"status": "collected", "value": {
+      "entries": [{"ip": "127.0.0.1", "port": 48001, "pid": 120, "services": ["ExampleSvc"]}]
+    }},
+    "udp": {"status": "collected", "value": {
+      "entries": [{"ip": "192.0.2.44", "port": 48002, "pid": 120, "services": ["ExampleSvc"]}]
+    }},
+    "system_files": {"status": "partial", "value": {
+      "scope": "system_sample",
+      "folders": [{"path": "C:\\Windows", "broad_write": []}],
+      "files": [
+        {"relative_path": "System32\\netapi32.dll", "path": "C:\\Windows\\System32\\netapi32.dll",
+         "status": "collected", "version": "10.0.22631.0", "size": 4096},
+        {"relative_path": "System32\\drivers\\mrxsmb.sys", "path": "C:\\Windows\\System32\\drivers\\mrxsmb.sys",
+         "status": "absent"},
+        {"relative_path": "System32\\wintrust.dll", "path": "C:\\Windows\\System32\\wintrust.dll",
+         "status": "no_version", "size": 0},
+        {"relative_path": "System32\\crypt32.dll", "path": "C:\\Windows\\System32\\crypt32.dll",
+         "status": "unavailable", "reason": "access_denied"},
+        {"relative_path": "System32\\ntoskrnl.exe", "path": "C:\\Windows\\System32\\ntoskrnl.exe",
+         "status": "skipped"},
+        {"relative_path": "System32\\ntdll.dll", "path": "C:\\Windows\\System32\\ntdll.dll",
+         "status": "collected", "version": "10.0.22631.0", "size": 8192}
+      ]
+    }},
+    "local_accounts": {"status": "collected", "value": {
+      "accounts": [{"name": "Пример", "enabled": true, "locked": false, "admin_group": false,
+                    "password_required": true, "account_type": 512, "last_logon": null}]
+    }},
+    "processes": {"status": "partial", "value": {
+      "total": 4, "entries": [
+        {"pid": 0, "parent": 0, "name": "Idle", "path": ""},
+        {"pid": 4, "parent": 0, "name": "System", "path": ""},
+        {"pid": 120, "parent": 4, "name": "example.exe", "path": "C:\\Example\\example.exe"},
+        {"pid": 240, "parent": 120, "name": "child.exe", "path": null}
+      ]
+    }}
+  }
+}

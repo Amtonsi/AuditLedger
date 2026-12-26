@@ -200,7 +200,9 @@ pub(crate) fn windows_software(
             evidence["file_version"] = json!(file_version);
         }
         let arch = value_text(item.get("architecture"), 12).to_lowercase();
-        if matches!(source, "appx" | "files") && matches!(arch.as_str(), "x86" | "x64" | "arm64") {
+        if (matches!(source, "appx" | "files") && matches!(arch.as_str(), "x86" | "x64" | "arm64"))
+            || (source == "appx" && arch == "neutral")
+        {
             evidence["architecture"] = json!(arch);
         }
         let scope = value_text(item.get("scope"), 192);
@@ -288,13 +290,13 @@ fn preserve_msi_diagnostics(target: &mut Value, supplied: &serde_json::Map<Strin
     if !matches!(
         supplied.get("status").and_then(Value::as_str),
         Some("partial" | "unavailable")
-    ) {
+    ) && target["status"] != "partial" {
         return;
     }
     for (field, allowed) in [
         ("stage", &["CreateObject", "ProductsEx"][..]),
-        ("failed_operation", &["CreateObject", "ProductsEx", "Enumerator", "Product"][..]),
-        ("fallback", &["Installer.Products"][..]),
+        ("failed_operation", &["CreateObject", "ProductsEx", "Enumerator", "Product", "MsiEnumProductsExW"][..]),
+        ("fallback", &["Installer.Products", "Installer.ProductsEx", "MsiEnumProductsExW"][..]),
         ("scope", &["machine/current-user"][..]),
     ] {
         if supplied
@@ -304,6 +306,11 @@ fn preserve_msi_diagnostics(target: &mut Value, supplied: &serde_json::Map<Strin
         {
             target[field] = supplied[field].clone();
         }
+    }
+    if let Some(code) = supplied.get("native_status").and_then(Value::as_u64)
+        .filter(|&code| code > 0 && code <= u32::MAX as u64)
+    {
+        target["native_status"] = json!(code);
     }
     if supplied
         .get("hresult")
@@ -584,7 +591,16 @@ pub(crate) fn windows_coverage(
         if item.get("limited").and_then(Value::as_bool) == Some(true) {
             section["limited"] = json!(true);
         }
+        if source == "appx" && item.get("scope").and_then(Value::as_str) == Some("current-user")
+            && matches!(section["status"].as_str(), Some("complete" | "partial"))
+        {
+            section["scope"] = json!("current-user");
+            section["status"] = json!("partial");
+        }
         if source == "msi" {
+            if status == "complete" && item.get("scope").and_then(Value::as_str) == Some("machine/current-user") {
+                section["status"] = json!("partial");
+            }
             preserve_msi_diagnostics(&mut section, &item);
             let mut overflow = 0_u64;
             if let Some(failures) = item.get("failures").and_then(Value::as_array) {
@@ -1005,6 +1021,35 @@ pub(crate) fn inventory_receipt(report: &Value, transport: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_scoped_sources_preserve_their_limits_and_typed_diagnostic() {
+        let raw = json!({
+            "appx":{"status":"complete","records":3,"errors":1,"scope":"current-user"},
+            "msi":{"status":"partial","records":5,"errors":1,"native_status":5,
+                "fallback":"MsiEnumProductsExW","failed_operation":"MsiEnumProductsExW","scope":"machine/current-user"}
+        });
+        let coverage = windows_coverage(Some(&raw), None);
+        assert_eq!(coverage["msi"], raw["msi"]);
+        assert_eq!(coverage["appx"]["scope"], "current-user");
+        assert_eq!(coverage["appx"]["status"], "partial");
+        let com = json!({"msi":{"status":"complete","scope":"machine/current-user","records":2,
+            "fallback":"Installer.ProductsEx","failed_operation":"ProductsEx","hresult":-2147467259_i64}});
+        let mut expected = com["msi"].clone();
+        expected["status"] = json!("partial");
+        assert_eq!(windows_coverage(Some(&com), None)["msi"], expected);
+        let products = windows_software(Some(&json!([
+            {"name":"Example","reference":"N","source":"appx","architecture":"neutral","scope":"current-user"}
+        ])), true, false);
+        assert_eq!(products[0]["evidence"][0]["architecture"], "neutral");
+        assert_eq!(products[0]["evidence"][0]["scope"], "current-user");
+        assert!(products[0]["evidence"][0].get("registrations").is_none());
+        for invalid in [json!(0), json!(false), json!(4294967296_u64), json!("private")] {
+            let mut input = raw.clone();
+            input["msi"]["native_status"] = invalid;
+            assert!(windows_coverage(Some(&input), None)["msi"].get("native_status").is_none());
+        }
+    }
 
     #[test]
     fn windows_software_preserves_nonempty_scalar_value_in_evidence() {
