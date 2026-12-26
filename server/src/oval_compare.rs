@@ -104,6 +104,24 @@ pub(crate) fn compare(baseline: &Value, current: &Value) -> (Vec<Value>, BTreeMa
         .unwrap_or("");
     let changed_rules =
         !first_rules.is_empty() && !second_rules.is_empty() && first_rules != second_rules;
+    // A targeted recheck can add evidence to the same original snapshot.
+    let same_snapshot = baseline["evaluation"]["facts_sha256"]
+        .as_str()
+        .zip(current["evaluation"]["facts_sha256"].as_str())
+        .is_some_and(|(left, right)| {
+            left.len() == 64
+                && left.bytes().all(|byte| byte.is_ascii_hexdigit())
+                && left.eq_ignore_ascii_case(right)
+        });
+    let change_reason = if reversed {
+        Some("chronology")
+    } else if changed_rules {
+        Some("catalogs")
+    } else if same_snapshot {
+        Some("same_snapshot")
+    } else {
+        None
+    };
     let keys = older
         .keys()
         .chain(newer.keys())
@@ -142,10 +160,11 @@ pub(crate) fn compare(baseline: &Value, current: &Value) -> (Vec<Value>, BTreeMa
                 };
                 if status == "inconclusive" {
                     reason = "result";
-                } else if matches!(status, "introduced" | "resolved") && (reversed || changed_rules)
-                {
-                    status = "inconclusive";
-                    reason = if reversed { "chronology" } else { "catalogs" };
+                } else if matches!(status, "introduced" | "resolved") {
+                    if let Some(uncertainty) = change_reason {
+                        status = "inconclusive";
+                        reason = uncertainty;
+                    }
                 }
             }
             let related = [after.as_ref(), before.as_ref()]
@@ -206,6 +225,34 @@ mod tests {
         assert_eq!(rows[0]["status"], "inconclusive");
         assert_eq!(rows[0]["reason"], "catalogs");
         assert_eq!(counts.get("resolved"), None);
+    }
+
+    #[test]
+    fn reassessing_the_same_facts_cannot_confirm_a_change_on_the_node() {
+        let mut old = report(vec![
+            row("oval:example:def:1", "3", "1", "true"),
+            row("oval:example:def:2", "1", "1", "false"),
+        ]);
+        let mut new = old.clone();
+        new["results"][0]["result"] = json!("false");
+        old["evaluation"] = json!({"facts_sha256": "ab".repeat(32), "definitions_sha256": "c".repeat(64)});
+        new["evaluation"] = json!({"facts_sha256": "AB".repeat(32), "definitions_sha256": "c".repeat(64)});
+        for targeted in [false, true] {
+            if targeted {
+                new["evaluation"]["mode"] = json!("windows-targeted");
+                new["evaluation"]["targeted"] = json!({"evidence_sha256": "d".repeat(64)});
+            }
+            for (before, after) in [(&old, &new), (&new, &old)] {
+                let (rows, counts) = super::compare(before, after);
+                assert_eq!(rows[0]["status"], "inconclusive");
+                assert_eq!(rows[0]["reason"], "same_snapshot");
+                assert_eq!(counts["inconclusive"], 1);
+                assert_eq!(counts["clear"], 1);
+                assert!(!counts.contains_key("resolved") && !counts.contains_key("introduced"));
+            }
+        }
+        new["evaluation"]["definitions_sha256"] = json!("d".repeat(64));
+        assert_eq!(super::compare(&old, &new).0[0]["reason"], "catalogs");
     }
 
     #[test]

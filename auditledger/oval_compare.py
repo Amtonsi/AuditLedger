@@ -1,5 +1,6 @@
 """Сравнивает нормализованные результаты OVAL, не считая отсутствие материалов устранением проблемы."""
 
+import re
 from collections import Counter, defaultdict
 from datetime import datetime
 
@@ -28,6 +29,7 @@ REASONS = {
     "result": "Проверки не дали сопоставимых результатов.",
     "chronology": "Факты сравниваемого отчёта собраны раньше базового. Выберите отчёты в порядке сбора.",
     "catalogs": "Редакции определений OVAL различаются. Для подтверждения нужна оценка по одной редакции.",
+    "same_snapshot": "Две оценки одного исходного снимка дали разные результаты. Для подтверждения изменения нужен новый снимок узла.",
 }
 
 
@@ -74,6 +76,13 @@ def compare(baseline, current):
     reversed_dates = first_time is not None and second_time is not None and second_time < first_time
     first_rules, second_rules = (report.get("evaluation", {}).get("definitions_sha256") for report in (baseline, current))
     changed_rules = first_rules and second_rules and first_rules != second_rules
+    first_facts, second_facts = (report.get("evaluation", {}).get("facts_sha256") for report in (baseline, current))
+    # A targeted recheck can add evidence to the same original snapshot.
+    same_snapshot = (isinstance(first_facts, str) and isinstance(second_facts, str)
+                     and re.fullmatch(r"[0-9a-fA-F]{64}", first_facts)
+                     and first_facts.lower() == second_facts.lower())
+    change_reason = ("chronology" if reversed_dates else "catalogs" if changed_rules else
+                     "same_snapshot" if same_snapshot else None)
     rows = []
     for identifier, instance in sorted(older.keys() | newer.keys()):
         for before, after, reason in pairs(older.get((identifier, instance), {}),
@@ -83,8 +92,8 @@ def compare(baseline, current):
                 status = CONFIRMED.get((before["result"], after["result"]), status)
                 if status == "inconclusive":
                     reason = "result"
-                elif status in ("introduced", "resolved") and (reversed_dates or changed_rules):
-                    status, reason = "inconclusive", "chronology" if reversed_dates else "catalogs"
+                elif status in ("introduced", "resolved") and change_reason:
+                    status, reason = "inconclusive", change_reason
             related = [item for item in (after, before) if item is not None]
             rows.append({
                 "id": identifier, "instance": instance, "before": before, "after": after,

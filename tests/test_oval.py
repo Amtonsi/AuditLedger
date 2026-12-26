@@ -53,6 +53,26 @@ class OvalTests(unittest.TestCase):
         self.assertEqual((finding["status"], finding["reason"]), ("inconclusive", "catalogs"))
         self.assertEqual(counts["resolved"], 0)
 
+    def test_reassessing_the_same_facts_cannot_confirm_a_change_on_the_node(self):
+        previous = oval.parse(OVAL_XML)
+        current = oval.parse(OVAL_XML.replace(b'version="3" result="true"', b'version="3" result="false"'))
+        previous["evaluation"] = {"facts_sha256": "ab" * 32, "definitions_sha256": "c" * 64}
+        current["evaluation"] = {"facts_sha256": "AB" * 32, "definitions_sha256": "c" * 64}
+        for targeted in (False, True):
+            if targeted:
+                current["evaluation"].update(mode="windows-targeted", targeted={"evidence_sha256": "d" * 64})
+            for old, new in ((previous, current), (current, previous)):
+                with self.subTest(targeted=targeted, before=old["results"][0]["result"]):
+                    rows, counts = oval_compare.compare(old, new)
+                    first = next(item for item in rows if item["id"] == "oval:example:def:1")
+                    self.assertEqual((first["status"], first["reason"]), ("inconclusive", "same_snapshot"))
+                    self.assertIn("сним", oval_compare.REASONS[first["reason"]])
+                    self.assertEqual(counts["resolved"] + counts["introduced"], 0)
+                    self.assertEqual(counts["clear"], 1)
+        current["evaluation"]["definitions_sha256"] = "d" * 64
+        rows, _ = oval_compare.compare(previous, current)
+        self.assertEqual(next(item for item in rows if item["id"] == "oval:example:def:1")["reason"], "catalogs")
+
     def test_comparison_preserves_rule_versions_instances_and_unknowns(self):
         before = oval.parse(OVAL_XML)
         rows = before["results"]

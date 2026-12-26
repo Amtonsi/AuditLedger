@@ -615,6 +615,21 @@ fn snapshot_identity(snapshot: &Value) -> (String, String) {
     )
 }
 
+fn same_snapshot(before: Option<&Value>, after: Option<&Value>) -> bool {
+    fn source(snapshot: &Value) -> Option<String> {
+        let id = if snapshot["origin_snapshot_id"].is_null() {
+            &snapshot["id"]
+        } else {
+            &snapshot["origin_snapshot_id"]
+        };
+        normalized_uuid(id.as_str()?)
+    }
+    matches!(
+        (before.and_then(source), after.and_then(source)),
+        (Some(first), Some(second)) if first == second
+    )
+}
+
 fn catalog_fingerprint(report: &Value) -> BTreeMap<String, String> {
     report["audit"]["catalogs"]
         .as_object()
@@ -763,6 +778,7 @@ fn windows_changes(before: Option<&Value>, after: Option<&Value>, same_scope: bo
         .and_then(|value| DateTime::parse_from_rfc3339(value).ok());
     let reversed =
         matches!((first_time, second_time), (Some(first), Some(second)) if second < first);
+    let shared = same_snapshot(before, after);
     let uncertainty = uncertainty(
         before,
         after,
@@ -807,12 +823,13 @@ fn windows_changes(before: Option<&Value>, after: Option<&Value>, same_scope: bo
         }
         .to_string();
         if uncertainty.is_none() {
-            if reversed
+            if (reversed || shared)
                 && ((first == "confirmed" && second == "not_applicable")
                     || (first == "not_applicable" && second == "confirmed"))
             {
                 verdict = "inconclusive";
-                reason = crate::reports::comparison_reasons()["chronology"]
+                let key = if reversed { "chronology" } else { "same_snapshot" };
+                reason = crate::reports::comparison_reasons()[key]
                     .as_str()
                     .unwrap_or("")
                     .to_string();
@@ -899,8 +916,13 @@ fn linux_changes(before: Option<&Value>, after: Option<&Value>, same_scope: bool
     };
     let (rows, _) =
         crate::oval_compare::compare(old.unwrap_or(&Value::Null), new.unwrap_or(&Value::Null));
+    let shared = same_snapshot(before, after);
     let mut changes = rows.into_iter().filter(|row| (row["before"]["result"] == "true") || (row["after"]["result"] == "true"))
-        .map(|row| {
+        .map(|mut row| {
+            if shared && matches!(row["status"].as_str(), Some("introduced" | "resolved")) {
+                row["status"] = json!("inconclusive");
+                row["reason"] = json!("same_snapshot");
+            }
             let status = if reason.is_some() { "inconclusive" } else { row["status"].as_str().unwrap_or("inconclusive") };
             let reasons = crate::reports::comparison_reasons();
             let row_reason = match reason {
@@ -995,21 +1017,13 @@ fn append_managed_pair(
     if let Some(snapshot) = b.as_mut() {
         snapshot["status"] = json!(right.get(asset));
     }
-    let same_origin = matches!((&a, &b), (Some(first), Some(second)) if first["origin_snapshot_id"].as_str().unwrap_or(first["id"].as_str().unwrap_or("")) == second["origin_snapshot_id"]);
     if matches!((&a, &b), (Some(first), Some(second)) if first["platform"] == second["platform"]) {
+        let comparable_scope = same_scope || same_snapshot(a.as_ref(), b.as_ref());
         compared_hosts.insert(asset.to_string());
         if a.as_ref().unwrap()["platform"] == "windows" {
-            findings.extend(windows_changes(
-                a.as_ref(),
-                b.as_ref(),
-                same_scope || same_origin,
-            ));
+            findings.extend(windows_changes(a.as_ref(), b.as_ref(), comparable_scope));
         } else {
-            findings.extend(linux_changes(
-                a.as_ref(),
-                b.as_ref(),
-                same_scope || same_origin,
-            ));
+            findings.extend(linux_changes(a.as_ref(), b.as_ref(), comparable_scope));
         }
     } else {
         *skipped += 1;
@@ -1373,6 +1387,68 @@ mod tests {
                 "applicability_review":if id == "2" { vec![finding] } else { Vec::new() },
             }},
         })
+    }
+
+    #[test]
+    fn reassessment_changes_require_an_independent_snapshot() {
+        let root = "00000000-0000-0000-0000-00000000000a";
+        for platform in ["windows", "linux"] {
+            let make = |id: &str, origin: Option<&str>, positive: bool| {
+                let mut value = snapshot(
+                    if positive { "1" } else { "2" },
+                    json!({"id":"fixture", "product":"Example", "vendor":"Example",
+                        "scope":"application", "applicability":{"status":"confirmed"},
+                        "status":"not_applicable"}),
+                );
+                value["id"] = json!(id);
+                value["platform"] = json!(platform);
+                value["origin_snapshot_id"] = json!(origin);
+                if platform == "linux" {
+                    value["report"]["linux_oval"] = json!({
+                        "evaluation":{"definitions_sha256":"c".repeat(64)},
+                        "results":[{"id":"fixture", "version":"1", "instance":"1",
+                            "result": if positive { "true" } else { "false" }, "references":[]}]
+                    });
+                }
+                value
+            };
+            let changes = |a: &Value, b: &Value, scope: bool| {
+                if platform == "windows" {
+                    windows_changes(Some(a), Some(b), scope)
+                } else {
+                    linux_changes(Some(a), Some(b), scope)
+                }
+            };
+            let original = make(root, None, true);
+            let mut second = make("00000000-0000-0000-0000-00000000000b", None, false);
+            assert_eq!(changes(&original, &second, true)[0]["status"], "resolved");
+            assert_eq!(changes(&second, &original, true)[0]["status"], "introduced");
+            second["origin_snapshot_id"] = json!(root.to_ascii_uppercase());
+            let third = make("00000000-0000-0000-0000-00000000000c", Some(root), true);
+            for (a, b) in [(&original, &second), (&second, &original), (&second, &third)] {
+                let rows = changes(a, b, true);
+                assert_eq!(rows.len(), 1);
+                assert_eq!(rows[0]["status"], "inconclusive");
+                assert_eq!(
+                    rows[0]["reason"],
+                    crate::reports::comparison_reasons()["same_snapshot"]
+                );
+            }
+            assert_eq!(changes(&original, &third, true)[0]["status"], "persistent");
+            assert_eq!(
+                changes(&original, &second, false)[0]["reason"],
+                "Область или параметры сетевой инвентаризации изменились."
+            );
+            if platform == "windows" {
+                second["report"]["audit"]["catalogs"] = json!({});
+            } else {
+                second["report"]["linux_oval"]["evaluation"] = json!({});
+            }
+            assert_eq!(
+                changes(&original, &second, true)[0]["reason"],
+                "Редакция каталога изменилась или её нельзя установить. Требуется повторная оценка."
+            );
+        }
     }
 
     fn resolved_delta() -> Value {

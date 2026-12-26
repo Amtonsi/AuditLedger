@@ -158,6 +158,21 @@ def identity(snapshot):
     return host.casefold().rstrip("."), snapshot["platform"]
 
 
+def same_snapshot(before, after):
+    """PostgreSQL returns UUIDs. Serialized snapshots use their text form."""
+    def source(snapshot):
+        origin = snapshot.get("origin_snapshot_id")
+        return str(snapshot["id"] if origin is None else origin).lower()
+
+    if not before or not after:
+        return False
+    first, second = source(before), source(after)
+    try:
+        return first == second and str(UUID(first)) == first
+    except ValueError:
+        return False
+
+
 def catalog_fingerprint(report):
     catalogs = report.get("audit", {}).get("catalogs", {})
     return {name: row.get("content_sha256") or str(row.get("id") or "") for name, row in catalogs.items()}
@@ -210,6 +225,7 @@ def windows_changes(before, after, *, same_scope=True):
     first_time, second_time = (oval_compare.aware_timestamp((item or {}).get("captured_at"))
                                for item in (before_provenance, after_provenance))
     reversed_dates = first_time is not None and second_time is not None and second_time < first_time
+    shared = same_snapshot(before, after)
     uncertainty = None
     if before is None or after is None:
         uncertainty = "unavailable"
@@ -229,8 +245,8 @@ def windows_changes(before, after, *, same_scope=True):
         verdict = "inconclusive"
         reason = MANAGED_REASONS[uncertainty or "missing"]
         if uncertainty is None:
-            if reversed_dates and {a, b} == {"confirmed", "not_applicable"}:
-                reason = MANAGED_REASONS["chronology"]
+            if (reversed_dates or shared) and {a, b} == {"confirmed", "not_applicable"}:
+                reason = oval_compare.REASONS["chronology" if reversed_dates else "same_snapshot"]
             elif (a, b) == ("not_applicable", "confirmed"):
                 verdict, reason = "introduced", MANAGED_REASONS["facts"]
             elif (a, b) == ("confirmed", "not_applicable"):
@@ -265,9 +281,12 @@ def linux_changes(before, after, *, same_scope=True):
           before_provenance["revisions"]["oval"] != after_provenance["revisions"]["oval"]):
         reason = "catalogs"
     rows, _ = oval_compare.compare(old, new)
+    shared = same_snapshot(before, after)
     for row in rows:
         if not any((row.get(side) or {}).get("result") == "true" for side in ("before", "after")):
             continue
+        if shared and row["status"] in ("introduced", "resolved"):
+            row = {**row, "status": "inconclusive", "reason": "same_snapshot"}
         yield {**row, "asset": (before or after)["asset"], "method": "OVAL",
                "status": "inconclusive" if reason else row["status"],
                "reason": MANAGED_REASONS[reason] if reason else
@@ -315,11 +334,10 @@ def compare_managed(db, project_id, older, newer):
                 a["status"] = left.get(asset)
             if b:
                 b["status"] = right.get(asset)
-            same_origin = bool(a and b and (a.get("origin_snapshot_id") or a["id"]) == b.get("origin_snapshot_id"))
             if a and b and a["platform"] == b["platform"]:
                 compared_hosts.add(asset)
                 changes = windows_changes if a["platform"] == "windows" else linux_changes
-                findings.extend(changes(a, b, same_scope=same_scope or same_origin))
+                findings.extend(changes(a, b, same_scope=same_scope or same_snapshot(a, b)))
             else:
                 skipped += 1
                 for existing, missing_before in ((a, False), (b, True)):
