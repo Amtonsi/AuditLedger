@@ -62,10 +62,9 @@ pre{font-size:.82rem;white-space:pre-wrap;overflow-wrap:anywhere;tab-size:4;line
 figure{margin:1.5rem 0;border:1px solid var(--ink);padding:1rem;break-inside:avoid;background:#fff}
 figure svg,figure img{display:block;width:100%;max-width:100%;height:auto}
 figure figcaption{border-top:2px solid var(--yellow);margin-top:.7rem;padding-top:.6rem;color:#292929;font-size:.84rem}
-.capture img{filter:grayscale(1)}
 .capture-view{position:relative}
-.capture-view span{position:absolute;left:60%;width:1.5em;height:1.5em;display:grid;place-items:center;
- background:var(--yellow);border:1px solid #111;font-weight:800;font-size:clamp(.58rem,1.3vw,.92rem)}
+.capture-view span{position:absolute;left:59%;transform:translate(calc(-100% - .35em),-50%);width:1.5em;height:1.5em;display:grid;place-items:center;
+ background:var(--yellow);border:1px solid #111;font-weight:800;font-size:clamp(.58rem,1.3vw,.92rem);line-height:1}
 .test{border-top:1px solid #aaa;margin:1.3rem 0}
 .test dl{display:grid;grid-template-columns:minmax(8rem,21%) 1fr;margin:1rem 0}
 .test dt,.test dd{padding:.35rem .7rem;border-bottom:1px solid #ccc;margin:0}
@@ -83,6 +82,10 @@ figure figcaption{border-top:2px solid var(--yellow);margin-top:.7rem;padding-to
 .skip{position:absolute;left:-9999px}
 .skip:focus{left:1rem;top:1rem;background:white;color:black;z-index:9;padding:.6rem}
 footer{max-width:72rem;margin:1rem auto 2rem;padding:0 1rem;font-size:.84rem}
+@media screen and (max-width:700px){
+ .capture{margin-inline:-1rem;padding:.35rem}
+ .capture-view span{width:1.35em;height:1.35em}
+}
 @media(max-width:700px){
  main{margin:.7rem auto;padding:0 .6rem}.top{gap:.45rem}.top nav{gap:.6rem;font-size:.85rem}
  .cover{min-height:490px;grid-template-columns:1fr;padding:1.6rem}
@@ -92,6 +95,7 @@ footer{max-width:72rem;margin:1rem auto 2rem;padding:0 1rem;font-size:.84rem}
 }
 @page{size:A4;margin:14mm 13mm 18mm;@bottom-left{content:"AuditLedger · Руководство";font:8pt Arial;color:#333}@bottom-right{content:counter(page);font:8pt Arial;color:#333}}
 @media print{
+ .capture img{filter:grayscale(1)}
  html,body{background:#fff;scroll-behavior:auto}
  *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
  .top,footer,.tools,.back,.skip{display:none!important}

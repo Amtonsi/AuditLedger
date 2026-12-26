@@ -90,18 +90,19 @@ def data_url(data, media):
 
 
 CAPTURES = {
-    "home": "Стартовая с общими проектами",
+    "home": "Рабочая область, проекты и последние обследования",
     "workspace": "Обзор проекта и навигация",
     "tasks": "Задания, расписание и журнал запусков",
     "topology": "Топология и типы узлов",
     "observations": "Источники сетевых наблюдений",
     "analysis": "Ручной анализ и выбор сетевого инструмента",
     "segmentation": "Наблюдаемые связи и правила сегментации",
-    "inventory": "Инвентаризация, фильтры и открытый отчёт",
-    "monitor": "Контроль новых и изменившихся узлов",
+    "inventory": "Инвентаризация и фильтры сохранённых снимков",
+    "snapshot": "Карточка узла и результаты Windows OVAL по сохранённым данным",
+    "monitor": "Контроль узлов и утверждение эталона проекта",
     "coverage": "Раздел покрытия",
     "reports": "Таблица отчётов узлов",
-    "snapshot-folder": "Снимки из папки, подписи и результаты оценки",
+    "snapshot-folder": "Архив импорта снимков и ссылки на отчёты узлов",
     "applicability": "Результаты применимости",
     "remediation": "Контроль устранения",
     "consolidation": "Консолидация подписанных результатов",
@@ -295,10 +296,12 @@ class Renderer:
                 if key == "interface" and (EDITION / "login.png").is_file():
                     image = data_url((EDITION / "login.png").read_bytes(), "image/png")
                     self.figure_count += 1
-                    marks = "".join(f'<span style="top:{y}%">{n}</span>' for n, y in enumerate((46, 55, 64, 71), 1))
+                    # Центры полей и кнопки на снимке 1440 × 900.
+                    marks = "".join(f'<span style="top:{y / 9:.2f}%">{n}</span>'
+                                    for n, y in enumerate((399, 491, 583, 655), 1))
                     output.append(f'<figure class="capture"><div class="capture-view">'
-                                  f'<img src="{image}" alt="Фактическая страница входа">{marks}</div>'
-                                  f'<figcaption>Рисунок {self.figure_count}. Форма входа установленного AuditLedger. '
+                                  f'<img src="{image}" alt="Страница входа в AuditLedger">{marks}</div>'
+                                  f'<figcaption>Рисунок {self.figure_count}. Форма входа в AuditLedger. '
                                   '1 — имя пользователя. 2 — пароль. 3 — код MFA при настроенном факторе. '
                                   '4 — подтверждение входа.</figcaption></figure>')
                 elif key in CAPTURES:
