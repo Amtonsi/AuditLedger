@@ -86,7 +86,7 @@ where
             let process_next = Arc::clone(&process_next);
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
-                let mut worker = server_jobs::ProjectWorker::default();
+                let mut worker = server_jobs::ProjectWorker::with_stop(stop.clone());
                 let mut busy_retries = 0;
                 while !stop() {
                     let processed = catch_unwind(AssertUnwindSafe(|| process_next(&mut worker)));

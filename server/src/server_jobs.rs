@@ -1,7 +1,11 @@
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
+    sync::Arc,
+};
 
 use chrono::{DateTime, Utc};
-use postgres::{Client, GenericClient, Row};
+use postgres::{Client, GenericClient, Row, Transaction};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -245,6 +249,17 @@ fn try_claim_project(database: &mut Client) -> Result<ProjectClaim, AuthError> {
         std::thread::sleep(std::time::Duration::from_millis(10 << retries));
         retries += 1;
     };
+    recover_interrupted(&mut transaction)?;
+    queue_due(&mut transaction)?;
+    let selected = claim_ready(&mut transaction, slot as i16)?;
+    transaction.commit()?;
+    Ok(match selected {
+        Some(job) => ProjectClaim::Claimed(job),
+        None => ProjectClaim::Empty,
+    })
+}
+
+fn recover_interrupted(transaction: &mut Transaction<'_>) -> Result<(), AuthError> {
     transaction.execute(
         "UPDATE server_operations SET status = CASE WHEN kind = 'task' AND payload->>'mode' = 'managed_inventory'
                 AND worker_slot IS NOT NULL THEN 'queued' ELSE 'failed' END,
@@ -262,15 +277,41 @@ fn try_claim_project(database: &mut Client) -> Result<ProjectClaim, AuthError> {
          )",
         &[&INTERRUPTED, &WORKER_SLOT_NAMESPACE],
     )?;
-    queue_due(&mut transaction)?;
+    Ok(())
+}
+
+// Both a fresh claim and a handoff use the same admission rules. Allow a later
+// ordinary job past a blocked exclusive, but once a newer job is running, drain
+// for that exclusive instead of letting an endless stream of jobs pass it.
+fn claim_ready(
+    transaction: &mut Transaction<'_>,
+    slot: i16,
+) -> Result<Option<Operation>, AuthError> {
     let selected = transaction.query_opt(
-        "WITH next_job AS (
+        "WITH draining AS (
+             SELECT q.created_at, q.id
+             FROM server_operations q LEFT JOIN project_tasks t ON t.id = q.task_id
+             WHERE q.kind IN ('task', 'snapshot-folder') AND q.status = 'queued'
+               AND q.payload->>'exclusive' = 'true'
+               AND (q.kind = 'snapshot-folder' OR (
+                   audit_task_window_open(coalesce(q.payload->'window_policy', t.window_policy), clock_timestamp())
+                   AND audit_task_dependency_ready(q.project_id, q.payload->>'after_task_id')))
+               AND EXISTS (
+                   SELECT FROM server_operations active
+                   WHERE active.status = 'running' AND active.worker_slot IS NOT NULL
+                     AND (active.created_at, active.id) > (q.created_at, q.id)
+               )
+             ORDER BY q.created_at, q.id LIMIT 1 FOR UPDATE OF q SKIP LOCKED
+         ), next_job AS (
              SELECT q.id, coalesce(q.payload->>'exclusive' = 'true', false) AS exclusive
              FROM server_operations q LEFT JOIN project_tasks t ON t.id = q.task_id
              WHERE q.kind IN ('task', 'snapshot-folder') AND q.status = 'queued'
                AND (q.kind = 'snapshot-folder' OR (
                    audit_task_window_open(coalesce(q.payload->'window_policy', t.window_policy), clock_timestamp())
                    AND audit_task_dependency_ready(q.project_id, q.payload->>'after_task_id')))
+               AND NOT EXISTS (
+                   SELECT FROM draining d WHERE (d.created_at, d.id) < (q.created_at, q.id)
+               )
                AND NOT EXISTS (
                    SELECT FROM server_operations active
                    WHERE active.kind IN ('task', 'snapshot-folder') AND active.status = 'running'
@@ -292,13 +333,9 @@ fn try_claim_project(database: &mut Client) -> Result<ProjectClaim, AuthError> {
          ))
          RETURNING q.id::text AS id, q.kind, q.project_id::text, q.task_id::text, q.requested_by::text,
                    q.payload, q.status, q.worker_slot",
-        &[&(slot as i16)],
+        &[&slot],
     )?;
-    transaction.commit()?;
-    Ok(match selected {
-        Some(row) => ProjectClaim::Claimed(operation(row)),
-        None => ProjectClaim::Empty,
-    })
+    Ok(selected.map(operation))
 }
 
 fn operation_error(error: &AuthError) -> String {
@@ -595,29 +632,167 @@ fn running_delegated(database: &mut Client) -> Result<Option<Operation>, AuthErr
     Ok(selected.map(operation))
 }
 
+// Keep only a clean worker session. The normal path owns just the gate and
+// slot, and changes GUCs with SET LOCAL. A due schedule, an advisory waiter or
+// leftover session state requires a normal release (DISCARD ALL) and fresh
+// claim. Match lock identities directly, before taking the transaction lock.
+// Driver-prepared statements are protocol objects, not SQL PREPARE statements.
+fn can_handoff(database: &mut Client) -> Result<bool, AuthError> {
+    Ok(database
+        .query_one(
+            "WITH held AS (
+                 SELECT database, classid, objid, objsubid FROM pg_locks
+                 WHERE pid = pg_backend_pid() AND locktype = 'advisory' AND granted
+             )
+             SELECT current_user = session_user
+               AND (SELECT count(*) FROM held) = 2
+               AND NOT EXISTS (
+                   SELECT FROM pg_locks w JOIN held USING (database, classid, objid, objsubid)
+                   WHERE w.locktype = 'advisory' AND NOT w.granted
+               )
+               AND NOT EXISTS (SELECT FROM project_tasks WHERE deleted_at IS NULL AND next_at <= now())
+               AND NOT EXISTS (SELECT FROM pg_settings WHERE source = 'session' AND setting IS DISTINCT FROM reset_val)
+               AND NOT EXISTS (SELECT FROM pg_class WHERE relnamespace = pg_my_temp_schema() AND relpersistence = 't')
+               AND NOT EXISTS (SELECT FROM pg_prepared_statements WHERE from_sql)
+               AND NOT EXISTS (SELECT FROM pg_cursors WHERE is_holdable)
+               AND NOT EXISTS (SELECT FROM pg_listening_channels())",
+            &[],
+        )?
+        .get(0))
+}
+
+fn reserve_successor(
+    transaction: &mut Transaction<'_>,
+    slot: i16,
+) -> Result<Option<Operation>, AuthError> {
+    recover_interrupted(transaction)?;
+    claim_ready(transaction, slot)
+}
+
+struct Completion<'a> {
+    operation: &'a Operation,
+    status: &'static str,
+    result: Option<Value>,
+    error: Option<String>,
+}
+
+impl Completion<'_> {
+    fn save(&self, database: &mut impl GenericClient) -> Result<bool, AuthError> {
+        let changed = database.execute(
+            "UPDATE server_operations SET status = $1, finished_at = GREATEST(started_at, clock_timestamp()),
+                    result = coalesce($2, result), error = $3, worker_slot = NULL
+             WHERE id = $4::text::uuid AND status = 'running' AND worker_slot IS NOT DISTINCT FROM $5",
+            &[&self.status, &self.result, &self.error, &self.operation.id, &self.operation.worker_slot],
+        )?;
+        Ok(changed == 1)
+    }
+
+    // Never hold the claim lock while executing a job, writing an export or
+    // building scheduled payloads. Acquire it before any row lock. Finishing
+    // and starting are distinct SQL statements with independent real clocks.
+    fn handoff(
+        &self,
+        database: &mut Client,
+        slot: i16,
+        reserve: impl FnOnce(&mut Transaction<'_>, i16) -> Result<Option<Operation>, AuthError>,
+    ) -> Result<Option<Operation>, AuthError> {
+        if !can_handoff(database).unwrap_or(false) {
+            self.save(database)?;
+            return Ok(None);
+        }
+        let mut tx = database.transaction()?;
+        tx.batch_execute("SET LOCAL lock_timeout = '250ms'")?;
+        if tx
+            .query_one("SELECT pg_advisory_xact_lock($1)", &[&PROJECT_CLAIM_LOCK])
+            .is_err()
+        {
+            // A blocked scheduler must not prevent publication of a finished
+            // result. Retry only the write, and only after a confirmed rollback.
+            tx.rollback()?;
+            self.save(database)?;
+            return Ok(None);
+        }
+        match self.save(&mut tx) {
+            Ok(true) => {}
+            Ok(false) => {
+                tx.commit()?;
+                return Ok(None);
+            }
+            Err(_) => {
+                tx.rollback()?;
+                self.save(database)?;
+                return Ok(None);
+            }
+        }
+
+        // The successor can see this completion (including dependency results).
+        // A failed reservation must not roll back the completed operation.
+        let mut attempt = tx.transaction()?;
+        let next = match catch_unwind(AssertUnwindSafe(|| reserve(&mut attempt, slot))) {
+            Ok(Ok(next)) => {
+                attempt.commit()?;
+                next
+            }
+            Ok(Err(_)) => {
+                attempt.rollback()?;
+                eprintln!("Project handoff failed, returning to normal claim");
+                None
+            }
+            Err(panic) => {
+                attempt.rollback()?;
+                tx.commit()?;
+                resume_unwind(panic);
+            }
+        };
+        tx.commit()?;
+        Ok(next)
+    }
+}
+
 /// One private session per worker. A failed or panicking job drops its
 /// connection, so no session-scoped worker slot can survive a failed reset.
 #[derive(Default)]
 pub(crate) struct ProjectWorker {
     connection: Option<Client>,
     claim_busy: bool,
+    stop: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl ProjectWorker {
+    pub(crate) fn with_stop(stop: Arc<dyn Fn() -> bool + Send + Sync>) -> Self {
+        Self {
+            stop: Some(stop),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn claim_busy(&self) -> bool {
         self.claim_busy
     }
 
     pub(crate) fn run_next(&mut self) -> Result<bool, AuthError> {
         self.claim_busy = false;
+        if self.stop.as_ref().is_some_and(|stop| stop()) {
+            return Ok(false);
+        }
         let mut database = match self.connection.take() {
             Some(client) if !client.is_closed() => client,
             _ => connect_from_environment()?,
         };
         let claim = try_claim_project(&mut database)?;
         let busy = matches!(claim, ProjectClaim::Busy);
-        let processed = process_next_with(&mut database, claim.operation())?;
-        // Release advisory locks and clear session state before the next job.
+        let mut current = claim.operation();
+        let stopping = || self.stop.as_ref().is_some_and(|stop| stop());
+        // Never return a reserved job to the caller or move it to another
+        // session. If shutdown races a commit, finish the already claimed job.
+        let processed = loop {
+            let (processed, next) = process_one(&mut database, current, &stopping)?;
+            if next.is_none() {
+                break processed;
+            }
+            current = next;
+        };
+        // No job now depends on this session's gate and slot.
         database.batch_execute("DISCARD ALL")?;
         self.connection = Some(database);
         self.claim_busy = busy && !processed;
@@ -632,11 +807,20 @@ pub(crate) fn process_next() -> Result<bool, AuthError> {
 }
 
 fn process_next_with(database: &mut Client, claimed: Option<Operation>) -> Result<bool, AuthError> {
+    // The CLI and one-shot callers must never leave a claimed successor behind.
+    process_one(database, claimed, &|| true).map(|(processed, _)| processed)
+}
+
+fn process_one(
+    database: &mut Client,
+    claimed: Option<Operation>,
+    stopping: &dyn Fn() -> bool,
+) -> Result<(bool, Option<Operation>), AuthError> {
     let operation = match claimed {
         Some(operation) => operation,
         None => {
             let Some(operation) = running_delegated(database)? else {
-                return Ok(false);
+                return Ok((false, None));
             };
             operation
         }
@@ -644,7 +828,7 @@ fn process_next_with(database: &mut Client, claimed: Option<Operation>) -> Resul
     let processed = execute(database, &operation);
     let (status, mut result, error) = match processed {
         Ok(Some(result)) => ("completed", Some(result), None),
-        Ok(None) => return Ok(true),
+        Ok(None) => return Ok((true, None)),
         Err(error) => {
             let message = operation_error(&error);
             (
@@ -672,8 +856,9 @@ fn process_next_with(database: &mut Client, claimed: Option<Operation>) -> Resul
                 "SELECT GREATEST(started_at, clock_timestamp()) FROM server_operations
                  WHERE id = $1::text::uuid AND status = 'running'",
                 &[&operation.id],
-            )? else {
-                return Ok(true);
+            )?
+            else {
+                return Ok((true, None));
             };
             result["report_export"] = match task_reports::save(
                 database,
@@ -688,14 +873,28 @@ fn process_next_with(database: &mut Client, claimed: Option<Operation>) -> Resul
             };
         }
     }
-    database.execute(
-        "UPDATE server_operations SET status = $1, finished_at = GREATEST(started_at, clock_timestamp()),
-                result = coalesce($2, result), error = $3, worker_slot = NULL
-         WHERE id = $4::text::uuid AND status = 'running'",
-        &[&status, &result, &error, &operation.id],
-    )?;
-    Ok(true)
+    let completion = Completion {
+        operation: &operation,
+        status,
+        result,
+        error,
+    };
+    let next = if let Some(slot) = operation.worker_slot.filter(|_| !stopping()) {
+        completion.handoff(database, slot, |tx, slot| {
+            if stopping() {
+                return Ok(None);
+            }
+            reserve_successor(tx, slot)
+        })?
+    } else {
+        completion.save(database)?;
+        None
+    };
+    Ok((true, next))
 }
+
+#[cfg(test)]
+mod handoff_tests;
 
 #[cfg(test)]
 mod tests {
