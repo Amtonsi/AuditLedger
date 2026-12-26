@@ -93,7 +93,7 @@ Update-TypeData -TypeName 'Synthetic.VersionedFile' -MemberType ScriptProperty -
 }
 function Get-CimInstance([string]$ClassName) {
     if ($ClassName -ne 'Win32_Service') { throw 'Unexpected service query' }
-    foreach ($id in 'plain','fixed','annotated','product','unnamed','unversioned','empty','denied','svchost') {
+    foreach ($id in 'plain','fixed','label','conflict','zero','annotated','product','unnamed','unversioned','empty','denied','svchost') {
         @{Name=$id; DisplayName="Service $id"; State='Running'; PathName=('"C:\Synthetic Lab\' + $id + '.exe" -s')}
     }
 }
@@ -103,6 +103,18 @@ function Get-LocalInventoryItem([string]$Path) {
         'fixed' {
             $info.FileVersion='1.2 (build info)'
             $info.FileMajorPart=1; $info.FileMinorPart=2; $info.FileBuildPart=3; $info.FilePrivatePart=0
+        }
+        'label' {
+            $info.FileVersion='1.2 Build 7'
+            $info.FileMajorPart=1; $info.FileMinorPart=2; $info.FileBuildPart=3; $info.FilePrivatePart=25
+        }
+        'conflict' {
+            $info.FileVersion='1.2 Build 7'
+            $info.FileMajorPart=9; $info.FileMinorPart=2; $info.FileBuildPart=3; $info.FilePrivatePart=0
+        }
+        'zero' {
+            $info.FileVersion='0.0 Build 7'
+            $info.FileMajorPart=0; $info.FileMinorPart=0; $info.FileBuildPart=0; $info.FilePrivatePart=0
         }
         'annotated' { $info.FileVersion='1.2 (build info)' }
         'product' { $info.FileVersion='  ' }
@@ -124,8 +136,9 @@ $coverage['api_attempts'] = $api.attempts
         rows = {row["reference"]: row for row in report["software"]}
         self.assertEqual(report["coverage"]["api_attempts"], 1)
         self.assertEqual(report["coverage"]["services"],
-                         {"records": 9, "errors": 2, "limited": False, "status": "partial"})
+                         {"records": 12, "errors": 2, "limited": False, "status": "partial"})
         for name, version in {"plain": "1.2.3", "fixed": "1.2.3.0", "annotated": "1.2 (build info)",
+                              "label": "1.2.3.25", "conflict": "1.2 Build 7", "zero": "0.0 Build 7",
                               "product": "9.0"}.items():
             self.assertEqual((rows[name]["version"], rows[name]["vendor"]), (version, "Vendor"))
         for name in ("unnamed", "unversioned", "empty", "denied", "svchost"):

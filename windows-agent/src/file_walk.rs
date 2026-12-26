@@ -48,6 +48,10 @@ impl FileWalkSoftwareBudget {
             + record
                 .product_version
                 .as_deref()
+                .map_or(0, |value| 24 + 6 * value.encode_utf16().count())
+            + record
+                .file_version
+                .as_deref()
                 .map_or(0, |value| 24 + 6 * value.encode_utf16().count());
         if self.estimated_bytes.saturating_add(size) > FILE_WALK_SOFTWARE_BYTE_LIMIT {
             return false;
@@ -958,6 +962,7 @@ pub(crate) struct FileEvidence {
     pub(crate) vendor: String,
     pub(crate) architecture: Option<String>,
     pub(crate) product_version: Option<String>,
+    pub(crate) file_version: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1060,6 +1065,22 @@ fn fixed_file_version(data: &[u8]) -> Option<String> {
     ))
 }
 
+// Some localized FileVersion labels are e.g. "4.2 Build 7". The label
+// is not a four-part version and the suffix is not a revision number.
+#[cfg(windows)]
+fn decorated_version_prefix(raw: &str) -> Option<&str> {
+    let mut words = raw.split_ascii_whitespace();
+    let (prefix, label, number) = (words.next()?, words.next()?, words.next()?);
+    let (major, minor) = prefix.split_once('.')?;
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    (digits(major)
+        && digits(minor)
+        && label.bytes().all(|c| c.is_ascii_alphabetic())
+        && digits(number)
+        && words.next().is_none())
+    .then_some(prefix)
+}
+
 #[cfg(windows)]
 pub(crate) fn read_file_evidence(path: &Path) -> Result<Option<FileEvidence>, EvidenceError> {
     use windows::core::PCWSTR;
@@ -1108,18 +1129,23 @@ pub(crate) fn read_file_evidence(path: &Path) -> Result<Option<FileEvidence>, Ev
         return Ok(None);
     };
     let product_version = version_string(&data, &translations, "ProductVersion");
-    let version = version_string(&data, &translations, "FileVersion")
-        .and_then(|value| {
-            if value.contains('(') {
-                fixed_file_version(&data).or(Some(value))
-            } else {
-                Some(value)
-            }
-        })
-        .or_else(|| product_version.clone());
-    let Some(version) = version else {
+    let translated = version_string(&data, &translations, "FileVersion");
+    if translated.is_none() && product_version.is_none() {
         return Ok(None);
+    }
+    let raw = translated.as_deref().unwrap_or("");
+    let numeric = || fixed_file_version(&data).filter(|value| value != "0.0.0.0");
+    let fixed = if raw.contains('(') {
+        numeric()
+    } else if let Some(prefix) = decorated_version_prefix(raw) {
+        numeric().filter(|full| full.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('.')))
+    } else {
+        None
     };
+    let file_version = if fixed.is_some() { translated.clone() } else { None };
+    // A ProductVersion-only resource still identifies the product. It gives
+    // no translated FileVersion. Leave that comparison unavailable.
+    let version = fixed.or(translated).unwrap_or_default();
     let vendor = version_string(&data, &translations, "CompanyName").unwrap_or_default();
     let architecture = pe_architecture(&mut file).map(str::to_string);
     Ok(Some(FileEvidence {
@@ -1128,6 +1154,7 @@ pub(crate) fn read_file_evidence(path: &Path) -> Result<Option<FileEvidence>, Ev
         vendor,
         architecture,
         product_version,
+        file_version,
     }))
 }
 
@@ -1691,6 +1718,7 @@ fn collect_pass_with_workers_and_processor(
                                                 install_home: None,
                                                 install_location: None,
                                                 product_version: evidence.product_version,
+                                                file_version: evidence.file_version,
                                                 value: None,
                                             };
                                             if software_budget.charge(&record) {
@@ -2412,6 +2440,75 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn decorated_file_version_uses_numeric_resource_from_the_same_file() {
+        let path = fixture();
+        let binary = path.join("app/labels.dll");
+        write_versioned_pe_with_versions(
+            &binary, "4.2 Build 7", Some("4.2 Build 7"), Some((0x00040002, 0x00030019)),
+        );
+        let evidence = read_file_evidence(&binary).unwrap().unwrap();
+        // The label carries neither the build nor the revision reliably.
+        assert_eq!(evidence.version, "4.2.3.25");
+        assert_eq!(evidence.product_version.as_deref(), Some("4.2 Build 7"));
+        assert_eq!(evidence.file_version.as_deref(), Some("4.2 Build 7"));
+        let pass = collect_pass(
+            &[root(&path)], STAMP, None,
+            WalkLimits {
+                deadline: Instant::now() + Duration::from_secs(20),
+                directory_entries: 12,
+                records: 8,
+            },
+        ).unwrap();
+        assert_eq!(pass.software.len(), 1);
+        let row = &pass.software[0];
+        let wire = serde_json::to_value(row).unwrap();
+        assert_eq!(wire["version"], "4.2.3.25");
+        assert_eq!(wire["file_version"], "4.2 Build 7");
+        assert_eq!(wire["product_version"], "4.2 Build 7");
+        let mut short = row.clone();
+        short.file_version = None;
+        assert!(serde_json::to_value(&short).unwrap().get("file_version").is_none());
+        let weights = |entry: &SoftwareRecord| {
+            let mut walk = FileWalkSoftwareBudget::default();
+            let mut total = crate::inventory::basic::SoftwareBudget::default();
+            assert!(walk.charge(entry) && total.charge(entry));
+            (walk.estimated_bytes, total.estimated_bytes())
+        };
+        let (a, b) = weights(&short);
+        let extra = 24 + 6 * "4.2 Build 7".encode_utf16().count();
+        assert_eq!(weights(row), (a + extra, b + extra));
+        let _ = fs::remove_dir_all(path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conflicting_or_zero_fixed_file_versions_do_not_replace_a_build_label() {
+        let path = fixture();
+        for (name, parts) in [("other.dll", (0x00050002, 7)), ("empty.dll", (0, 0))] {
+            let file = path.join("app").join(name);
+            write_versioned_pe_with_versions(&file, "4.2 Build 7", Some("4.2"), Some(parts));
+            let row = read_file_evidence(&file).unwrap().unwrap();
+            assert_eq!(row.version, "4.2 Build 7");
+            assert_eq!(row.file_version, None);
+        }
+        let _ = fs::remove_dir_all(path);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn product_metadata_does_not_supply_a_missing_file_version() {
+        let path = fixture();
+        let file = path.join("app/product.dll");
+        write_versioned_pe_with_versions(&file, "", Some("9.8"), Some((0, 0)));
+        let row = read_file_evidence(&file).unwrap().unwrap();
+        assert!(row.version.is_empty());
+        assert_eq!(row.file_version, None);
+        assert_eq!(row.product_version.as_deref(), Some("9.8"));
+        let _ = fs::remove_dir_all(path);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn short_file_version_without_build_suffix_is_preserved() {
         let path = fixture();
         write_versioned_pe_with_versions(
@@ -2519,6 +2616,7 @@ mod tests {
                 vendor: "V".to_string(),
                 architecture: None,
                 product_version: None,
+                file_version: None,
             }))
         });
         EntryResult {
@@ -2556,6 +2654,7 @@ mod tests {
                 install_home: None,
                 install_location: None,
                 product_version: None,
+                file_version: None,
                 value: None,
             };
             legacy_accepted += usize::from(legacy_budget.charge(&record));

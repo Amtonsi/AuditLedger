@@ -928,7 +928,11 @@ fn service_inventory(
                         || crate::file_walk::read_file_evidence(std::path::Path::new(&path)),
                     ) {
                         Ok(Some(evidence)) => {
-                            record.version = evidence.version;
+                            record.version = if evidence.version.is_empty() {
+                                evidence.product_version.unwrap_or_default()
+                            } else {
+                                evidence.version
+                            };
                             record.vendor = evidence.vendor;
                         }
                         Ok(None) => {}

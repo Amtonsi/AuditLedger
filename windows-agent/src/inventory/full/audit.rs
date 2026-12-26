@@ -103,6 +103,7 @@ impl BuildEvidenceReader for LiveBuildEvidence<'_> {
             .ok()
             .flatten()
             .map(|evidence| evidence.version)
+            .filter(|version| !version.is_empty())
     }
 
     fn last_boot_up_time(&self) -> Result<Option<String>, String> {
@@ -1199,7 +1200,7 @@ fn process_section(rows: Vec<ProcessRecord>, services: &BTreeMap<u32, Vec<String
                 "vendor":evidence.as_ref().map(|row| row.vendor.clone()),
                 "product":evidence.as_ref().map(|row| row.name.clone()),
                 "version":evidence.as_ref().map(|row| row.version.clone()),
-                "file_version":evidence.as_ref().map(|row| row.version.clone()),
+                "file_version":evidence.as_ref().map(|row| row.file_version.as_ref().unwrap_or(&row.version)),
                 "services":pid.and_then(|id| services.get(&id)).cloned().unwrap_or_default(),
             })
         })

@@ -854,14 +854,25 @@ namespace AuditLedger {
                                     } catch { $state.errors++ }
                                 }
                             }
-                            if ($version.Contains('(')) {
-                                # Match the native reader's fixed version for annotated file versions.
+                            # Keep ordinary short versions. A localized suffix can be
+                            # replaced only by numeric parts from the same file.
+                            $prefix = $null
+                            if ($version -cmatch '^([0-9]+\.[0-9]+)[ \t]+[A-Za-z]+[ \t]+[0-9]+$') {
+                                $prefix = $Matches[1] + '.'
+                            }
+                            if ($version.Contains('(') -or $prefix) {
                                 $parts = @($info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart)
                                 $valid = $true
                                 foreach ($part in $parts) {
                                     if ($part -isnot [int] -or $part -lt 0 -or $part -gt 65535) { $valid = $false; break }
                                 }
-                                if ($valid) { $version = $parts -join '.' }
+                                if ($valid) {
+                                    $fixedVersion = $parts -join '.'
+                                    if ($fixedVersion -ne '0.0.0.0' -and
+                                        (!$prefix -or $fixedVersion.StartsWith($prefix, [StringComparison]::Ordinal))) {
+                                        $version = $fixedVersion
+                                    }
+                                }
                             }
                             if (!$version) { $version = $productVersion }
                             if ($product -and $version) {

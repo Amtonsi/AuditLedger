@@ -1710,6 +1710,7 @@ mod tests {
             install_home: None,
             install_location: None,
             product_version: None,
+            file_version: None,
             value: None,
         };
         let inventory = basic::assemble_full_inventory(

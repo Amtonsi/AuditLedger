@@ -172,6 +172,8 @@ pub struct SoftwareRecord {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub product_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
 }
 
@@ -463,6 +465,10 @@ impl SoftwareBudget {
                 .as_deref()
                 .map_or(0, |value| 24 + 6 * utf16_len(value))
             + record
+                .file_version
+                .as_deref()
+                .map_or(0, |value| 24 + 6 * utf16_len(value))
+            + record
                 .value
                 .as_deref()
                 .map_or(0, |value| 24 + 6 * utf16_len(value));
@@ -591,6 +597,7 @@ fn append_with_state(
                         install_home: row.install_home,
                         install_location: row.install_location,
                         product_version: None,
+                        file_version: None,
                         value: row.value.map(|value| limited_text(&value, REFERENCE_LIMIT)),
                     };
                     if per_source_limit.map_or(true, |limit| state.records < limit)
@@ -1088,6 +1095,7 @@ mod tests {
             install_home: row.install_home,
             install_location: row.install_location,
             product_version: None,
+            file_version: None,
             value: row.value,
         };
         let mut plain_budget = SoftwareBudget::default();
