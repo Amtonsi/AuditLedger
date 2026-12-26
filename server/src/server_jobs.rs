@@ -177,7 +177,26 @@ pub(crate) fn queue_due(database: &mut impl GenericClient) -> Result<usize, Auth
     Ok(queued)
 }
 
+enum ProjectClaim {
+    Claimed(Operation),
+    Empty,
+    Busy,
+}
+
+impl ProjectClaim {
+    fn operation(self) -> Option<Operation> {
+        match self {
+            Self::Claimed(operation) => Some(operation),
+            Self::Empty | Self::Busy => None,
+        }
+    }
+}
+
 pub(crate) fn claim_project(database: &mut Client) -> Result<Option<Operation>, AuthError> {
+    Ok(try_claim_project(database)?.operation())
+}
+
+fn try_claim_project(database: &mut Client) -> Result<ProjectClaim, AuthError> {
     if !database
         .query_one(
             "SELECT pg_try_advisory_lock_shared($1)",
@@ -185,7 +204,7 @@ pub(crate) fn claim_project(database: &mut Client) -> Result<Option<Operation>, 
         )?
         .get::<_, bool>(0)
     {
-        return Ok(None);
+        return Ok(ProjectClaim::Empty);
     }
     let mut acquired = None;
     for slot in PROJECT_SLOTS {
@@ -201,7 +220,7 @@ pub(crate) fn claim_project(database: &mut Client) -> Result<Option<Operation>, 
         }
     }
     let Some(slot) = acquired else {
-        return Ok(None);
+        return Ok(ProjectClaim::Empty);
     };
     // A concurrent claim is brief. Avoid sending a worker through the full idle
     // sleep when the other slot is accepting a job. Never sleep inside a transaction.
@@ -219,7 +238,7 @@ pub(crate) fn claim_project(database: &mut Client) -> Result<Option<Operation>, 
         }
         tx.rollback()?;
         if retries >= 3 {
-            return Ok(None);
+            return Ok(ProjectClaim::Busy);
         }
         std::thread::sleep(std::time::Duration::from_millis(10 << retries));
         retries += 1;
@@ -228,7 +247,7 @@ pub(crate) fn claim_project(database: &mut Client) -> Result<Option<Operation>, 
         "UPDATE server_operations SET status = CASE WHEN kind = 'task' AND payload->>'mode' = 'managed_inventory'
                 AND worker_slot IS NOT NULL THEN 'queued' ELSE 'failed' END,
              finished_at = CASE WHEN kind = 'task' AND payload->>'mode' = 'managed_inventory'
-                AND worker_slot IS NOT NULL THEN NULL ELSE now() END,
+                AND worker_slot IS NOT NULL THEN NULL ELSE GREATEST(started_at, clock_timestamp()) END,
              error = CASE WHEN kind = 'task' AND payload->>'mode' = 'managed_inventory'
                 AND worker_slot IS NOT NULL THEN NULL ELSE $1 END,
              worker_slot = NULL
@@ -274,7 +293,10 @@ pub(crate) fn claim_project(database: &mut Client) -> Result<Option<Operation>, 
         &[&(slot as i16)],
     )?;
     transaction.commit()?;
-    Ok(selected.map(operation))
+    Ok(match selected {
+        Some(row) => ProjectClaim::Claimed(operation(row)),
+        None => ProjectClaim::Empty,
+    })
 }
 
 fn operation_error(error: &AuthError) -> String {
@@ -576,28 +598,39 @@ fn running_delegated(database: &mut Client) -> Result<Option<Operation>, AuthErr
 #[derive(Default)]
 pub(crate) struct ProjectWorker {
     connection: Option<Client>,
+    claim_busy: bool,
 }
 
 impl ProjectWorker {
+    pub(crate) fn claim_busy(&self) -> bool {
+        self.claim_busy
+    }
+
     pub(crate) fn run_next(&mut self) -> Result<bool, AuthError> {
+        self.claim_busy = false;
         let mut database = match self.connection.take() {
             Some(client) if !client.is_closed() => client,
             _ => connect_from_environment()?,
         };
-        let processed = process_next_with(&mut database)?;
+        let claim = try_claim_project(&mut database)?;
+        let busy = matches!(claim, ProjectClaim::Busy);
+        let processed = process_next_with(&mut database, claim.operation())?;
         // Release advisory locks and clear session state before the next job.
         database.batch_execute("DISCARD ALL")?;
         self.connection = Some(database);
+        self.claim_busy = busy && !processed;
         Ok(processed)
     }
 }
 
 pub(crate) fn process_next() -> Result<bool, AuthError> {
-    process_next_with(&mut connect_from_environment()?)
+    let mut database = connect_from_environment()?;
+    let claimed = claim_project(&mut database)?;
+    process_next_with(&mut database, claimed)
 }
 
-fn process_next_with(database: &mut Client) -> Result<bool, AuthError> {
-    let operation = match claim_project(database)? {
+fn process_next_with(database: &mut Client, claimed: Option<Operation>) -> Result<bool, AuthError> {
+    let operation = match claimed {
         Some(operation) => operation,
         None => {
             let Some(operation) = running_delegated(database)? else {
@@ -619,7 +652,6 @@ fn process_next_with(database: &mut Client) -> Result<bool, AuthError> {
             )
         }
     };
-    let finished = Utc::now();
     if let Some(result) = result.as_mut() {
         if let Some(directory) = operation
             .payload
@@ -632,13 +664,22 @@ fn process_next_with(database: &mut Client) -> Result<bool, AuthError> {
                 .get("export_format")
                 .and_then(Value::as_str)
                 .unwrap_or("pdf");
+            // The report describes the result available now. The operation
+            // itself finishes only after the export attempt below.
+            let Some(row) = database.query_opt(
+                "SELECT GREATEST(started_at, clock_timestamp()) FROM server_operations
+                 WHERE id = $1::text::uuid AND status = 'running'",
+                &[&operation.id],
+            )? else {
+                return Ok(true);
+            };
             result["report_export"] = match task_reports::save(
                 database,
                 &operation,
                 result,
                 directory,
                 format,
-                finished,
+                row.get(0),
             ) {
                 Ok(saved) => saved,
                 Err(error) => json!({"status":"failed", "message":operation_error(&error)}),
@@ -646,9 +687,10 @@ fn process_next_with(database: &mut Client) -> Result<bool, AuthError> {
         }
     }
     database.execute(
-        "UPDATE server_operations SET status = $1, finished_at = $2, result = coalesce($3, result),
-                error = $4, worker_slot = NULL WHERE id = $5::text::uuid AND status = 'running'",
-        &[&status, &finished, &result, &error, &operation.id],
+        "UPDATE server_operations SET status = $1, finished_at = GREATEST(started_at, clock_timestamp()),
+                result = coalesce($2, result), error = $3, worker_slot = NULL
+         WHERE id = $4::text::uuid AND status = 'running'",
+        &[&status, &result, &error, &operation.id],
     )?;
     Ok(true)
 }
@@ -683,7 +725,20 @@ mod tests {
                 .get(0)
         };
         assert_eq!(locks(&mut observer), 0);
+        let mut holder = observer.transaction().unwrap();
+        holder
+            .query_one(
+                "SELECT pg_advisory_xact_lock($1)",
+                &[&super::PROJECT_CLAIM_LOCK],
+            )
+            .unwrap();
+        assert!(!worker.run_next().unwrap());
+        assert!(worker.claim_busy());
+        assert_eq!(session_pid(&mut worker), pid);
+        holder.rollback().unwrap();
+        assert_eq!(locks(&mut observer), 0);
         worker.run_next().unwrap();
+        assert!(!worker.claim_busy());
         assert_eq!(session_pid(&mut worker), pid);
         assert_eq!(locks(&mut observer), 0);
         // Simulate a broken session without terminating any other backend.
@@ -786,11 +841,24 @@ mod tests {
         assert_eq!(claimed.id, closed);
         assert_eq!(claimed.status, "running");
         assert_eq!(claimed.worker_slot, Some(1));
+        database
+            .execute(
+                "UPDATE server_operations SET started_at = clock_timestamp() + interval '1 hour'
+                 WHERE id = $1::text::uuid",
+                &[&closed],
+            )
+            .unwrap();
         drop(claimant);
 
         let mut recovery = crate::db::connect_from_environment().unwrap();
         assert!(super::claim_project(&mut recovery).unwrap().is_none());
-        let interrupted = database.query_one("SELECT status, error, worker_slot IS NULL FROM server_operations WHERE id = $1::text::uuid", &[&closed]).unwrap();
+        let interrupted = database
+            .query_one(
+                "SELECT status, error, worker_slot IS NULL, finished_at = started_at
+                 FROM server_operations WHERE id = $1::text::uuid",
+                &[&closed],
+            )
+            .unwrap();
         assert_eq!(interrupted.get::<_, String>(0), "failed");
         assert!(
             interrupted
@@ -798,6 +866,7 @@ mod tests {
                 .contains("Сервер остановился")
         );
         assert!(interrupted.get::<_, bool>(2));
+        assert!(interrupted.get::<_, bool>(3));
         drop(recovery);
 
         let mut independent = Vec::new();
@@ -1036,7 +1105,8 @@ mod tests {
                     if !matches!(&claimed, Ok(None)) {
                         break;
                     }
-                    // Повторяем штатный цикл serve после временного пропуска захвата.
+                    // Release session locks before testing another claim.
+                    client.batch_execute("DISCARD ALL").unwrap();
                     thread::sleep(Duration::from_millis(25));
                     claimed = super::claim_project(&mut client);
                 }
@@ -1449,6 +1519,40 @@ mod tests {
         assert_eq!(saved.get::<_, Option<String>>(3), None);
         assert!(saved.get::<_, bool>(4));
         assert!(!super::process_next().unwrap());
+
+        // A clock adjustment must not give a task a negative duration.
+        let shifted = super::enqueue(
+            &mut database,
+            "task",
+            &account,
+            Some(&project),
+            Some(&task),
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        let mut worker = crate::db::connect_from_environment().unwrap();
+        let claimed = super::claim_project(&mut worker).unwrap().unwrap();
+        assert_eq!(claimed.id, shifted);
+        database
+            .execute(
+                "UPDATE server_operations SET started_at = clock_timestamp() + interval '1 hour'
+                 WHERE id = $1::text::uuid",
+                &[&shifted],
+            )
+            .unwrap();
+        assert!(super::process_next_with(&mut worker, Some(claimed)).unwrap());
+        drop(worker);
+        let shifted_result = database
+            .query_one(
+                "SELECT status, finished_at = started_at, worker_slot IS NULL
+                 FROM server_operations WHERE id = $1::text::uuid",
+                &[&shifted],
+            )
+            .unwrap();
+        assert_eq!(shifted_result.get::<_, String>(0), "completed");
+        assert!(shifted_result.get::<_, bool>(1));
+        assert!(shifted_result.get::<_, bool>(2));
 
         let requester: String = database.query_one(
             "INSERT INTO users(username, password_hash)
@@ -2653,7 +2757,8 @@ $response = @{
         });
         let saved = database
             .query_one(
-                "SELECT status, result FROM server_operations WHERE id = $1::text::uuid",
+                "SELECT status, result, started_at, finished_at
+                 FROM server_operations WHERE id = $1::text::uuid",
                 &[&operation],
             )
             .unwrap();
@@ -2671,6 +2776,19 @@ $response = @{
         );
         assert!(exported.contains("<auditledger_task_report"), "{exported}");
         assert!(exported.contains("QA automatic export"), "{exported}");
+        let started: chrono::DateTime<chrono::Utc> = saved.get(2);
+        let finished: chrono::DateTime<chrono::Utc> = saved.get(3);
+        let reported = exported
+            .split_once("<field name=\"Завершён\">")
+            .unwrap()
+            .1
+            .split_once("</field>")
+            .unwrap()
+            .0;
+        let reported = chrono::DateTime::parse_from_rfc3339(reported).unwrap();
+        // XML exposes whole seconds, but operation duration uses full precision.
+        assert!(started <= finished);
+        assert!((started.timestamp()..=finished.timestamp()).contains(&reported.timestamp()));
     }
 
     #[test]

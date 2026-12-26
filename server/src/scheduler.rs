@@ -61,6 +61,19 @@ pub(crate) fn process_pending() -> Result<bool, AuthError> {
     Ok(maintenance || project)
 }
 
+fn project_retry_delay(busy: bool, retries: &mut usize) -> Duration {
+    // Another session can still hold the claim lock after the last rollback.
+    // Bound short polls even if another session holds the lock indefinitely.
+    const BUSY_DELAYS_MS: [u64; 2] = [25, 100];
+    if busy && *retries < BUSY_DELAYS_MS.len() {
+        let delay = BUSY_DELAYS_MS[*retries];
+        *retries += 1;
+        return Duration::from_millis(delay);
+    }
+    *retries = 0;
+    Duration::from_secs(2)
+}
+
 fn spawn_project_workers<F, S>(process_next: F, stop: S) -> Vec<JoinHandle<()>>
 where
     F: Fn(&mut server_jobs::ProjectWorker) -> Result<bool, AuthError> + Send + Sync + 'static,
@@ -74,18 +87,28 @@ where
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
                 let mut worker = server_jobs::ProjectWorker::default();
+                let mut busy_retries = 0;
                 while !stop() {
                     let processed = catch_unwind(AssertUnwindSafe(|| process_next(&mut worker)));
                     if stop() {
                         break;
                     }
-                    match processed {
-                        Ok(Ok(true)) => continue,
-                        Ok(Ok(false)) => {}
-                        Ok(Err(_)) => eprintln!("Database operation failed"),
-                        Err(_) => eprintln!("Project worker operation panicked"),
-                    }
-                    sleep(Duration::from_secs(2));
+                    let busy = match processed {
+                        Ok(Ok(true)) => {
+                            busy_retries = 0;
+                            continue;
+                        }
+                        Ok(Ok(false)) => worker.claim_busy(),
+                        Ok(Err(_)) => {
+                            eprintln!("Database operation failed");
+                            false
+                        }
+                        Err(_) => {
+                            eprintln!("Project worker operation panicked");
+                            false
+                        }
+                    };
+                    sleep(project_retry_delay(busy, &mut busy_retries));
                 }
             })
         })
@@ -114,6 +137,22 @@ pub fn schedule() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn project_retry_is_bounded_and_idle_poll_resets_it() {
+        use std::time::Duration;
+
+        let mut retries = 0;
+        let mut next = |busy| super::project_retry_delay(busy, &mut retries);
+        let idle = Duration::from_secs(2);
+        assert_eq!(next(false), idle);
+        assert_eq!(next(true), Duration::from_millis(25));
+        assert_eq!(next(true), Duration::from_millis(100));
+        assert_eq!(next(true), idle);
+        assert_eq!(next(true), Duration::from_millis(25));
+        assert_eq!(next(false), idle);
+        assert_eq!(next(true), Duration::from_millis(25));
+    }
+
     #[test]
     fn project_workers_survive_one_process_next_panic() {
         use std::collections::HashSet;
