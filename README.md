@@ -68,7 +68,7 @@ Native-агент Windows 7 SP1 и новее собирает факты и п�
 
 | Экран | Что показывает |
 |---|---|
-| [Вход](docs/manuals/edition/login.png) | Сверхновая, форма входа и поле MFA |
+| [Вход](docs/manuals/edition/login.png) | Объёмный знак AuditLedger, форма входа и поле MFA |
 | [Загрузка](docs/manuals/edition/screenshots/loading.jpg) | Появление рабочей области после входа |
 | [Обзор проекта](docs/manuals/edition/screenshots/workspace-dashboard.png) | Навигация, показатели, карта сети и обследования |
 | [Инвентаризация](docs/manuals/edition/screenshots/inventory.jpg) | Последние снимки узлов, поиск и фильтры |
@@ -79,6 +79,20 @@ Native-агент Windows 7 SP1 и новее собирает факты и п�
 | [Настройки сервера](docs/manuals/edition/screenshots/settings.jpg) | Каталоги, правила и обновления |
 
 ![Обзор проекта AuditLedger](docs/manuals/edition/screenshots/workspace-dashboard.png)
+
+<details>
+<summary>Все 32 экрана по разделам</summary>
+
+| Раздел | Открыть изображение в полном размере |
+|---|---|
+| Снимки узлов | [Карточка снимка](docs/manuals/edition/screenshots/snapshot.jpg) · [Версия и два источника](docs/manuals/edition/screenshots/program-evidence.jpg) · [Ограничения сбора ПО](docs/manuals/edition/screenshots/software-coverage.jpg) · [Полнота разделов](docs/manuals/edition/screenshots/audit-coverage.jpg) · [Два представления реестра](docs/manuals/edition/screenshots/oval.jpg) · [HTML-отчёт](docs/manuals/edition/screenshots/export.jpg) |
+| Проекты и задания | [Вход](docs/manuals/edition/login.png) · [Загрузка](docs/manuals/edition/screenshots/loading.jpg) · [Рабочая область](docs/manuals/edition/screenshots/home.jpg) · [Навигация](docs/manuals/edition/screenshots/workspace.jpg) · [Обзор проекта](docs/manuals/edition/screenshots/workspace-dashboard.png) · [Задания](docs/manuals/edition/screenshots/tasks.jpg) |
+| Сеть | [Топология](docs/manuals/edition/screenshots/topology.jpg) · [Наблюдения](docs/manuals/edition/screenshots/observations.jpg) · [Ручной анализ](docs/manuals/edition/screenshots/analysis.jpg) · [Сегментация](docs/manuals/edition/screenshots/segmentation.jpg) · [Покрытие сети](docs/manuals/edition/screenshots/coverage.jpg) |
+| Источники | [Инвентаризация](docs/manuals/edition/screenshots/inventory.jpg) · [Агенты сбора](docs/manuals/edition/screenshots/endpoint-agents.png) · [Архив импорта](docs/manuals/edition/screenshots/snapshot-folder.jpg) · [Контроль узлов](docs/manuals/edition/screenshots/monitor.jpg) |
+| Результаты | [Отчёты узлов](docs/manuals/edition/screenshots/reports.jpg) · [Применимость](docs/manuals/edition/screenshots/applicability.jpg) · [Контроль устранения](docs/manuals/edition/screenshots/remediation.jpg) · [Консолидация](docs/manuals/edition/screenshots/consolidation.jpg) · [Шаблоны SIEM](docs/manuals/edition/screenshots/siem-templates.jpg) |
+| Администрирование | [Каталоги](docs/manuals/edition/screenshots/catalog.jpg) · [Параметры сервера](docs/manuals/edition/screenshots/settings.jpg) · [Безопасность](docs/manuals/edition/screenshots/security.jpg) · [Хранение](docs/manuals/edition/screenshots/storage.jpg) · [Пользователи](docs/manuals/edition/screenshots/users.jpg) · [Моя учётная запись](docs/manuals/edition/screenshots/account.jpg) |
+
+</details>
 
 <details>
 <summary>Показать экран загрузки и настройки сервера</summary>

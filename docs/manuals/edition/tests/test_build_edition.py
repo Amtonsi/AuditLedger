@@ -34,6 +34,35 @@ finally:
         sys.modules["build"] = previous_build
 
 
+class IllustratedGuideTests(unittest.TestCase):
+    def test_numbered_instructions_continue_after_a_figure(self):
+        with tempfile.TemporaryDirectory() as directory_name:
+            page = Path(directory_name) / "page.md"
+            page.write_text("1. Open\n\n[[figure:snapshot]]\n\n2. Inspect\n3. Export\n\n- Check\n", encoding="utf8")
+            rendered = EDITION.Renderer({}).blocks(page)
+        self.assertIn("<ol><li>Open</li></ol>", rendered)
+        self.assertIn('<ol start="2"><li>Inspect</li><li>Export</li></ol>', rendered)
+        self.assertIn("<ul><li>Check</li></ul>", rendered)
+
+    def test_chapter_embeds_actual_captures_for_the_snapshot_walkthrough(self):
+        directory = MANUALS / "edition"
+        chapters = [directory / name for name in ("04-operations.md", "04-snapshots.md")]
+        required = ("endpoint-agents", "snapshot", "program-evidence", "software-coverage",
+                    "audit-coverage", "oval", "export")
+        for key in required:
+            with self.subTest(key=key):
+                tag = f"[[figure:{key}]]"
+                self.assertEqual(sum(page.read_text(encoding="utf8").count(tag) for page in chapters), 1)
+                with tempfile.TemporaryDirectory() as directory_name:
+                    page = Path(directory_name) / "page.md"
+                    page.write_text(tag, encoding="utf8")
+                    rendered = EDITION.Renderer({}).blocks(page)
+                ext, mime = ("png", "image/png") if key == "endpoint-agents" else ("jpg", "image/jpeg")
+                image = (directory / "screenshots" / f"{key}.{ext}").read_bytes()
+                self.assertIn(EDITION.data_url(image, mime), rendered)
+                self.assertIn(EDITION.CAPTURES[key], rendered)
+
+
 class SourceSelectionTests(unittest.TestCase):
     def test_tracked_production_sources_are_present_once_with_current_bytes(self):
         """Каждый отслеживаемый production-файл читается из рабочей копии ровно один раз."""

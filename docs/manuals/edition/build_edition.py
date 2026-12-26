@@ -99,6 +99,12 @@ CAPTURES = {
     "segmentation": "Наблюдаемые связи и правила сегментации",
     "inventory": "Инвентаризация и фильтры сохранённых снимков",
     "snapshot": "Карточка узла и результаты Windows OVAL по сохранённым данным",
+    "program-evidence": "Две записи о программе «Клиент архива» в одном снимке",
+    "software-coverage": "Источники сведений о программах и ограничения Windows Installer",
+    "audit-coverage": "Полнота сбора по разделам аудита",
+    "oval": "Сведения о реестре в двух представлениях Windows",
+    "export": "Результаты проверки в автономном HTML-отчёте",
+    "endpoint-agents": "Установочный комплект и зарегистрированные агенты сбора",
     "monitor": "Контроль узлов и утверждение эталона проекта",
     "coverage": "Раздел покрытия",
     "reports": "Таблица отчётов узлов",
@@ -305,7 +311,10 @@ class Renderer:
                                   '1 — имя пользователя. 2 — пароль. 3 — код MFA при настроенном факторе. '
                                   '4 — подтверждение входа.</figcaption></figure>')
                 elif key in CAPTURES:
-                    image = data_url((EDITION / "screenshots" / f"{key}.jpg").read_bytes(), "image/jpeg")
+                    filename = f"{key}.png" if key == "endpoint-agents" else f"{key}.jpg"
+                    capture = EDITION / "screenshots" / filename
+                    mime = "image/png" if capture.suffix == ".png" else "image/jpeg"
+                    image = data_url(capture.read_bytes(), mime)
                     title = html.escape(CAPTURES[key])
                     self.figure_count += 1
                     output.append(f'<figure class="capture"><img src="{image}" alt="{title}">'
@@ -332,7 +341,9 @@ class Renderer:
                 while i < len(lines) and re.match(r"^\d+\. " if ordered else r"^- ", lines[i]):
                     values.append(re.sub(r"^(?:- |\d+\. )", "", lines[i]))
                     i += 1
-                output.append(f"<{tag}>" + "".join(f"<li>{self.inline(v, source)}</li>" for v in values) + f"</{tag}>")
+                start = line.partition(".")[0] if ordered else "1"
+                marker = f' start="{start}"' if start != "1" else ""
+                output.append(f"<{tag}{marker}>" + "".join(f"<li>{self.inline(v, source)}</li>" for v in values) + f"</{tag}>")
             elif not line.startswith("[["):
                 output.append(f"<p>{self.inline(line, source)}</p>")
         return "\n".join(output)
