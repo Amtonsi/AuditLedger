@@ -294,22 +294,44 @@ def validated_unknown(source, matrix):
     return verified
 
 
-def unknown_summary(profiles):
+LATER_BUCKETS = ("all", "some", "none", "untraced")
+
+
+def validated_later_registry(source, group):
+    """Check only address coverage. An observation at a later date cannot change a verdict."""
+    require(isinstance(source, dict) and source.keys() == set(LATER_BUCKETS), "later registry categories")
+    buckets = select(source, *LATER_BUCKETS)
+    require(sum(buckets.values()) == group["rows"] and buckets["untraced"] == group["untraced"],
+            "later registry rows")
+    require(buckets["all"] <= group["by"]["kind"].get("registry", 0)
+            and buckets["all"] + buckets["some"] <= group["involves"]["kind"].get("registry", 0)
+            and buckets["some"] <= group["traced"] - group["by"]["unknown_tests"].get("1", 0),
+            "later registry test coverage")
+    return buckets
+
+
+def unknown_summary(profiles, *, later_registry=False):
     def reduce_rows(groups):
         summary = {k: sum(g[k] for g in groups) for k in ("rows", "traced", "untraced")}
         for section in ("by", "involves"):
             summary[section] = {field: dict(sorted(sum((Counter(g[section][field]) for g in groups),
                                                         Counter()).items())) for field in groups[0][section]}
+        if later_registry:
+            summary["later_registry_coverage"] = {
+                k: sum(g["later_registry_coverage"][k] for g in groups) for k in LATER_BUCKETS
+            }
         return summary
 
-    return {"schema": "auditledger.unknown-evidence/1", "same_state_proven": False,
+    schema = "auditledger.unknown-evidence/2" if later_registry else "auditledger.unknown-evidence/1"
+    return {"schema": schema, "same_state_proven": False,
             "by_profile": profiles,
             "by_reference": {label: reduce_rows([p[label] for p in profiles.values()])
                              for label in ("true", "false")},
             "total": reduce_rows([g for profile in profiles.values() for g in profile.values()])}
 
 
-def summarize(folder, *, unknown=False):
+def summarize(folder, *, unknown=False, later_registry=False):
+    require(not later_registry or unknown, "later registry requires unknown outcomes")
     systems, profiles = {}, {}
     archives, rules, facts, references = set(), {}, {}, set()
     snapshots, inventories, registry_inputs = set(), set(), set()
@@ -322,9 +344,13 @@ def summarize(folder, *, unknown=False):
                 item = part(doc, index, system)
                 saved, fresh = doc["independent_snapshot"], doc["registry_comparison"]
                 if unknown:
-                    profiles[name[:-5]] = validated_unknown(
-                        saved["unknown_evidence"], item["independent_snapshot"]["matrix"]
-                    )
+                    groups = validated_unknown(saved["unknown_evidence"], item["independent_snapshot"]["matrix"])
+                    if later_registry:
+                        later = doc["later_registry_coverage"]
+                        require(isinstance(later, dict) and later.keys() == groups.keys(), "later registry results")
+                        for label, group in groups.items():
+                            group["later_registry_coverage"] = validated_later_registry(later[label], group)
+                    profiles[name[:-5]] = groups
                 archives.add(digest(saved["history"], "archive"))
                 references.add(digest(doc, "reference"))
                 require(facts.setdefault(digest(doc, "facts"), system) == system, "shared facts across systems")
@@ -349,7 +375,7 @@ def summarize(folder, *, unknown=False):
     require(len(archives) == 1 and rules[1][0] != rules[2][0], "catalog edition")
     require(len(snapshots | registry_inputs) == 4 and len(inventories) == 2, "reused snapshots")
     if unknown:
-        return unknown_summary(profiles)
+        return unknown_summary(profiles, later_registry=later_registry)
     return {"schema": "auditledger.replay-summary/1", "same_state_proven": False,
             "by_system": systems, "total": add(*systems.values())}
 
@@ -360,8 +386,12 @@ def main(argv=None):
     parser.add_argument("--output", required=True, type=Path, help="New public summary file")
     parser.add_argument("--unknown", action="store_true",
                         help="Summarize evidence behind unknown outcomes using the full test index")
+    parser.add_argument("--with-later-registry", action="store_true",
+                        help="With --unknown, add coverage of unresolved tests by later registry observations")
     args = parser.parse_args(argv)
-    data = summarize(args.input, unknown=args.unknown)
+    if args.with_later_registry and not args.unknown:
+        parser.error("--with-later-registry requires --unknown")
+    data = summarize(args.input, unknown=args.unknown, later_registry=args.with_later_registry)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(data, stream, indent=2)
         stream.write("\n")

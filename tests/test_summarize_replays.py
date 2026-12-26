@@ -165,6 +165,68 @@ class SummaryTests(TestCase):
             summary.main(args)
         self.assertEqual(output.read_text(encoding="utf-8"), text)
 
+    def test_later_registry_summary_is_opt_in_and_cannot_change_historical_counts(self):
+        shared = unknown_groups("a")[0]
+        for path in self.root.glob("windows*-part*.json"):
+            doc = json.loads(path.read_bytes())
+            doc["independent_snapshot"]["unknown_evidence"] = shared
+            doc["later_registry_coverage"] = {
+                "true": dict(all=0, some=0, none=0, untraced=0),
+                "false": dict(all=1, some=0, none=0, untraced=0),
+            }
+            doc["private_survey"] = "PRIVATE"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+        historical = summary.summarize(self.root, unknown=True)
+        output = self.root / "detail.json"
+        summary.main(["--input", str(self.root), "--output", str(output), "--unknown", "--with-later-registry"])
+        text = output.read_text(encoding="utf-8")
+        self.assertNotIn("PRIVATE", text)
+        result = json.loads(text)
+        self.assertFalse(result["same_state_proven"])
+        self.assertEqual(result["schema"], "auditledger.unknown-evidence/2")
+        result["schema"] = "auditledger.unknown-evidence/1"
+        self.assertEqual(result["total"].pop("later_registry_coverage"), dict(all=4, some=0, none=0, untraced=0))
+        for pair in [result["by_reference"], *result["by_profile"].values()]:
+            for group in pair.values():
+                self.assertEqual(group.pop("later_registry_coverage"),
+                                 dict(all=group["rows"], some=0, none=0, untraced=0))
+        self.assertEqual(result, historical)
+        with self.assertRaises(FileExistsError):
+            summary.main(["--input", str(self.root), "--output", str(output), "--unknown", "--with-later-registry"])
+        with self.assertRaises(ValueError):
+            summary.summarize(self.root, later_registry=True)
+        doc = json.loads(self.first.read_bytes())
+        for bucket in [
+            None, {}, {"all": 1}, dict(all=True, some=0, none=0, untraced=0),
+            dict(all=1, some=0, none=0, untraced=0, PRIVATE=0),
+            dict(all=0, some=1, none=0, untraced=0), dict(all=0, some=0, none=0, untraced=1),
+            dict(all=1, some=0, none=1, untraced=0), dict(all=2, some=0, none=-1, untraced=0),
+        ]:
+            with self.subTest(bucket=bucket):
+                entry = deepcopy(doc)
+                if bucket is None:
+                    del entry["later_registry_coverage"]
+                else:
+                    entry["later_registry_coverage"]["false"] = bucket
+                self.first.write_text(json.dumps(entry), encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    summary.summarize(self.root, unknown=True, later_registry=True)
+                self.assertEqual(summary.summarize(self.root, unknown=True), historical)
+
+    def test_later_registry_counts_cannot_cover_other_evidence_kinds(self):
+        groups, matrix = unknown_groups("ab", "c", "def")
+        row = summary.validated_unknown(groups, matrix)["false"]
+        valid = dict(all=1, some=1, none=1, untraced=0)
+        self.assertEqual(summary.validated_later_registry(valid, row), valid)
+        row["by"]["kind"] = {"mixed": 2, "file": 1}
+        row["involves"]["kind"] = {"registry": 2, "file": 3}
+        with self.assertRaises(ValueError):
+            summary.validated_later_registry(valid, row)
+        self.assertEqual(summary.validated_later_registry(dict(all=0, some=2, none=1, untraced=0), row)["some"], 2)
+        row["involves"]["kind"]["registry"] = 1
+        with self.assertRaises(ValueError):
+            summary.validated_later_registry(dict(all=0, some=2, none=1, untraced=0), row)
+
     def test_unknown_summary_preserves_profile_boundaries_and_strips_original_identifiers(self):
         import xml.etree.ElementTree as ET
         from scripts.acceptance.unknown_evidence import D, diagnostic_rows
