@@ -169,7 +169,7 @@ def create_task(request: Request, project_id: UUID, user: User, csrf: Annotated[
                 timezone: Annotated[str, Form(max_length=64)] = "UTC",
                 allow_text: Annotated[str, Form(max_length=480)] = "",
                 deny_text: Annotated[str, Form(max_length=480)] = "",
-                parallelism: Annotated[int, Form(ge=1)] = 4,
+                parallelism: Annotated[int, Form(ge=1, le=2_147_483_647)] = 4,
                 task_id: UUID | None = None, assessment_profile_id: Annotated[str, Form(max_length=36)] = "",
                 inventory_group: Annotated[str, Form(max_length=48)] = "",
                 after_task_id: Annotated[str, Form(max_length=36)] = "",
@@ -570,7 +570,7 @@ def render_profiles(request, project_id, user, edit, *, error=None, draft=None):
 @router.post("/projects/{project_id}/tasks/profiles/{profile_id}")
 def save_profile(request: Request, project_id: UUID, user: User, csrf: Annotated[str, Form()],
                  name: Annotated[str, Form(max_length=120)], mode: Annotated[Mode, Form()],
-                 platform: Annotated[Platform, Form()] = "any", parallelism: Annotated[int, Form(ge=1)] = 4,
+                 platform: Annotated[Platform, Form()] = "any", parallelism: Annotated[int, Form(ge=1, le=2_147_483_647)] = 4,
                  profile_id: UUID | None = None):
     auth.csrf_check(user, csrf)
     name = name.strip()

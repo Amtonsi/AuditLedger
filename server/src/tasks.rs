@@ -1735,6 +1735,8 @@ mod tests {
             let page = request("GET", format!("/projects/{project}/tasks/profiles"), None).await;
             let body = String::from_utf8(to_bytes(page.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
             assert!(body.contains("HTTP assessment profile"), "{body}");
+            assert!(body.contains(r#"max="2147483647""#));
+            assert!(body.contains("form-validation.js"));
 
             let template = request("POST", format!("/projects/{project}/tasks/report-templates"),
                 Some("csrf=profiles-csrf&name=HTTP+report+template&sections=findings&sections=catalogs&severities=high&severities=low".into())).await;
@@ -1756,11 +1758,15 @@ mod tests {
                 let body = String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
                 assert_eq!(status, StatusCode::SEE_OTHER, "{name}: {status}: {body}");
             }
-            for (index, parallelism) in ["0", "-1", "invalid"].into_iter().enumerate() {
+            for (index, parallelism) in ["0", "-1", "2147483648", "invalid"].into_iter().enumerate() {
                 let response = request("POST", format!("/projects/{project}/tasks"), Some(format!(
                     "csrf=profiles-csrf&name=HTTP-parallelism-invalid-{index}&mode=inventory&platform=any&interval=0&timezone=UTC&parallelism={parallelism}&export_format=pdf"
                 ))).await;
                 assert!(response.status().is_client_error(), "{parallelism} не отклонено");
+                let response = request("POST", format!("/projects/{project}/tasks/profiles"), Some(format!(
+                    "csrf=profiles-csrf&name=HTTP-profile-invalid-{index}&mode=pipeline&platform=windows&parallelism={parallelism}"
+                ))).await;
+                assert!(response.status().is_client_error(), "profile accepted {parallelism}");
             }
         });
         for (name, expected) in [

@@ -37,7 +37,7 @@
         {% for key, label in platforms.items() %}<option value="{{ key }}"{% if draft.platform == key %} selected{% endif %}>{{ label }}</option>{% endfor %}
       </select>{% endif %}
       <label for="profile-parallelism">Одновременных источников</label>
-      <input id="profile-parallelism" type="number" name="parallelism" value="{{ draft.get('parallelism', 4) }}" min="1" max="4" aria-describedby="profile-help" required>
+      <input id="profile-parallelism" type="number" name="parallelism" value="{{ draft.get('parallelism', 4) }}" min="1" max="2147483647" aria-describedby="profile-help" required>
       <small id="profile-help">Изменения применятся к новым запускам заданий с этим профилем.</small>
       <button class="operations-submit">Сохранить профиль</button>
       {% if edit %}<a href="{{ path }}">Отменить редактирование</a>{% endif %}

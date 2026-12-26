@@ -7,6 +7,7 @@
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='/icons/shield-check.svg') }}">
   <link rel="stylesheet" href="{{ url_for('static', path='/app.css') }}">
   {% if user and user.session_seconds_left is defined %}<script src="{{ url_for('static', path='/session.js') }}" defer></script>{% endif %}
+  <script src="{{ url_for('static', path='/form-validation.js') }}" defer></script>
   <script type="module" src="{{ url_for('static', path='/sentinel.js') }}"></script>
   {% block styles %}{% endblock %}
 </head>

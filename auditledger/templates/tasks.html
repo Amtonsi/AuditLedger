@@ -465,7 +465,7 @@
         <textarea id="task-deny" name="deny_text" rows="2" maxlength="480" placeholder="7 01:00-03:00" aria-describedby="deny-help">{{ draft.get('deny_text', '') }}</textarea>
         <small id="deny-help">Запреты имеют приоритет. Окна ограничивают начало задания, в том числе при ручном запуске.</small>
         <label for="task-parallelism">Одновременных источников</label>
-        <input id="task-parallelism" name="parallelism" type="number" min="1" max="4" value="{{ draft.get('parallelism', 4) }}" required aria-describedby="parallelism-help">
+        <input id="task-parallelism" name="parallelism" type="number" min="1" max="2147483647" value="{{ draft.get('parallelism', 4) }}" required aria-describedby="parallelism-help">
         <small id="parallelism-help">Меньшее число снижает нагрузку на файловые источники и обработчик OVAL.</small>
       </details>
       <details class="task-window-editor"{% if draft.after_task_id or draft.exclusive %} open{% endif %}>

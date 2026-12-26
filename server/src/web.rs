@@ -492,6 +492,7 @@ mod tests {
             "/static/app.css",
             "/static/login.js",
             "/static/sentinel.js",
+            "/static/form-validation.js",
             "/static/supernova.js",
             "/static/supernova.wasm",
             "/static/star-renderer.js",

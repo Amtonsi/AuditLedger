@@ -2987,6 +2987,14 @@ class IntegrationTests(unittest.TestCase):
 
     def test_task_and_profile_parallelism_accept_positive_i32_values(self):
         tasks = f"/projects/{self.project}/tasks"
+        for endpoint in (tasks, tasks + "/profiles"):
+            with self.subTest(form=endpoint):
+                page = self.client.get(endpoint)
+                self.assertEqual(page.status_code, 200)
+                fields = re.findall(r'<input[^>]*name="parallelism"[^>]*>', page.text)
+                self.assertEqual(len(fields), 1)
+                self.assertIn('min="1"', fields[0])
+                self.assertIn('max="2147483647"', fields[0])
         for value in (1000, 2_147_483_647):
             with self.subTest(endpoint="task", parallelism=value):
                 response = self.client.post(tasks, data={
@@ -3010,7 +3018,7 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual({row["name"]: row["parallelism"] for row in saved_profiles},
                          {name.replace("Parallel", "Profile"): value for name, value in expected.items()})
         for endpoint, prefix in ((tasks, "Rejected parallel"), (tasks + "/profiles", "Rejected profile")):
-            for value in (0, -1):
+            for value in (0, -1, 2_147_483_648):
                 with self.subTest(endpoint=endpoint, parallelism=value):
                     response = self.client.post(endpoint, data={
                         "csrf": self.csrf, "name": f"{prefix} {value}", "mode": "inventory", "parallelism": value,
