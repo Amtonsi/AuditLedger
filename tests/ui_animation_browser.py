@@ -67,6 +67,7 @@ INSTRUMENTATION = r"""
 
 PROJECT = "/projects/qa-project"
 INVENTORY = PROJECT + "/network/managed-inventory"
+TASKS = PROJECT + "/tasks"
 
 
 def render_pages(destination: Path) -> dict[str, bytes]:
@@ -102,6 +103,14 @@ def render_pages(destination: Path) -> dict[str, bytes]:
         ).encode("utf-8")
         destination.joinpath("welcome.html" if welcome else template + ".html").write_bytes(data)
         pages[path] = data
+    pages[TASKS] = environment.get_template("tasks.html").render(
+        request=ns({"url": {"path": TASKS}}), user=user, project=project, role=project.role,
+        can_manage=True, tasks=[], draft={}, inventory_options={}, inventory_groups={}, audit_accounts={}, modes={},
+        operation_labels={"running": "Выполняется", "completed": "Завершено"},
+        runs=[dict(id="long", name="П" * 120, status="running", created_at=run.created_at),
+              dict(id="empty", name="Снимки офиса", status="completed", empty_collection=True,
+                   created_at=run.created_at, finished_at=run.created_at)],
+    ).encode("utf-8")
     pages["/login.html"] = environment.get_template("login.html").render(
         request=ns({"url": {"path": "/"}}), user=None, message="",
     ).encode("utf-8")
@@ -264,6 +273,35 @@ def check_compact_layout(cdp: CDP, mode: str, checks: dict) -> None:
         document.querySelector('#snapshot-subnet').getClientRects().length > 0 &&
         document.querySelector('#snapshot-sort').getClientRects().length > 0
     )""")
+
+
+def check_task_history(cdp: CDP, base: str, checks: dict) -> None:
+    cdp.call("Page.navigate", {"url": base + TASKS})
+    if not page_ready(cdp, TASKS, "document.fonts.status === 'loaded' && !!document.querySelector('#task-history')"):
+        checks["task_history_ready"] = False
+        return
+    metrics = {"width": 1440, "height": 1000, "deviceScaleFactor": 1, "mobile": False}
+    try:
+        for width in (320, 768, 1344):
+            cdp.call("Emulation.setDeviceMetricsOverride", dict(metrics, width=width))
+            checks[f"task_history_readable_{width}"] = cdp.evaluate("""(() => {
+                const box = document.querySelector('.operations-history .scroll');
+                const badges = [...box.querySelectorAll('td .status')];
+                const rect = box.getBoundingClientRect();
+                return document.documentElement.scrollWidth <= document.documentElement.clientWidth &&
+                    badges.map(b => b.textContent.trim()).join('|') === 'Выполняется|Снимки не получены' &&
+                    badges.every(b => {
+                        const range = document.createRange();
+                        range.selectNodeContents(b);
+                        return range.getClientRects().length === 1;
+                    }) && [...box.querySelectorAll('th')].every(th => {
+                        box.scrollLeft += th.getBoundingClientRect().left - rect.left;
+                        const cell = th.getBoundingClientRect();
+                        return cell.left >= rect.left - 1 && cell.right <= rect.right + 1;
+                    });
+            })()""")
+    finally:
+        cdp.call("Emulation.setDeviceMetricsOverride", metrics)
 
 
 def check_sign_out(cdp: CDP, base: str, checks: dict, diagnostics: dict, phases: dict) -> None:
@@ -512,6 +550,8 @@ def main() -> None:
             phases[len(cdp.events)] = "welcome_reduced"
             cdp.call("Page.navigate", {"url": base + "/welcome.html"})
             checks["reduced_welcome"] = wait_until(cdp, "document.getElementById('welcome-continue')?.hidden===true && !document.documentElement.classList.contains('assembling') && document.querySelector('[data-supernova]').dataset.supernovaRunning==='false' && window.__uiAnimationMetrics().pending===0")
+            phases[len(cdp.events)] = "task_history"
+            check_task_history(cdp, base, checks)
             check_workspace(cdp, base, checks, diagnostics, phases)
             outside_fixture = {
                 event["params"]["requestId"] for event in cdp.events
@@ -547,7 +587,7 @@ def main() -> None:
         "failed": sum(value is not True for value in checks.values()),
         "console_errors": console_errors,
         "diagnostics": diagnostics,
-        "scope": "Synthetic welcome, home, project and inventory pages in isolated headless Chrome; no live UI or database.",
+        "scope": "Synthetic welcome, home, project, task history and inventory pages in isolated headless Chrome; no live UI or database.",
     }
     evidence.parent.mkdir(parents=True, exist_ok=True)
     evidence.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

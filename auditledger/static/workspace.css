@@ -143,6 +143,8 @@
 .operations-create { grid-column: 2; grid-row: 1 / span 2; }
 .operations-layout:has(.operations-create) { grid-template-rows: auto 1fr; }
 .operations-layout .operations-history { grid-column: 1; }
+.operations-history td:first-child { min-width: 10rem; overflow-wrap: anywhere; }
+.operations-history .status { white-space: nowrap; }
 .operations-task { padding: 12px 0; border-bottom: var(--hairline) solid var(--line); }
 .operations-task header, .operations-section-title { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
 .operations-task h3, .operations-section-title h2, .operations-section-title h3 { margin: 0; }
