@@ -99,13 +99,20 @@ def test_fallback_tls_returns_retryable_status_on_database_contention(tmp_path, 
     server_certificates.initialize(root, "127.0.0.1")
     trusted = ssl.create_default_context(cafile=str(root / "ca.pem"))
     with ExitStack() as resources:
-        resources.enter_context(patch.object(endpoint_channel, "process_request",
-                                             side_effect=psycopg.errors.QueryCanceled))
+        # Read the real poll frame before simulating contention. Closing TLS with
+        # unread client data can reset the connection before the reply arrives.
+        authenticate = resources.enter_context(patch.object(
+            endpoint_agents, "authenticate_header", side_effect=psycopg.errors.QueryCanceled,
+        ))
+        codec = resources.enter_context(patch.object(endpoint_agent_linux, "json", wraps=json))
         port = endpoint_channel.serve_in_thread(resources, ip_address("127.0.0.1"), 0,
                                                 *server_certificates.certificate_files(root))
         with pytest.raises(endpoint_agent_linux.ChannelUnavailable):
             endpoint_agent_linux.tls_request("127.0.0.1", port, trusted,
                                              {"Authorization": "Fixture"}, "poll", None)
+        authenticate.assert_called_once_with("Fixture")
+        codec.loads.assert_called_once()
+        assert json.loads(codec.loads.call_args.args[0]) == {"status": 503}
 
 
 @pytest.mark.skipif(os.name != "nt" or not socket.has_ipv6, reason="Windows with IPv6 is required")
