@@ -498,6 +498,7 @@ def strict_match(report, *, snapshot, inventory, history):
     if not isinstance(exact, dict) or exact.keys() != {"definitions", "tests"}:
         raise ValueError("Missing same-facts comparison")
     pairs = report["comparisons"]
+    reference = None
     for kind, claimed in exact.items():
         n = checks.count(report[kind])
         checks.require(n > 0, "empty reference")
@@ -505,6 +506,12 @@ def strict_match(report, *, snapshot, inventory, history):
         rust_size, rs, _, _ = checked_pair(pairs["reference_rust"][kind], n)
         actual, engines, _, _ = checked_pair(pairs["python_rust"][kind], python_size)
         checks.require(actual == rust_size and claimed is (py and rs and engines), "same-facts flag")
+        if claimed:
+            # The three status distributions must agree. Aggregates alone cannot
+            # establish which individual rows matched.
+            _, distribution = checks.same_facts(report, kind)
+            if kind == "definitions":
+                reference = distribution
     matched = all(exact.values())
     if snapshot != ("independent_snapshot" in report) or inventory != ("registry_comparison" in report):
         raise ValueError("Unexpected comparison set")
@@ -512,13 +519,24 @@ def strict_match(report, *, snapshot, inventory, history):
         independent = report["independent_snapshot"]
         _, equal, stats, cells = checked_pair(independent["definitions"], report["definitions"])
         checks.require(independent["equal_outcomes"] is equal, "independent result")
+        if reference is not None and not independent["definitions"]["missing"]:
+            checks.require(reference == checks.marginal(cells, 0), "independent reference")
+        if (equal or "counts" in independent) and not independent["definitions"]["extra"]:
+            checks.require(checks.histogram(independent["counts"], checks.RESULTS) == checks.marginal(cells, 1),
+                           "independent distribution")
         checks.require(history == ("history" in independent), "history selection")
         if history:
             checks.history(independent["history"], stats, cells)
         matched = matched and equal
     if inventory:
         registry = report["registry_comparison"]
-        checks.registry_counts(registry)
+        if "diagnostics" in report.get("coverage", {}):
+            base = checks.coverage(report["coverage"])
+            records = checks.registry(registry, base)
+            checks.require(records["literal_objects"] + records["excluded_registry_objects"] <= base["objects"],
+                           "registry object count")
+        else:
+            checks.registry_counts(registry)
         matched = matched and 0 < registry["literal_objects"] == registry["exact"]
     return matched
 

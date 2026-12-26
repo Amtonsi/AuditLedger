@@ -14,7 +14,8 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from auditledger import managed_inventory, oval, windows_audit
+from auditledger import folder_snapshots, managed_inventory, oval, windows_audit
+from .compare_snapshot_imports import typed
 from .replay_scanoval import bounded_read, sha, unique_object
 from .registry_evidence import index_views, standalone
 
@@ -110,13 +111,19 @@ def check(snapshot, native_test, profiles=()):
                        env={**os.environ, "AUDITLEDGER_QA_INVENTORY_DIR": str(root)},
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         native = json.loads(bounded_read(root / "quality.json", 1024 * 1024), object_pairs_hook=unique_object)
-    if (native["snapshot_sha256"] != sha(raw) or native["registry_records"] != records
-            or native["registry_views"] != views or type(native["audit_incomplete"]) is not bool):
+    if (native["snapshot_sha256"] != sha(raw) or type(native["registry_records"]) is not int
+            or native["registry_records"] != records or typed(native["registry_views"]) != typed(views)
+            or type(native["audit_incomplete"]) is not bool):
         raise ValueError("The two imports do not agree")
     if checked_counts(native.get("system_files", {}), {"files", "folders"}) != system_files:
         raise ValueError("System file imports do not agree")
     sections = checked_counts(native["audit_sections"],
                               {"collected", "partial", "not_applicable", "unavailable", "other"})
+    # Compare normalized status counts. Older inventories may omit entire sections.
+    # The native summary does not expose the identity or contents of individual sections.
+    saved = folder_snapshots.parse(raw, "192.0.2.1")["audit"]["sections"]
+    if saved.keys() != windows_audit.SECTIONS.keys() or sections != Counter(v["status"] for v in saved.values()):
+        raise ValueError("Audit section counts differ between imports")
     incomplete = bool(sections.get("partial") or sections.get("unavailable"))
     if native["audit_incomplete"] != incomplete:
         raise ValueError("The import warning does not describe the audit sections")

@@ -33,6 +33,73 @@ def example(version="10.0.19045", caption="Windows 10 Pro", arch="x64"):
 
 
 class CompareImports(TestCase):
+    def test_legacy_sections_can_be_completed_without_inventing_collected_values(self):
+        doc, _ = example("5.1.2600", "Windows XP Professional", "x86")
+        omitted = {"servicing", "uac", "secure_boot", "disk_protection"}
+        for key in tool.windows_audit.SECTIONS.keys() - omitted:
+            doc["sections"].setdefault(key, {"status": "unavailable"})
+        doc["sections"]["firewall"] = {"status": "unknown"}
+        doc["sections"]["remote_desktop"] = {"status": "partial", "value": {"enabled": False, "nla": None}}
+        self.assertEqual(len(doc["sections"]), 13)
+        for statuses in ({}, {"secure_boot": {"status": "not_applicable"}}):
+            doc["sections"].update(statuses)
+            raw = encode(doc)
+            report = tool.folder_snapshots.parse(raw, "192.0.2.1")
+            result = tool.compare(raw, encode({"report": report}))
+            self.assertTrue(result["exact"])
+            self.assertEqual(result["sections"]["matched"], 17)
+
+    def test_shared_section_loss_cannot_be_hidden_by_normalized_placeholders(self):
+        for failure in ("empty", "unknown", "unsupported", "lost", "changed", "invalid_row", "invented"):
+            with self.subTest(failure=failure):
+                doc, _ = example()
+                if failure == "empty":
+                    doc["sections"].clear()
+                elif failure == "unknown":
+                    doc["sections"]["services"]["status"] = "unknown"
+                elif failure == "invented":
+                    doc["sections"]["services"] = {"status": "unavailable"}
+                elif failure == "unsupported":
+                    doc["sections"]["PRIVATE"] = doc["sections"].pop("services")
+                elif failure == "invalid_row":
+                    doc["sections"]["services"]["value"]["entries"].append(None)
+                raw = encode(doc)
+                report = tool.folder_snapshots.parse(raw, "192.0.2.1")
+                sections = report["audit"]["sections"]
+                if failure == "lost":
+                    sections["services"] = {"status": "unavailable"}
+                elif failure == "invented":
+                    sections["services"] = {"status": "collected", "value": {"entries": []}}
+                elif failure == "changed":
+                    sections["services"]["value"]["entries"][0]["pid"] = False
+                with mock.patch.object(tool.folder_snapshots, "parse", return_value=report):
+                    result = tool.compare(raw, encode({"report": report}))
+                self.assertEqual(result["sections"]["matched"], 17)
+                self.assertFalse(result["exact"])
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_shared_evidence_swaps_preserve_pair_counts_but_not_software_identity(self):
+        for failure in ("swap", "view", "version"):
+            with self.subTest(failure=failure):
+                doc, _ = example()
+                rows = doc["inventory"]["software"]
+                rows[0].update(name="A", reference="PRIVATE_1", version="1.0")
+                rows[1].update(name="B", reference="PRIVATE_2", source="user_registry")
+                raw = encode(doc)
+                report = tool.folder_snapshots.parse(raw, "192.0.2.1")
+                a, b = report["software"]
+                if failure == "swap":
+                    a["evidence"], b["evidence"] = b["evidence"], a["evidence"]
+                elif failure == "view":
+                    a["evidence"][0].pop("registry_view")
+                else:
+                    a["version"] = "2.0"
+                with mock.patch.object(tool.folder_snapshots, "parse", return_value=report):
+                    result = tool.compare(raw, encode({"report": report}))
+                self.assertEqual(result["evidence"]["server"]["matched"], 2)
+                self.assertFalse(result["exact"])
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_shared_update_loss_is_not_equivalent_to_deduplication(self):
         doc, _ = example()
         doc["inventory"]["updates"] = ["KB1", "KB2", "KB1"]

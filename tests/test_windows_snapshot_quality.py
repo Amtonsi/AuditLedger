@@ -65,7 +65,10 @@ class WindowsSnapshotQualityTests(TestCase):
             fields = {r"HKEY_LOCAL_MACHINE\Software\Example!Name": [
                 {"status": "complete", "type": "reg_sz", "windows_view": "64_bit", "value": "private-value"}]}
             snapshot = {"format": "auditledger-windows-offline/1", "platform": "windows",
-                        "inventory": {"registry_facts": fields}, "captured_at": "2026-01-01T00:00:00Z"}
+                        "inventory": {"registry_facts": fields, "host": "PRIVATE", "platform": "windows",
+                                      "os": "Windows 11", "release": "10.0.22631", "build": "22631",
+                                      "architecture": "x64", "role": "workstation", "software_coverage": {}},
+                        "captured_at": "2026-01-01T00:00:00Z"}
             sample = {"files": [{"path": "private-value"}], "folders": [{"status": "unavailable"}]}
             snapshot["sections"] = {"system_files": {"status": "collected",
                                                      "value": {"status": "collected", "value": sample}}}
@@ -75,18 +78,25 @@ class WindowsSnapshotQualityTests(TestCase):
             summary = {"snapshot_sha256": quality.sha(path.read_bytes()), "registry_records": 1,
                        "registry_views": quality.view_counts(fields), "audit_incomplete": True,
                        "system_files": {"files": 1, "folders": 1},
-                       "audit_sections": {"partial": 1}, "profiles": [], "extra": "private-value"}
+                       "audit_sections": {"collected": 1, "partial": 1, "unavailable": 15},
+                       "profiles": [], "extra": "private-value"}
 
             def native(command, *, cwd, **kwargs):
                 self.assertEqual({p.name for p in cwd.iterdir()}, {"snapshot.json"})
                 (cwd / "quality.json").write_text(json.dumps(summary), encoding="utf-8")
 
-            with mock.patch.object(quality.managed_inventory, "windows_report", return_value=snapshot["inventory"]), \
-                    mock.patch.object(quality.subprocess, "run", side_effect=native):
+            with mock.patch.object(quality.subprocess, "run", side_effect=native):
                 report = quality.check(path, exe)
                 self.assertTrue(report["audit_incomplete"])
                 self.assertNotIn("private-value", json.dumps(report))
                 self.assertEqual(report["system_files"], {"files": 1, "folders": 1})
+                for updates in ({"registry_records": True}, {"registry_records": 1.0},
+                                {"registry_views": [{**summary["registry_views"][0], "present": True}]},
+                                {"audit_sections": {"partial": 1}},
+                                {"audit_sections": {"partial": 2, "unavailable": 15}},
+                                {"audit_sections": {"collected": 1, "partial": 1, "unavailable": 14, "other": 1}}):
+                    with self.subTest(updates=updates), mock.patch.dict(summary, updates), self.assertRaises(ValueError):
+                        quality.check(path, exe)
                 summary["system_files"]["files"] = 0
                 with self.assertRaisesRegex(ValueError, "imports"):
                     quality.check(path, exe)

@@ -41,6 +41,49 @@ def same_pairs(count):
 
 
 class ArchiveReplayTests(TestCase):
+    def test_strict_registry_counts_must_fit_available_reference_objects(self):
+        proof = {"definitions": 1, "tests": 1, "exact": {"definitions": True, "tests": True},
+                 "comparisons": same_pairs(1), "coverage": {"available": 1, "incomplete": 0, "missing": 0,
+                     "diagnostics": {"confirmed_absent": 0, "not_applicable": 0, "error": 0, "not_collected": 0,
+                                     "partial": 0, "mentions_absence": 0, "mentions_error": 0, "gaps": {}}},
+                 "registry_comparison": {"literal_objects": 1, "excluded_registry_objects": 0, "exact": 1,
+                                         "unresolved": 0, "representation_differences": 0, "counts": {"typed_value": 1}}}
+        flags = {"snapshot": False, "inventory": True, "history": False}
+        self.assertTrue(replay.strict_match(proof, **flags))
+        proof["registry_comparison"]["counts"] = {"absent": 1}
+        with self.assertRaises(ValueError):
+            replay.strict_match(proof, **flags)
+        proof["coverage"]["diagnostics"]["confirmed_absent"] = 1
+        self.assertTrue(replay.strict_match(proof, **flags))
+        proof["registry_comparison"]["excluded_registry_objects"] = 1
+        with self.assertRaises(ValueError):
+            replay.strict_match(proof, **flags)
+
+    def test_strict_match_rejects_contradictory_status_counts_across_pairs(self):
+        unknown = replay.summarize({1: "unknown"}, {1: "unknown"})
+        self.assertEqual((unknown["matched"], unknown["matched_boolean"]), (1, 0))
+        proof = {"definitions": 1, "tests": 1, "exact": {"definitions": True, "tests": True},
+                 "comparisons": same_pairs(1)}
+        flags = {"inventory": False, "snapshot": False, "history": False}
+        for key in proof["comparisons"]:
+            with self.subTest(key=key):
+                proof["comparisons"] = same_pairs(1)
+                proof["comparisons"][key]["definitions"] = unknown
+                with self.assertRaises(ValueError):
+                    replay.strict_match(proof, **flags)
+        for pair in proof["comparisons"].values():
+            pair["definitions"] = unknown
+        self.assertTrue(replay.strict_match(proof, **flags))
+        flags["snapshot"] = True
+        for rows, counts in ((replay.summarize({1: "true"}, {1: "true"}), {"true": 1}),
+                             (unknown, {"true": 1})):
+            with self.subTest(counts=counts, boolean=rows["matched_boolean"]):
+                proof["independent_snapshot"] = {"equal_outcomes": True, "definitions": rows, "counts": counts}
+                with self.assertRaises(ValueError):
+                    replay.strict_match(proof, **flags)
+        proof["independent_snapshot"]["counts"] = {"unknown": 1}
+        self.assertTrue(replay.strict_match(proof, **flags))
+
     def run_replay(self, archived=ARCHIVE_XML, facts=FACTS_XML, rules=RULES_XML, *, round_trip=True):
         with TemporaryDirectory() as folder:
             paths = [Path(folder) / name for name in ("rules.xml", "facts.xml", "archive.xml")]

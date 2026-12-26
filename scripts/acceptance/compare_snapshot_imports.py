@@ -11,7 +11,7 @@ from pathlib import Path
 import re
 import sys
 
-from auditledger import folder_snapshots, windows_audit
+from auditledger import folder_snapshots, managed_inventory, windows_audit
 from auditledger.sources.base import json_document
 
 
@@ -80,6 +80,53 @@ def software(rows):
     # Presentation order can differ. Preserve multiplicity, all typed columns,
     # and the relationship of each evidence record to its program.
     return Counter(typed({**row, "evidence": sorted(row["evidence"], key=typed)}) for row in rows)
+
+
+def bindings(rows, *, imported=False, modern=False):
+    # Equal (source, reference) totals cannot prove that each program kept its own evidence.
+    result = Counter()
+    for row in rows:
+        if modern and not imported:
+            row = managed_inventory._modern_file_version(row)
+        identity = tuple(managed_inventory.text(row.get(field), limit).casefold()
+                         for field, limit in (("name", 320), ("version", 160), ("vendor", 320)))
+        for item in row["evidence"] if imported else [row]:
+            source, view = item["source"], item.get("registry_view")
+            if source not in ("registry", "user_registry") or type(view) is not int or view not in (32, 64):
+                view = None
+            result[identity, source, item["reference"], view] += 1
+    return result
+
+
+def retained(original, saved):
+    # Normalization can append derived fields, but must not silently discard a supplied observation.
+    if isinstance(original, dict):
+        return isinstance(saved, dict) and all(k in saved and retained(v, saved[k]) for k, v in original.items())
+    if isinstance(original, list):
+        return (isinstance(saved, list) and len(original) == len(saved)
+                and all(retained(a, b) for a, b in zip(original, saved)))
+    return type(original) is type(saved) and original == saved
+
+
+def sections_preserved(source, saved, *, xp):
+    if not source:
+        return False
+    for name, entry in source.items():
+        if not isinstance(entry, dict) or name not in saved or not isinstance(saved[name], dict):
+            return False
+        status, value = windows_audit._sample_fields(name, entry)
+        actual = saved[name]
+        if status in ("unavailable", "unknown", "not_applicable"):
+            if (value not in (None, {}, []) or actual.get("status") not in ("unavailable", "not_applicable")
+                    or (status == "not_applicable" and actual.get("status") != status)):
+                return False
+            continue
+        if xp and name == "remote_desktop" and isinstance(value, dict) and value.get("nla") is None:
+            value = {**value, "nla": "not_applicable"}
+        if (status not in ("collected", "partial") or actual.get("status") not in ("collected", "partial")
+                or not isinstance(value, dict) or not retained(value, actual.get("value"))):
+            return False
+    return True
 
 
 def updates_match(source, local, server):
@@ -166,6 +213,11 @@ def _compare(raw, exported):
         return {key: report[key] for key in APPLICATION_FIELDS if key in report}
 
     flags = {
+        "source_sections_match": all(sections_preserved(doc["sections"], saved, xp=source["release"].startswith("5."))
+                                     for saved in (left, right)),
+        "software_bindings_match": (bindings(source["software"], modern=source["release"].startswith("10.0."))
+                                    == bindings(local["software"], imported=True)
+                                    == bindings(server["software"], imported=True)),
         "node_identity_match": typed(local.get("node_identity")) == typed(server.get("node_identity")),
         "application_fields_match": typed(applications(local)) == typed(applications(server)),
         "application_paths_match": application_paths(source) == application_paths(local) == application_paths(server),
