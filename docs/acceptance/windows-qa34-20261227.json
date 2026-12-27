@@ -1,0 +1,457 @@
+{
+  "schema": "auditledger.qa34-release-review/1",
+  "date": "2026-12-27",
+  "commit": "920372e56cd78fff509f29655cf8c49d5689d708",
+  "test_commit": "920372e56cd78fff509f29655cf8c49d5689d708",
+  "product_delta_after_build": false,
+  "status": "test_build",
+  "release_tag_changed": false,
+  "installer": {
+    "commit": "920372e56cd78fff509f29655cf8c49d5689d708",
+    "filename": "AuditLedger-1.0.0-QA34-20261227-Windows-x64-Setup.exe",
+    "sha256": "3dadd96cdb78fa57229fa6142f570452e48d7d032747581aba2daaf4cb215fed",
+    "bytes": 1003151888,
+    "payload_files": 1582,
+    "installer_files": 7,
+    "installer_scripts_verified": true,
+    "guide_sha256": "b6d43fb139f1a66ad7ae83065e1728c986c792c07bf6d17f79855395a15027cb",
+    "server_sha256": "f84597b9b148d91ac9df7dece8ed87c8e656fb0b44f25b9fdf75bdeb886fd94b",
+    "runtime_smoke": true,
+    "interactive_setup": false,
+    "authenticode": "NotSigned",
+    "files_unchanged_since_qa33": 1580
+  },
+  "tests": {
+    "server": {
+      "passed": 495,
+      "failed": 0,
+      "postgres_separate": 74,
+      "archived_input_tests_not_repeated": 6,
+      "verified_only_in_previous_qa32_log": [
+        "official_defender_materializer_collects_product_version",
+        "official_defender_partial_coverage_never_creates_boolean_rows",
+        "official_defender_partial_unavailable_and_missing_coverage_stay_unknown",
+        "official_defender_rows_use_frozen_facts_and_provenance",
+        "official_defender_without_evidence_stays_unknown",
+        "real_edge_snapshot_projects_wow6432_registry_without_confirming_edge92"
+      ]
+    },
+    "postgres": {
+      "passed": 74,
+      "failed": 0,
+      "cleanup": "passed",
+      "test_binary_sha256": "098510b0b8cb00d01219f93cc74905fde6016e3da0503358f8ee553abbace37d"
+    },
+    "native_installer": {
+      "passed": 9,
+      "isolated_postgres_boot": 1,
+      "active_installation_updated": false,
+      "boot_after_os_restart": false
+    },
+    "desktop": {
+      "navigations": 124,
+      "clicks": 115,
+      "downloads": 17,
+      "captures": 26,
+      "httpErrors": 0,
+      "js": 0,
+      "passed": 87,
+      "http": {
+        "200": 3442,
+        "303": 2
+      },
+      "navigation": {
+        "rail": 26,
+        "projectName": 26,
+        "activeLink": 26,
+        "backToOrigin": 26
+      },
+      "sample_pairs": 8,
+      "sample_links": 24,
+      "inventory_pdfs": 3,
+      "registry_entries_in_fixture": 1,
+      "fixture_unchanged": true,
+      "isolated_cleanup": true,
+      "first_supplement_background_request_cancelled": 1,
+      "repeat_supplement_cancelled": 0,
+      "additional_run_counted_twice": false,
+      "title_checks_passed": 3,
+      "temporary_stacks_cleaned": 3
+    },
+    "guide": {
+      "unit_tests_passed": 12,
+      "verified": true,
+      "illustrations": 49,
+      "internal_targets": 5668
+    },
+    "offline_comparison_checks": {
+      "passed": 109,
+      "subtests_passed": 396,
+      "cases_are_synthetic": true
+    },
+    "snapshot_page": {
+      "passed": 23,
+      "subtests_passed": 42
+    },
+    "snapshot_exports": {
+      "focused_regressions": 27,
+      "rechecked_in_server_suite": true,
+      "unicode_title": true,
+      "multibyte_whitespace": true,
+      "empty_and_null_sections": true,
+      "kept_explicit_zero_counts": true
+    },
+    "windows_fixture_cleanup": {
+      "iterations": 50,
+      "tests": 450,
+      "errors": 0,
+      "failed": 0,
+      "extra_files": 0
+    },
+    "preflight_load": {
+      "seconds": 30,
+      "jobs": 34,
+      "reports": 2176,
+      "bad_operations": 0,
+      "cleaned": true
+    },
+    "training_document": {
+      "sha256": "356d6f7753b51f736a2af6e83cac6700926c374a7593cdbac36aa6863602dcc7",
+      "pages": 2,
+      "equivalent_renders": 3,
+      "registry_entries": 1,
+      "oval_true": 1,
+      "oval_unknown": 1,
+      "version_matches": 0,
+      "title": "Аудит защищённости узла",
+      "same_layout_as_previous": true,
+      "only_visible_change_from_previous": "generated_snapshot_id",
+      "verified_title_readers": [
+        "PDFium",
+        "Poppler"
+      ],
+      "rendered_page_sha256": [
+        "6ab53e6ee6f82d3141c62cde178b269badc91539c14732832d23e0921abd7692",
+        "afea0a83bd733b7cab26a0ac1c392276c079118e2b385a5940f2642cb7dc5822"
+      ]
+    },
+    "python": {
+      "passed": 775,
+      "failed": 0,
+      "subtests_passed": 1708,
+      "warnings": 3,
+      "library_warnings": [
+        "Starlette",
+        "ldap3"
+      ],
+      "isolated_postgres_stopped": true
+    },
+    "load_diagnostics": {
+      "test_only_commit": "2beef45131aa71b38ed409c56e51942b72a9cc77",
+      "passed": 13,
+      "subtests_passed": 32,
+      "scope": "measurement and disposable stack shutdown use separate samples",
+      "pilot_seconds": 30,
+      "pilot_completed": 134,
+      "pilot_reports": 8576,
+      "pilot_before_stop": {
+        "sqlstate": {},
+        "events": {}
+      },
+      "pilot_after_exit": {
+        "sqlstate": {
+          "08006": 3
+        },
+        "events": {}
+      }
+    },
+    "changed_python_test_modules": {
+      "source_commit": "15e85ed41420b0353910608052d829d96bef73ae",
+      "modules": 9,
+      "passed": 162,
+      "subtests_passed": 503,
+      "counted_toward_full_suite": false
+    },
+    "load": {
+      "verdict": "PASS",
+      "queue_verdict": "PASS",
+      "cleaned": true,
+      "healthy_samples": 181,
+      "elapsed_seconds": 1800.0002908000024,
+      "last_sample_completed": 7030,
+      "completed": 7038,
+      "verified_reports": 450432,
+      "bad_operations": 0,
+      "same_binary": true,
+      "sources_per_operation": 64,
+      "checks_per_source": 48,
+      "queue_depth": 8,
+      "latency_ms": {
+        "/readyz": {
+          "median": 7.695,
+          "max": 298.654
+        },
+        "/healthz": {
+          "median": 0.907,
+          "max": 25.596
+        }
+      },
+      "max_sample_gap": 10.010299999999916,
+      "active_queue": {
+        "seconds_with_overlap": 1800,
+        "dual_busy_seconds": 1800.0,
+        "idle_seconds": 0.0,
+        "longest_idle_seconds": 0.0,
+        "min_simultaneous": 6,
+        "max_simultaneous": 8,
+        "min_dual_busy_per_10s": 10.0
+      },
+      "min_active": 6,
+      "both_at_sample": 181,
+      "seconds_with_overlap": 1800,
+      "dual_busy_seconds": 1780.1025,
+      "idle_seconds": 0.0,
+      "longest_idle_seconds": 0.0,
+      "min_simultaneous": 1,
+      "max_simultaneous": 2,
+      "min_dual_busy_per_10s": 9.8214,
+      "diagnostics_before_stop": {
+        "sqlstate": {},
+        "events": {}
+      },
+      "diagnostics_after_exit": {
+        "sqlstate": {
+          "08006": 3,
+          "57P01": 1
+        },
+        "events": {}
+      },
+      "independent_timing": {
+        "running": {
+          "zero_us": 0,
+          "one_us": 19897529,
+          "two_or_more_us": 1780102471,
+          "peak": 2,
+          "minimum": 1,
+          "seconds_with_overlap": 1800,
+          "gaps": 0,
+          "longest_gap_us": 0,
+          "min_dual_busy_per_10s_us": 9821356
+        },
+        "in_queue_or_running": {
+          "zero_us": 0,
+          "one_us": 0,
+          "two_or_more_us": 1800000000,
+          "peak": 8,
+          "minimum": 6,
+          "seconds_with_overlap": 1800,
+          "gaps": 0,
+          "longest_gap_us": 0,
+          "min_dual_busy_per_10s_us": 10000000
+        }
+      },
+      "time_series_sha256": {
+        "qa34-load-samples.csv": "25b8ccc7d223b095b8d95937d866142e6e9347b1edb595d253f14901081a9bdf",
+        "qa34-load-intervals.csv": "229f9f810a8cbf611c72d526365f48c5d8341f6674d0e1b07fe0cc09043881a9"
+      },
+      "independent_replay_verified": true,
+      "load_summary_sha256": "e826dac7c086eac0d68531ab9912e891bc14ce4776b81a99f86366b639d3af40",
+      "source": "isolated_local_synthetic_reports",
+      "window_seconds": 1800,
+      "diagnostics_after_exit_is_cumulative": true,
+      "throughput_10s": {
+        "intervals": 180,
+        "max": 57,
+        "min": 3,
+        "median": 40.0,
+        "sample_seconds": [
+          1550,
+          1560,
+          1570
+        ],
+        "completed_delta": [
+          6,
+          3,
+          33
+        ],
+        "cause_proven": false
+      }
+    }
+  },
+  "archived_comparison": {
+    "input_build": "QA33",
+    "input_commit": "892c740d666e6c138b88c7e1dd97a7a88593e630",
+    "profile_reports": 4,
+    "matrix_recomputed_from_stored_reports": true,
+    "matrix_sha256": "e4b1b2b269d3c5a2b2c52e51077e1f744fad8ac23b4c390eba491969d1d81167",
+    "raw_snapshots_reassessed": false,
+    "same_state_proven": false,
+    "same_facts": {
+      "definitions": {
+        "rows": 96178,
+        "matched": 96178,
+        "different": 0,
+        "matched_boolean": 96011,
+        "same_unknown": 167
+      },
+      "tests": {
+        "rows": 91554,
+        "matched": 91553,
+        "different": 1,
+        "matched_boolean": 48735,
+        "same_error": 42695,
+        "discrepancies": [
+          {
+            "test": "80343",
+            "system": "Windows 7",
+            "profile_part": 2,
+            "reference": "false",
+            "auditledger": "true",
+            "definition_unchanged": true
+          }
+        ]
+      }
+    },
+    "independent_snapshot": {
+      "rows": 96178,
+      "matched": 57557,
+      "different": 38621,
+      "difference_categories": {
+        "opposite_boolean": 19,
+        "boolean_to_unknown": 38108,
+        "boolean_to_not_evaluated": 355,
+        "boolean_to_error": 0,
+        "boolean_to_not_applicable": 0,
+        "inconclusive_to_boolean": 139,
+        "different_inconclusive": 0
+      },
+      "unknown_reasons": {
+        "comparison": 14,
+        "object_missing": 38094
+      },
+      "reference_true_auditledger_unknown_by_class": {
+        "inventory": 22,
+        "vulnerability": 49
+      },
+      "opposite_boolean_by_direction": {
+        "true_to_false": {
+          "inventory": 4,
+          "vulnerability": 9,
+          "compliance": 0,
+          "patch": 0,
+          "miscellaneous": 0,
+          "other": 0
+        },
+        "false_to_true": {
+          "inventory": 0,
+          "vulnerability": 6,
+          "compliance": 0,
+          "patch": 0,
+          "miscellaneous": 0,
+          "other": 0
+        }
+      }
+    },
+    "previous_imports": 26,
+    "windows11_complete_pairs": 0,
+    "windows11_combinations": 110,
+    "agentless_equivalence_proven": false,
+    "windows11_origin_proven": false,
+    "standalone_dashboard": {
+      "browser_checks": [
+        {
+          "width": 1366,
+          "matrices": 21,
+          "reasonCells": 105,
+          "splitCells": 28,
+          "seen80343": 3,
+          "typeCounts": 189,
+          "positiveShortcut": true,
+          "sourceLinks": 5
+        },
+        {
+          "width": 1920,
+          "matrices": 21,
+          "reasonCells": 105,
+          "splitCells": 28,
+          "seen80343": 3,
+          "typeCounts": 189,
+          "positiveShortcut": true,
+          "sourceLinks": 5
+        }
+      ],
+      "local_data_only": true,
+      "chart_sha256": "8c69fa81ef407ba863a923df6add958d71c15693e247022301fa87e0268ff0db",
+      "preview_sha256": "f7837fdfa38523bb42c717b44fb12cf0959f0b65c45123d9acff75ea5cd08879"
+    }
+  },
+  "media": {
+    "length_s": 59,
+    "narration": "ru",
+    "scenes": 12,
+    "subtitles": 17,
+    "width": 1080,
+    "height": 1920,
+    "fps": 60,
+    "repository_mp4_sha256": "f2fdba0ba9db2ca91dbb2bb4aac9eff3627d65aea90c7e94d48826f50a770562",
+    "reels_sha256": "01720f7ac88e185ebe796a10685d37dd3b8c5ff631a4ff6759cd4052ab3f8898",
+    "voice_only_sha256": "7d43fc9ef32c3a975bdaf9e74f7393ad2f5e29412fc240454669bbd7291f9492",
+    "subtitle_variants": [
+      "optional",
+      "burned_in"
+    ],
+    "demo_data_only": true,
+    "published_on_instagram": false,
+    "reels_package_sha256": "9aa50f4545c0bd95f02182916e70f5f947e7fe3513ccad4036d74999b9ae4717",
+    "illustrated_transcript_sha256": "c02cd2fdb42f88318621dcc1eeef016f76585f8d5cee9321df3d085cf5b290ce",
+    "contact_sheet_sha256": "c2dd98f8b9a4d88176bba64398f2a54d73aa0cd0ffb2818b8bcf1c0bb72a4f49",
+    "variants_verified": 3,
+    "frames_per_video": 3540,
+    "audio_rate": 48000,
+    "shared_mix_verified": true,
+    "voice_only_verified": true,
+    "archive_members_verified": 3,
+    "archive_bytes": 14274988,
+    "reference_audio_lufs": -14.1,
+    "desktop_video_checks": [
+      {
+        "width": 1366,
+        "height": 768,
+        "chapters": 12,
+        "lines": 17,
+        "switches": 6,
+        "ended": true
+      },
+      {
+        "width": 1920,
+        "height": 1080,
+        "chapters": 12,
+        "lines": 17,
+        "switches": 6,
+        "ended": true
+      }
+    ]
+  },
+  "embedded_agent_sha256": {
+    "windows-agent/target/release/auditledger-agent.exe": "0343a5bf3279cce00e246bc26b570dbafb3881a2fdd2176f76b109819a754700",
+    "linux-agent/target/x86_64-unknown-linux-gnu/release/auditledger-linux-agent": "32dd8296609e5c9670822c73f3c127cdf9c2fa3918fa12a9e5097f8b54a6a34c"
+  },
+  "earlier_load_attempt": {
+    "verdict": "NOT_PASS",
+    "completed_at_last_sample": 4310,
+    "healthy_samples": 150,
+    "failed_probe": {
+      "route": "/readyz",
+      "at_second": 1500,
+      "status": 503,
+      "duration_ms": 3229.575
+    },
+    "sha256": "121ddc476ee4c052c381804f743b8385e2e95b346126e9f4bebe1cc280bcf6cc",
+    "cleaned": true,
+    "same_server_as_final": false,
+    "failure_cause_proven": false,
+    "log_sample_taken_only_after_teardown": true,
+    "counted_as_pass": false
+  },
+  "test_counts_overlap": true
+}
