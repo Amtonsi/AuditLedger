@@ -51,7 +51,9 @@ pub(crate) fn tick() -> Result<usize, AuthError> {
     managed_inventory::drive_agent_only(&mut transaction)?;
     managed_inventory::consume_ready_agents(&mut transaction)?;
     transaction.commit()?;
-    retention::run_due()?;
+    // Release the tick lock before starting a separate cleanup transaction.
+    // Reuse the session instead of opening a second backend on every tick.
+    retention::run_due(&mut db)?;
     Ok(recovered)
 }
 

@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
-use postgres::{GenericClient, Row};
+use postgres::{Client, GenericClient, Row};
 use serde_json::{Map, Value, json};
 
-use crate::{auth::AuthError, db::connect_from_environment};
+use crate::auth::AuthError;
 
 pub(crate) const MAX_DAYS: i32 = 36_500;
 const BATCH_SIZE: i64 = 200;
@@ -232,8 +232,7 @@ fn remove(database: &mut impl GenericClient, target: &Target, days: i32) -> Resu
     }
 }
 
-pub(crate) fn run_due() -> Result<Option<BTreeMap<String, Value>>, AuthError> {
-    let mut database = connect_from_environment()?;
+pub(crate) fn run_due(database: &mut Client) -> Result<Option<BTreeMap<String, Value>>, AuthError> {
     let mut transaction = database.transaction()?;
     let policy = transaction.query_opt(
         "SELECT reports_days, catalogs_days FROM data_retention_policy
@@ -367,12 +366,17 @@ mod tests {
         let preview = super::preview(&mut database, 30, 60).unwrap();
         assert_eq!(preview["network_observations"], serde_json::json!(1));
         assert_eq!(preview["catalog_revisions"], serde_json::json!(1));
-        assert!(super::run_due().unwrap().is_none());
+        let timeout = |db: &mut postgres::Client| -> String {
+            db.query_one("SHOW statement_timeout", &[]).unwrap().get(0)
+        };
+        let initial_timeout = timeout(&mut database);
+        assert!(super::run_due(&mut database).unwrap().is_none());
         super::setup(&mut database, 30, 60, &account).unwrap();
-        let counts = super::run_due().unwrap().unwrap();
+        let counts = super::run_due(&mut database).unwrap().unwrap();
         assert_eq!(counts["network_observations"], serde_json::json!(1));
         assert_eq!(counts["catalog_revisions"], serde_json::json!(1));
-        assert!(super::run_due().unwrap().is_none());
+        assert_eq!(timeout(&mut database), initial_timeout);
+        assert!(super::run_due(&mut database).unwrap().is_none());
 
         let remaining = database
             .query(

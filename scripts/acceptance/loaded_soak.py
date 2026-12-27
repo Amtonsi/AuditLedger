@@ -338,7 +338,7 @@ def memory(process):
                 "threads": process.num_threads(), "cpu_s": sum(process.cpu_times()[:2])}
 
 
-def database_tree(process, parent):
+def database_tree(process, parent, *, members=None):
     """Include private bytes of the disposable cluster's children only.
 
     RSS can include pages shared across backends. Do not add it across processes.
@@ -347,10 +347,14 @@ def database_tree(process, parent):
     import psutil
 
     total = {"private": parent["private"], "handles": parent["handles"], "processes": 1, "exited": 0}
+    if members is not None:
+        members[process.pid, process.create_time()] = parent["handles"]
     for child in process.children(recursive=True):
         try:
             private = child.memory_info().private
             handles = child.num_handles()
+            if members is not None:
+                members[child.pid, child.create_time()] = handles
         except psutil.NoSuchProcess:
             total["exited"] += 1
             continue
@@ -358,6 +362,25 @@ def database_tree(process, parent):
         total["private"] += private
         total["handles"] += handles
     return total
+
+
+def handle_changes(first, last):
+    """Partition the raw difference without changing the acceptance thresholds.
+
+    Match PID and creation time in memory only. The public report contains no
+    process identifiers. An endpoint can miss a short-lived backend, so these
+    groups describe what was observed, not why a process started or exited.
+    """
+    common = first.keys() & last.keys()
+    removed = first.keys() - last.keys()
+    added = last.keys() - first.keys()
+    return {
+        "present_at_both": len(common),
+        "common_delta": sum(last[k] - first[k] for k in common),
+        "first_only": len(removed), "first_only_handles": sum(first[k] for k in removed),
+        "last_only": len(added), "last_only_handles": sum(last[k] for k in added),
+        "total_delta": sum(last.values()) - sum(first.values()),
+    }
 
 
 def metric_trend(x, y, field):
@@ -469,6 +492,8 @@ def measure(db, base, processes, seconds, output, summary):
     summary.update(initial_running=initial, healthy_samples=0)
     origin = time.monotonic()
     samples = []
+    baseline_at = WARMUP if seconds > WARMUP else 0
+    baseline, final = {}, {}
     with (output / "samples.jsonl").open("x", encoding="utf-8") as stream:
         for target in range(0, seconds + 1, INTERVAL):
             deadline = origin + target
@@ -500,7 +525,10 @@ def measure(db, base, processes, seconds, output, summary):
                     "latency_ms": timings,
                     "completed": completed, "processes": {k: memory(p) for k, p in processes.items()}}
             if summary.get("track_postgres_tree"):
-                data["postgres_tree"] = database_tree(processes["postgres"], data["processes"]["postgres"])
+                members = {baseline_at: baseline, seconds: final}.get(target)
+                data["postgres_tree"] = database_tree(
+                    processes["postgres"], data["processes"]["postgres"], members=members
+                )
             stream.write(json.dumps(data) + "\n")
             stream.flush()
             samples.append(data)
@@ -550,6 +578,17 @@ def measure(db, base, processes, seconds, output, summary):
     summary["verified_reports"] = db.execute(
         "SELECT count(*) FROM applicability_reports WHERE collector_evidence IS NOT NULL"
     ).fetchone()[0]
+    if summary.get("track_postgres_tree"):
+        # Keep this observation outside the measured series and both verdicts.
+        drained = {}
+        postgres = processes["postgres"]
+        after = database_tree(postgres, memory(postgres), members=drained)
+        summary["postgres_handle_changes"] = {
+            "baseline_second": baseline_at, "final_second": seconds,
+            "at_final": handle_changes(baseline, final),
+            "after_drain": handle_changes(baseline, drained),
+            "drained_tree": after,
+        }
 
 
 def main():

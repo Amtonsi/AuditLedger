@@ -197,6 +197,40 @@ class LoadedSoakTests(unittest.TestCase):
         with self.assertRaises(psutil.AccessDenied):
             soak.database_tree(db, {"private": 100, "handles": 7})
 
+    def test_tree_handles_separate_reused_pids_from_persistent_processes(self):
+        # A backend exited and Windows recycled its PID before the next reading.
+        before = {(12001, 1.0): 500, (12002, 2.0): 450}
+        after = {(12001, 1.0): 505, (12002, 3.0): 490, (12003, 3.0): 481}
+        counts = soak.handle_changes(before, after)
+        self.assertEqual(counts, {
+            "present_at_both": 1, "common_delta": 5,
+            "first_only": 1, "first_only_handles": 450,
+            "last_only": 2, "last_only_handles": 971, "total_delta": 526,
+        })
+        self.assertEqual(soak.handle_changes(after, after)["total_delta"], 0)
+        reverse = soak.handle_changes(after, before)
+        self.assertEqual(reverse["common_delta"], -5)
+        self.assertEqual(reverse["total_delta"], -526)
+        self.assertNotIn("1200", json.dumps(counts))
+
+    def test_tree_endpoint_diagnostics_match_the_original_totals(self):
+        import psutil
+
+        root = Mock(pid=12001)
+        root.create_time.return_value = 1.0
+        child, gone = Mock(pid=12002), Mock(pid=12003)
+        root.children.return_value = [child, gone]
+        child.create_time.return_value = 2.0
+        child.num_handles.return_value = 440
+        child.memory_info.return_value.private = 245
+        gone.memory_info.side_effect = psutil.NoSuchProcess(12003)
+        members = {}
+        totals = soak.database_tree(root, {"handles": 500, "private": 325}, members=members)
+        self.assertEqual(totals, {"private": 570, "handles": 940, "processes": 2, "exited": 1})
+        self.assertEqual(members, {(12001, 1.0): 500, (12002, 2.0): 440})
+        self.assertEqual(sum(members.values()), totals["handles"])
+        self.assertNotIn("1200", json.dumps(totals))
+
     def test_database_tree_required_when_selected_and_never_relaxes_other_gates(self):
         data = dict(self.completed(), track_postgres_tree=True)
         self.assertIn("postgres_tree", soak.gates(data))
