@@ -165,7 +165,7 @@ powershell.exe -NoProfile -File C:\AuditCollector\collect_windows_snapshot.ps1 -
 }
 ```
 
-Для каждой ВМ выполните публикацию отдельно. Подставьте адрес именно той ВМ, на которой был получен файл. Значения UUID и `--source-id` должны совпасть с манифестом. В комплекте Windows можно запускать `C:\Program Files\AuditLedger\python\python.exe` вместо `python`.
+Для каждой ВМ выполните публикацию отдельно. Подставьте адрес именно той ВМ, на которой был получен файл. Значения UUID и `--source-id` должны совпасть с манифестом. Команды `node-signing-key` и `publish-node-report` выполняйте в подготовленном окружении Python из исходников. В установщик Windows QA32 интерпретатор Python не входит.
 
 ```powershell
 python -m auditledger publish-node-report C:\AuditCollector\xp.json D:\SignedAuditImports --platform windows --format windows-snapshot --address 192.0.2.11 --signing-key C:\AuditCollector\publisher.pem --project 00000000-0000-4000-8000-000000000001 --source-id windows-office

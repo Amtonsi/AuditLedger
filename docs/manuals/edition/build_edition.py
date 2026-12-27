@@ -561,7 +561,7 @@ main()
     commands = json.loads(subprocess.check_output([sys.executable, "-c", code], cwd=ROOT, timeout=30))
     body = "".join(f'<h4>{html.escape(name)}</h4><pre class="command">{html.escape(usage)}</pre>'
                    for name, usage in commands.items())
-    return len(commands), "<h3>Параметры CLI AuditLedger</h3>" + body
+    return len(commands), "<h3>Параметры CLI AuditLedger при запуске из исходников (Python)</h3>" + body
 
 
 def chapter(number, title, body):
