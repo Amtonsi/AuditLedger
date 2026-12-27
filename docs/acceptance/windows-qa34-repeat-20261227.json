@@ -1,0 +1,160 @@
+{
+  "type": "QA34-queue-repeat",
+  "app_commit": "920372e56cd78fff509f29655cf8c49d5689d708",
+  "sha256": "f84597b9b148d91ac9df7dece8ed87c8e656fb0b44f25b9fdf75bdeb886fd94b",
+  "conditions": {
+    "synthetic_only": true,
+    "seconds_per_run": 1800,
+    "sample_period_s": 10,
+    "sources_per_job": 64,
+    "checks_per_source": 48,
+    "max_in_flight": 8,
+    "reported_jobs_include_drain": true,
+    "pct_method": "nearest rank, p95 over 181 samples per run"
+  },
+  "runs": [
+    {
+      "verdict": "PASS",
+      "queue_verdict": "PASS",
+      "completed": 7038,
+      "verified_reports": 450432,
+      "healthy_samples": 181,
+      "bad_operations": 0,
+      "idle_seconds": 0.0,
+      "cleaned": true,
+      "diagnostics_before_stop": {
+        "sqlstate": {},
+        "events": {}
+      },
+      "diagnostics_after_exit": {
+        "sqlstate": {
+          "08006": 3,
+          "57P01": 1
+        },
+        "events": {}
+      },
+      "sha256": "f84597b9b148d91ac9df7dece8ed87c8e656fb0b44f25b9fdf75bdeb886fd94b",
+      "jobs_at_final_sample": 7030,
+      "jobs_during_drain": 8,
+      "ready_ms": {
+        "median": 7.695,
+        "p95_nearest_rank": 32.856,
+        "max": 298.654,
+        "at_1500_s": 8.702
+      },
+      "health_ms": {
+        "median": 0.907,
+        "p95_nearest_rank": 17.302,
+        "max": 25.596,
+        "at_1500_s": 0.896
+      },
+      "issues": [],
+      "pg_handles": {
+        "first": 7062,
+        "last": 7015,
+        "peak": 9546,
+        "delta": -47,
+        "slope_per_second": 0.417,
+        "growth": false
+      },
+      "pg_counts": [
+        15,
+        14
+      ],
+      "at_1790": {
+        "count": 18,
+        "handles": 8941
+      },
+      "correlation_after_300s": 0.989341,
+      "min_count_after_300s": 13,
+      "max_count_after_300s": 19,
+      "evidence": {
+        "qa34-load.json": "e826dac7c086eac0d68531ab9912e891bc14ce4776b81a99f86366b639d3af40",
+        "qa34-load-samples.csv": "25b8ccc7d223b095b8d95937d866142e6e9347b1edb595d253f14901081a9bdf",
+        "qa34-load-intervals.csv": "229f9f810a8cbf611c72d526365f48c5d8341f6674d0e1b07fe0cc09043881a9"
+      }
+    },
+    {
+      "verdict": "NOT_PASS",
+      "queue_verdict": "NOT_PASS",
+      "completed": 7668,
+      "verified_reports": 490752,
+      "healthy_samples": 181,
+      "bad_operations": 0,
+      "idle_seconds": 0.0,
+      "cleaned": true,
+      "diagnostics_before_stop": {
+        "sqlstate": {},
+        "events": {}
+      },
+      "diagnostics_after_exit": {
+        "sqlstate": {
+          "08006": 3
+        },
+        "events": {}
+      },
+      "sha256": "f84597b9b148d91ac9df7dece8ed87c8e656fb0b44f25b9fdf75bdeb886fd94b",
+      "jobs_at_final_sample": 7660,
+      "jobs_during_drain": 8,
+      "ready_ms": {
+        "median": 6.996,
+        "p95_nearest_rank": 28.489,
+        "max": 37.122,
+        "at_1500_s": 11.276
+      },
+      "health_ms": {
+        "median": 0.854,
+        "p95_nearest_rank": 1.187,
+        "max": 25.289,
+        "at_1500_s": 1.013
+      },
+      "issues": [
+        "postgres_tree"
+      ],
+      "pg_handles": {
+        "first": 7062,
+        "last": 8520,
+        "peak": 10027,
+        "delta": 1458,
+        "slope_per_second": 0.646,
+        "growth": true
+      },
+      "pg_counts": [
+        14,
+        17
+      ],
+      "at_1790": {
+        "count": 14,
+        "handles": 7026
+      },
+      "correlation_after_300s": 0.989943,
+      "min_count_after_300s": 13,
+      "max_count_after_300s": 20,
+      "evidence": {
+        "qa34-load.json": "58d44d458b3ee9b4955734fd6447f1d37b473060113cbfb36fbacb20070ecd3f",
+        "qa34-load-samples.csv": "c230b044e5d6430a4a8cfedcdb9f5018743be3b98884cd6de67343331ccc4547",
+        "qa34-load-intervals.csv": "2dd81bdf4966b77f463ba354bb00b883b4ffac41b880036d54eb9a86f8a94ea5"
+      }
+    }
+  ],
+  "sum": {
+    "completed": 14706,
+    "verified_reports": 941184,
+    "healthy_samples": 362,
+    "bad_operations": 0
+  },
+  "excluded_preliminary_attempt": {
+    "sha256": "121ddc476ee4c052c381804f743b8385e2e95b346126e9f4bebe1cc280bcf6cc",
+    "verdict": "NOT_PASS",
+    "failed_probe": {
+      "route": "/readyz",
+      "at_second": 1500,
+      "status": 503,
+      "duration_ms": 3229.575
+    },
+    "completed": 4310,
+    "healthy_samples": 150
+  },
+  "cause_of_preliminary_503": "unconfirmed",
+  "kit_manifest_sha256": "f56e58e17523bc6d1cf131635f8fff9949b83022b6ba3f9abd9363fb749af9db"
+}
