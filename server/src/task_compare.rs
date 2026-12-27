@@ -108,11 +108,7 @@ pub(crate) fn page(
         project,
         &["administrator", "operator", "analyst", "observer"],
     )?;
-    let project_row = database.query_one(
-        "SELECT name FROM projects WHERE id = $1::text::uuid",
-        &[&project],
-    )?;
-    let project_name: String = project_row.get(0);
+    let workspace = crate::views::workspace_project(&mut database, project)?;
     let mut runs = database.query(
         "SELECT o.id::text AS id, o.task_id::text AS task_id, o.created_at, coalesce(o.payload->>'name', t.name) AS name,
                 o.payload, o.result FROM server_operations o JOIN project_tasks t ON t.id = o.task_id
@@ -244,7 +240,7 @@ pub(crate) fn page(
         .collect::<Vec<_>>();
     Ok(CompareOutcome::Page(json!({
         "request": crate::views::request(&format!("/projects/{project}/tasks/compare")),
-        "project": {"id":project, "name":project_name}, "user":user,
+        "project": workspace, "user":user,
         "runs": run_values, "baseline": baseline, "current": current, "delta": delta, "error": error,
         "coverage_labels": coverage_labels, "oval_labels": crate::reports::comparison_labels(),
     })))
@@ -1287,7 +1283,35 @@ mod tests {
             })),
         ).unwrap();
         assert!(page.contains("01.02.2026 03:04:05 UTC"), "{page}");
-        assert!(page.contains("UTC · one</option>") && page.contains("UTC · two</option>"));
+        assert!(page.contains(">one · 01.02.2026") && page.contains(">two · 01.02.2026"));
+        assert!(page.contains("UTC · First</option>") && page.contains("UTC · Second</option>"));
+    }
+
+    #[test]
+    fn workspace_keeps_current_run_in_selection_and_exports() {
+        let page = crate::templates::render(
+            "task_compare.html",
+            minijinja::Value::from_serialize(json!({
+                "project":{"id":"p", "name":"Saved lab", "training":false}, "user":false,
+                "request":crate::views::request("/projects/p/tasks/compare"),
+                "runs":[{"id":"a","name":"First","created_at":"2026-02-01T00:00:00Z"},
+                        {"id":"b","name":"Second","created_at":"2026-02-02T00:00:00Z"}],
+                "baseline":"a", "current":"b", "error":null,
+                "delta":{"same_scope":true,"complete":true,"known":[0,0],"received":[0,0],
+                         "nodes":[],"node_count":0,"paired":0,"skipped":0,"findings":[]},
+                "coverage_labels":{}, "oval_labels":{}
+            })),
+        )
+        .unwrap();
+        for id in ["a", "b"] {
+            let chosen = format!(r#" selected>{id} · "#);
+            assert_eq!(page.matches(&chosen).count(), 1, "selected run {id}");
+        }
+        for extension in ["html", "pdf"] {
+            assert!(page.contains(&format!("?baseline=a&amp;current=b&amp;format={extension}")));
+        }
+        assert!(page.contains("workspace-rail-desktop"));
+        assert!(page.contains("tasks\" aria-current=\"page\""));
     }
 
     fn run(id: &str, task_id: &str, offset: i64, managed: bool) -> SavedRun {
@@ -1995,6 +2019,16 @@ mod tests {
                 assert!(!html.contains("private title"));
             };
             stored_answers(&body);
+            let links = format!(
+                "baseline={}&amp;current={}&amp;format=",
+                managed_runs[0], managed_runs[1]
+            );
+            assert!(body.contains(&format!("{links}html")));
+            assert!(body.contains(&format!("{links}pdf")));
+            assert_eq!(
+                body.matches(&links).count(),
+                body.matches("&amp;format=").count()
+            );
             for (snapshot, _) in &snapshots {
                 assert!(
                     body.contains(snapshot),

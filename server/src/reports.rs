@@ -314,12 +314,8 @@ pub(crate) fn applicability_page(
 ) -> Result<minijinja::Value, AuthError> {
     let mut db = connect_from_environment()?;
     let role = projects::access(&mut db, user, project, &READERS)?;
-    let training: bool = db
-        .query_one(
-            "SELECT training FROM projects WHERE id = $1::text::uuid",
-            &[&project],
-        )?
-        .get(0);
+    let workspace = crate::views::workspace_project(&mut db, project)?;
+    let training = workspace.training;
     let reports = db.query(
         "SELECT id::text, asset, to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SSTZH:TZM'),
             inventory->>'completeness', inventory->>'method'
@@ -346,7 +342,7 @@ pub(crate) fn applicability_page(
     }
     Ok(
         context!(request => crate::views::request(&format!("/projects/{project}/network/applicability")),
-        project_id => project, user => user, asset => asset,
+        project_id => project, project => workspace, user => user, asset => asset,
         can_write => !training && matches!(role.as_str(), "administrator" | "operator"),
         reports => reports, selected => selected, scenario => scenario, message => message),
     )
@@ -1064,12 +1060,8 @@ pub(crate) fn node_page(
 ) -> Result<minijinja::Value, AuthError> {
     let mut db = connect_from_environment()?;
     let role = projects::access(&mut db, user, project, &READERS)?;
-    let training: bool = db
-        .query_one(
-            "SELECT training FROM projects WHERE id = $1::text::uuid",
-            &[&project],
-        )?
-        .get(0);
+    let workspace = crate::views::workspace_project(&mut db, project)?;
+    let training = workspace.training;
     let reports: Vec<Value> = db.query(
         "SELECT id::text, asset, platform, source_name, to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SSTZH:TZM')
          FROM oval_reports WHERE project_id = $1::text::uuid AND ($2 = '' OR asset = $2)
@@ -1169,7 +1161,7 @@ pub(crate) fn node_page(
     };
     Ok(
         context!(request => crate::views::request(&format!("/projects/{project}/network/node-reports")),
-        project_id => project, user => user, asset => asset, scope => scope, can_write => can_write,
+        project_id => project, project => workspace, user => user, asset => asset, scope => scope, can_write => can_write,
         sources => sources, source_warnings => source_warnings, reports => reports, managed_reports => managed_reports,
         rows => rows, pages => pages, page_number => page, selected => selected, baselines => baselines, message => message,
         batch => batch.unwrap_or_default(), coverage_preview => coverage_preview, targeted_groups => targeted_groups,
@@ -1202,6 +1194,7 @@ pub(crate) fn compare_node_reports(
     }
     let mut db = connect_from_environment()?;
     projects::access(&mut db, user, project, &READERS)?;
+    let workspace = crate::views::workspace_project(&mut db, project)?;
     let current = get_node_report(&mut db, project, report_id)?;
     let baseline = get_node_report(&mut db, project, baseline_id)?;
     if current["asset"] != baseline["asset"] || current["platform"] != baseline["platform"] {
@@ -1232,7 +1225,7 @@ pub(crate) fn compare_node_reports(
     let pages = pages.max(1);
     Ok(
         context!(request => crate::views::request(&format!("/projects/{project}/network/node-reports/compare")),
-        project_id => project, user => user, current => current, baseline => baseline, rows => rows, counts => counts,
+        project_id => project, project => workspace, user => user, current => current, baseline => baseline, rows => rows, counts => counts,
         status => status, page_number => page, pages => pages, statuses => comparison_labels(), reasons => comparison_reasons(),
         result_labels => result_labels()),
     )

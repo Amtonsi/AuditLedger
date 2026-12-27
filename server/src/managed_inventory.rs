@@ -990,12 +990,8 @@ pub(crate) fn page(
 ) -> Result<minijinja::Value, AuthError> {
     let mut database = crate::db::connect_from_environment()?;
     let role = crate::projects::access(&mut database, user, project, &crate::reports::READERS)?;
-    let training = database
-        .query_one(
-            "SELECT training FROM projects WHERE id = $1::text::uuid",
-            &[&project],
-        )?
-        .get::<_, bool>(0);
+    let workspace = crate::views::workspace_project(&mut database, project)?;
+    let training = workspace.training;
     let SnapshotList { rows, next_page, filter_error } = snapshot_list(&mut database, project, query)?;
     let q = query.q.trim();
     let subnet = query.subnet.trim();
@@ -1032,7 +1028,7 @@ pub(crate) fn page(
         "msi":"Windows Installer", "appx":"AppX/MSIX", "services":"Службы Windows", "files":"Поиск по файлам"});
     Ok(minijinja::context!(
         request => crate::views::request(&format!("/projects/{project}/network/managed-inventory")),
-        user => user, project => json!({"id":project}), rows => rows, selected => selected,
+        user => user, project => workspace, rows => rows, selected => selected,
         can_reassess => can_reassess, reassessments => reassessments, can_manage_agents => role == "administrator",
         snapshot_query => q, snapshot_subnet => subnet, snapshot_sort => if query.sort.is_empty(){"recent"}else{&query.sort},
         snapshot_filters => snapshot_filters(query, query.history), snapshot_filter_error => filter_error,

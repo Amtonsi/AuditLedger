@@ -152,6 +152,31 @@ pub(crate) fn request(path: &str) -> Json {
     json!({"url": {"path": path}})
 }
 
+#[derive(serde::Serialize)]
+pub(crate) struct WorkspaceProject<'a> {
+    id: &'a str,
+    name: String,
+    pub(crate) training: bool,
+}
+
+/// Read the navigation fields after the caller has checked project access.
+pub(crate) fn workspace_project<'a>(
+    db: &mut impl postgres::GenericClient,
+    project: &'a str,
+) -> Result<WorkspaceProject<'a>, AuthError> {
+    let row = db
+        .query_opt(
+            "SELECT name, training FROM projects WHERE id = $1::text::uuid",
+            &[&project],
+        )?
+        .ok_or(AuthError::NotFound("Проект не найден"))?;
+    Ok(WorkspaceProject {
+        id: project,
+        name: row.get(0),
+        training: row.get(1),
+    })
+}
+
 pub(crate) const NETWORK_SOURCES: &str = r#"{
     "nmap": "Nmap", "wireshark": "Wireshark · сводка захвата",
     "wireshark-ipv4": "Wireshark · IPv4", "wireshark-ipv6": "Wireshark · IPv6",

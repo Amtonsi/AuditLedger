@@ -445,6 +445,8 @@ fn provisions_runtime_role_and_persists_project_access() {
     )
     .unwrap();
     let inventory_html = crate::templates::render("node_reports.html", inventory_page).unwrap();
+    assert!(inventory_html.contains("workspace-rail-desktop"));
+    assert!(inventory_html.contains("node-reports\" aria-current=\"page\""));
     assert!(inventory_html.contains("lab-current.example"));
     assert!(inventory_html.contains(&format!(
         "managed-inventory&#x2f;{current_snapshot}&#x2f;download"
@@ -508,11 +510,12 @@ fn provisions_runtime_role_and_persists_project_access() {
         1,
     )
     .unwrap();
-    assert!(
-        crate::templates::render("node_reports_compare.html", comparison)
-            .unwrap()
-            .contains("Появилось")
-    );
+    let comparison = crate::templates::render("node_reports_compare.html", comparison).unwrap();
+    assert!(comparison.contains("Появилось"));
+    assert!(comparison.contains("workspace-rail-desktop"));
+    assert!(comparison.contains("node-reports\" aria-current=\"page\""));
+    assert!(comparison.contains(&format!("?report_id={second}&amp;baseline_id={first}")));
+    assert!(comparison.contains(&format!("node-reports?report_id={second}")));
 
     let revision: String = database.query_one(
         "INSERT INTO catalog_revisions(source, content_sha256, revision_label, coverage) VALUES ('cve', repeat('c', 64), 'QA CVE', 'selection') RETURNING id::text", &[],

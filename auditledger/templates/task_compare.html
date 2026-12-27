@@ -16,7 +16,7 @@
       <select name="{{ key }}" id="compare-{{ key }}" required>
         <option value="">Выберите запуск</option>
         {% for run in runs %}
-        <option value="{{ run.id }}" title="{{ run.id }}"{% if run.id == selected %} selected{% endif %}>{{ run.name }} · {{ run.created_at.strftime("%d.%m.%Y %H:%M:%S %Z") }} · {{ (run.id|string)[-8:] }}</option>
+        <option value="{{ run.id }}" title="{{ run.id }} · {{ run.name }}"{% if run.id == selected %} selected{% endif %}>{{ (run.id|string)[-8:] }} · {{ run.created_at.strftime("%d.%m.%Y %H:%M:%S %Z") }} · {{ run.name }}</option>
         {% endfor %}
       </select>
     </div>

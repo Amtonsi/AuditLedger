@@ -155,25 +155,20 @@ fn environment() -> Result<Environment<'static>, Error> {
                     ) {
                         let iso = isoformat(value, true);
                         let with_seconds = format.contains("%S");
-                        let numeric_zone = format.ends_with("%z");
+                        let end = if with_seconds { 19 } else { 16 };
                         if let (Some(year), Some(month), Some(day), Some(time)) =
-                            (iso.get(..4), iso.get(5..7), iso.get(8..10), iso.get(11..19))
+                            (iso.get(..4), iso.get(5..7), iso.get(8..10), iso.get(11..end))
                         {
-                            let offset = iso.get(19..).unwrap_or("+00:00");
-                            let time = if with_seconds { time } else { &time[..5] };
-                            let zone = if format.ends_with("%Z") || (!with_seconds && !numeric_zone)
-                            {
-                                " UTC"
-                            } else {
-                                ""
-                            };
-                            let offset = if numeric_zone {
-                                offset.replace(':', "")
-                            } else {
-                                offset.to_owned()
+                            let offset = iso.get(19..).unwrap_or_default();
+                            let zone = match (format.ends_with("%Z"), format.ends_with("%z"), offset) {
+                                (_, _, "") | (false, false, _) => String::new(),
+                                (true, _, "Z" | "+00:00") => " UTC".into(),
+                                (true, _, _) => format!(" UTC{offset}"),
+                                (_, true, "Z") => " +0000".into(),
+                                (_, true, _) => format!(" {}", offset.replace(':', "")),
                             };
                             return Ok(Value::from(format!(
-                                "{day}.{month}.{year} {time}{zone}{offset}"
+                                "{day}.{month}.{year} {time}{zone}"
                             )));
                         }
                     }
@@ -385,7 +380,7 @@ pub(crate) fn isoformat(value: &str, seconds: bool) -> String {
     let offset_at = value
         .char_indices()
         .skip(11)
-        .find_map(|(index, character)| matches!(character, '+' | '-').then_some(index));
+        .find_map(|(index, character)| matches!(character, '+' | '-' | 'Z').then_some(index));
     let (mut local, offset) = match offset_at {
         Some(index) => (&value[..index], &value[index..]),
         None => (value.as_str(), ""),
@@ -393,10 +388,12 @@ pub(crate) fn isoformat(value: &str, seconds: bool) -> String {
     if seconds {
         local = local.split('.').next().unwrap_or(local);
     }
-    let offset = if offset.is_empty() || offset.contains(':') {
-        offset.to_owned()
-    } else {
-        format!("{offset}:00")
+    let offset = match offset.as_bytes() {
+        [b'+' | b'-', b'0'..=b'9', b'0'..=b'9'] => format!("{offset}:00"),
+        [b'+' | b'-', b'0'..=b'9', b'0'..=b'9', b'0'..=b'9', b'0'..=b'9'] => {
+            format!("{}:{}", &offset[..3], &offset[3..])
+        }
+        _ => offset.to_owned(),
     };
     format!("{local}{offset}")
 }
@@ -674,9 +671,43 @@ mod tests {
         )
         .unwrap();
         assert!(rendered.contains("Архив импорта снимков"));
+        assert!(rendered.contains("managed-inventory\" aria-current=\"page\""));
         assert!(rendered.contains("Отчётов 1/2"));
         assert!(rendered.contains("192.0.2.44"));
         assert!(rendered.contains("Снимок Windows"));
+    }
+
+    #[test]
+    fn timestamps_preserve_zone_across_fractional_seconds_and_format_only_requested_fields() {
+        let mut env = environment().unwrap();
+        env.add_template(
+            "time.html",
+            r#"{{ t.strftime("%d.%m.%Y %H:%M:%S %Z") }}|{{ t.strftime("%d.%m.%Y %H:%M %z") }}|{{ t.strftime("%d.%m.%Y %H:%M:%S") }}"#,
+        )
+        .unwrap();
+        for (suffix, expected_iso, named, numeric) in [
+            ("Z", "Z", " UTC", " +0000"),
+            (".458Z", "Z", " UTC", " +0000"),
+            ("+00:00", "+00:00", " UTC", " +0000"),
+            (".728+04", "+04:00", " UTC+04:00", " +0400"),
+            ("-03:30", "-03:30", " UTC-03:30", " -0330"),
+            ("+0530", "+05:30", " UTC+05:30", " +0530"),
+            ("", "", "", ""),
+        ] {
+            let t = format!("2026-12-27T22:08:41{suffix}");
+            assert_eq!(isoformat(&t, true), format!("2026-12-27T22:08:41{expected_iso}"));
+            let rendered = env
+                .get_template("time.html")
+                .unwrap()
+                .render(context!(t => t))
+                .unwrap();
+            assert_eq!(
+                rendered,
+                format!(
+                    "27.12.2026 22:08:41{named}|27.12.2026 22:08{numeric}|27.12.2026 22:08:41"
+                )
+            );
+        }
     }
 
     #[test]

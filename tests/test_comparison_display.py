@@ -68,10 +68,33 @@ class ComparisonDisplayTests(unittest.TestCase):
         outputs, _ = pages(dict(row, status="clear"))
         self.assertIn("status=clear", outputs["node"])
 
+    def test_import_archive_and_agent_list_keep_inventory_selected(self):
+        env = Environment(loader=PackageLoader("auditledger"), autoescape=select_autoescape())
+        env.globals.update(url_for=lambda route, path: "/static" + path)
+        project = {"id": "fixture", "name": "Проект", "training": False}
+        for tail, label in (("snapshot-folder", "Архив импорта снимков"), ("endpoint-agents", "Агенты сбора")):
+            with self.subTest(tail=tail):
+                url = "/projects/fixture/network/" + tail
+                html = env.get_template("workspace.html").render(project=project, request={"url": {"path": url}})
+                self.assertIn('managed-inventory" aria-current="page"', html)
+                self.assertIn(f"<small>{label}</small>", html)
+
     def test_run_labels_distinguish_identical_times_and_names(self):
         outputs, _ = pages(comparison_row("alpha", "1"))
         for run_id in ("old", "new"):
-            self.assertEqual(outputs["task"].count(f"· {run_id}</option>"), 2)
+            self.assertEqual(outputs["task"].count(f">{run_id} · 01.12.2026"), 2)
+
+    def test_workspace_keeps_both_selected_ids_and_report_links(self):
+        pages_html, _ = pages(comparison_row("alpha", "1"))
+        for page in ("task", "node"):
+            self.assertIn('aria-label="Разделы проекта"', pages_html[page])
+            self.assertIn('/projects/fixture/network/managed-inventory', pages_html[page])
+        for key in ("old", "new"):
+            self.assertEqual(pages_html["task"].count(f' selected>{key} · '), 1)
+        for kind in ("html", "pdf"):
+            self.assertIn(f'?baseline=old&amp;current=new&amp;format={kind}', pages_html["task"])
+        self.assertIn('?report_id=new&amp;baseline_id=old', pages_html["node"])
+        self.assertIn('network/node-reports?report_id=new', pages_html["node"])
 
     def test_windows_answers_are_separate_and_preserve_all_counts(self):
         record = {"asset": "192.0.2.27", "profile": "test<&>", "before": 103, "after": 105,

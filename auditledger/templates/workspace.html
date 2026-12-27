@@ -34,7 +34,7 @@
 {% block workspace_intro %}{% endblock %}
 <div class="workspace-layout{% if not project %} workspace-layout-home{% endif %}">
   {% if project %}
-  {% set project_root = "/projects/" ~ project.id %}
+  {% with project_root = "/projects/" ~ project.id %}
   {% set net = project_root ~ "/network" %}
   {% set current = request.url.path %}
   {% set groups = [("", [(project_root, "Обзор проекта", "layout-grid"), (project_root ~ "/tasks", "Задания", "list-checks")])] %}
@@ -66,7 +66,10 @@
     {% endfor %}
   {% endfor %}
   {% if current.startswith(project_root ~ "/runs/") %}{% set section.path = project_root ~ "#project-runs" %}{% endif %}
-  {% if current == net ~ "/endpoint-agents" %}{% set section.path = net ~ "/managed-inventory" %}{% set section.label = "Агенты сбора" %}{% endif %}
+  {% if current in (net ~ "/endpoint-agents", net ~ "/snapshot-folder") %}
+    {% set section.path = net ~ "/managed-inventory" %}
+    {% set section.label = "Агенты сбора" if current == net ~ "/endpoint-agents" else "Архив импорта снимков" %}
+  {% endif %}
   <aside class="workspace-rail workspace-rail-desktop">
     <div class="workspace-rail-label">
       <div class="workspace-sky" aria-hidden="true">{% include "_supernova.html" %}{% include "_sentinel.html" %}</div>
@@ -78,6 +81,7 @@
     <summary><span><strong>{{ project.name }}</strong><small>{{ section.label }}</small></span><span>Разделы проекта</span></summary>
     {{ project_navigation(groups, section.path) }}
   </details>
+  {% endwith %}
   {% endif %}
   <div class="workspace-content" id="workspace-content">{% block workspace %}{% endblock %}</div>
 </div>

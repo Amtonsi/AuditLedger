@@ -2196,18 +2196,15 @@ fn network_fields(
 ) -> Result<minijinja::Value, AuthError> {
     let mut db = connect_from_environment()?;
     let role = projects::access(&mut db, user, project, &reports::READERS)?;
-    let row = db.query_one(
-        "SELECT training FROM projects WHERE id = $1::text::uuid",
-        &[&project],
-    )?;
-    let training: bool = row.get(0);
+    let workspace = views::workspace_project(&mut db, project)?;
+    let training = workspace.training;
     let reports: Vec<_> = db.query(
         "SELECT source, sha256, summary, to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SSTZH:TZM')
          FROM network_observations WHERE project_id = $1::text::uuid ORDER BY created_at DESC, id LIMIT 20", &[&project],
     )?.into_iter().map(|row| json!({"source": row.get::<_, &str>(0), "sha256": row.get::<_, &str>(1),
         "summary": row.get::<_, serde_json::Value>(2), "created_at": row.get::<_, &str>(3)})).collect();
     Ok(
-        context!(request => views::request(&format!("/projects/{project}/network")), project_id => project,
+        context!(request => views::request(&format!("/projects/{project}/network")), project_id => project, project => workspace,
         user => user, can_write => !training && matches!(role.as_str(), "administrator" | "operator"),
         reports => reports, message => message, source_labels => catalog_constant(views::NETWORK_SOURCES)?),
     )
@@ -2985,7 +2982,8 @@ async fn network_monitor_page(
         }
         let mut db = connect_from_environment()?;
         let role = projects::access(&mut db, &user, &project, &reports::READERS)?;
-        let training: bool = db.query_one("SELECT training FROM projects WHERE id = $1::text::uuid", &[&project])?.get(0);
+        let workspace = views::workspace_project(&mut db, &project)?;
+        let training = workspace.training;
         let baseline = network::latest_baseline(&mut db, &project)?;
         let inventory = network::inventory(&network::observations(&mut db, &project, false)?);
         let current = serde_json::to_value(&inventory).map_err(|_| AuthError::Unavailable)?;
@@ -3006,7 +3004,7 @@ async fn network_monitor_page(
             }
         }
         let fingerprint = if inventory.is_empty() { serde_json::Value::Null } else { json!(crate::canonical::digest(&current)) };
-        let fields = context!(request => views::request(&format!("/projects/{project}/network/monitor")), project_id => project,
+        let fields = context!(request => views::request(&format!("/projects/{project}/network/monitor")), project_id => project, project => workspace,
             user => user, baseline => baseline, fingerprint => fingerprint, can_approve => !training && role == "administrator",
             inventory_size => inventory.len(), rows => rows, counts => counts, status => query.status, page_number => page, pages => pages,
             statuses => catalog_constant(network::MONITOR_STATUSES)?, identifiers => json!({"name": "Имя узла", "mac": "MAC-адрес", "role": "Тип устройства"}),
@@ -3074,12 +3072,8 @@ fn analysis_fields(
     };
     let mut db = connect_from_environment()?;
     let role = projects::access(&mut db, user, project, &reports::READERS)?;
-    let training: bool = db
-        .query_one(
-            "SELECT training FROM projects WHERE id = $1::text::uuid",
-            &[&project],
-        )?
-        .get(0);
+    let workspace = views::workspace_project(&mut db, project)?;
+    let training = workspace.training;
     let history: Vec<_> = db.query("SELECT id::text, source, sha256, to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SSTZH:TZM')
         FROM network_observations WHERE project_id = $1::text::uuid AND source = ANY($2) ORDER BY created_at DESC, id DESC LIMIT 20", &[&project, &sources])?
         .into_iter().map(|row| json!({"id": row.get::<_, &str>(0), "source": row.get::<_, &str>(1), "sha256": row.get::<_, &str>(2), "created_at": row.get::<_, &str>(3)})).collect::<Vec<_>>();
@@ -3183,7 +3177,7 @@ fn analysis_fields(
     let can_stop_capture =
         capture["owner"].as_str() == Some(user.id.as_str()) || role == "administrator";
     Ok(
-        context!(request => views::request(&format!("/projects/{project}/network/analysis")), project_id => project, user => user,
+        context!(request => views::request(&format!("/projects/{project}/network/analysis")), project_id => project, project => workspace, user => user,
         can_write => can_write, tool => query.tool, sources => sources, source_labels => catalog_constant(views::NETWORK_SOURCES)?,
         history => history, selected => selected, summary => summary, q => query.q, port => query.port, min_packets => query.min_packets,
         hosts => hosts, edges => edges, message => message, source => source, report_limit => network::MAX_REPORT / 1024,
@@ -3424,12 +3418,8 @@ fn segmentation_fields(
 ) -> Result<minijinja::Value, AuthError> {
     let mut db = connect_from_environment()?;
     let role = projects::access(&mut db, user, project, &reports::READERS)?;
-    let training: bool = db
-        .query_one(
-            "SELECT training FROM projects WHERE id = $1::text::uuid",
-            &[&project],
-        )?
-        .get(0);
+    let workspace = views::workspace_project(&mut db, project)?;
+    let training = workspace.training;
     let observations = segmentation::observations(&mut db, project)?;
     let reports: Vec<_> = db.query("SELECT id::text, policy->>'name', to_char(created_at, 'YYYY-MM-DD\"T\"HH24:MI:SSTZH:TZM')
         FROM segmentation_reports WHERE project_id = $1::text::uuid ORDER BY created_at DESC, id LIMIT 20", &[&project])?
@@ -3455,7 +3445,7 @@ fn segmentation_fields(
         selected = Some(segmentation::demo()?);
     }
     Ok(
-        context!(request => views::request(&format!("/projects/{project}/network/segmentation")), project_id => project, user => user,
+        context!(request => views::request(&format!("/projects/{project}/network/segmentation")), project_id => project, project => workspace, user => user,
         reports => reports, can_write => !training && matches!(role.as_str(), "administrator" | "operator"), observations => observations,
         selected => selected, message => message),
     )
@@ -3610,12 +3600,8 @@ fn coverage_fields(
     }
     let mut db = connect_from_environment()?;
     let role = projects::access(&mut db, user, project, &reports::READERS)?;
-    let training: bool = db
-        .query_one(
-            "SELECT training FROM projects WHERE id = $1::text::uuid",
-            &[&project],
-        )?
-        .get(0);
+    let workspace = views::workspace_project(&mut db, project)?;
+    let training = workspace.training;
     let settings = coverage::settings(&mut db, project)?;
     let mut effective = settings.clone();
     if let Some(scope) = &query.scope {
@@ -3700,7 +3686,7 @@ fn coverage_fields(
         message = Some(error.to_owned());
     }
     Ok(
-        context!(request => views::request(&format!("/projects/{project}/network/coverage")), project_id => project, user => user,
+        context!(request => views::request(&format!("/projects/{project}/network/coverage")), project_id => project, project => workspace, user => user,
         settings => settings, effective => effective, scope_input => scope_input, bounds => bounds, range_size => result.range_size,
         known => known, rows => result.rows, counts => result.counts, statuses => catalog_constant(coverage::STATUSES)?, status => query.status,
         pages => pages, page_number => page, paging => paging, read_query => read_query,
