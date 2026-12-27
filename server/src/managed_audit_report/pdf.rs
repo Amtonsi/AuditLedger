@@ -1183,7 +1183,7 @@ mod tests {
     fn printed_inventory_keeps_evidence_and_rejects_private_fields() {
         let mut snapshot = rich_snapshot();
         snapshot["identity"] = json!("PRIVATE_ACCOUNT");
-        snapshot["report"]["credentials"] = json!({"password":"PRIVATE_PASSWORD"});
+        snapshot["report"]["credentials"] = json!({"password":"PRIVATE_FIELD"});
         let report = &mut snapshot["report"];
         report["input_signature"] =
             json!({"name": "Учебная лаборатория", "sha256": "abc123", "key": "PRIVATE_KEY"});
