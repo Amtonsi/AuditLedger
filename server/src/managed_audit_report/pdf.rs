@@ -271,7 +271,7 @@ fn document(snapshot: &Value) -> Result<Vec<TextPdfItem>, AuthError> {
     }
     let mut out = Story::default();
     metadata(&mut out, snapshot);
-    if report["linux_oval"].is_object() {
+    if oval_section(report, "linux_oval").is_some_and(Value::is_object) {
         linux_oval(&mut out, snapshot)?;
         return Ok(out.0);
     }
@@ -434,7 +434,7 @@ fn overview(out: &mut Story, audit: &Value, matches: &[Value]) {
 }
 
 fn windows_oval(out: &mut Story, report: &Value) {
-    let oval = &report["windows_oval"];
+    let oval = oval_section(report, "windows_oval").unwrap_or(&Value::Null);
     let warnings = list(&report["warnings"]);
     let unavailable = warnings.iter().any(|w| w == "windows_oval_unavailable");
     let incomplete = warnings.iter().any(|w| w == "windows_oval_incomplete");
@@ -1008,7 +1008,7 @@ fn findings(out: &mut Story, report: &Value, matches: &[Value], tables: &AuditTa
         "Карточки уязвимостей по версиям ПО и ОС · {}",
         matches.len()
     ));
-    if report["windows_oval"].is_object() {
+    if oval_section(report, "windows_oval").is_some_and(Value::is_object) {
         out.text("Результаты Windows OVAL показаны отдельно и в число карточек не входят.");
     }
     out.note("Системные совпадения", string(audit, "os_catalog_note"));
@@ -1245,6 +1245,84 @@ mod tests {
             assert!(text.contains(expected), "missing {expected}");
         }
         assert!(!text.contains("PRIVATE_"));
+    }
+
+    #[test]
+    fn empty_oval_objects_keep_the_inventory_and_do_not_claim_results() {
+        for key in ["linux_oval", "windows_oval"] {
+            let mut snapshot = rich_snapshot();
+            snapshot["platform"] = json!("windows");
+            snapshot["report"][key] = json!({});
+            let html = String::from_utf8(render_html(&snapshot).unwrap()).unwrap();
+            for text in [html, story_text(&snapshot)] {
+                assert!(
+                    text.contains("MinimumPasswordLength"),
+                    "lost policy with {key}"
+                );
+                assert!(text.contains("Полная инвентаризация ПО"));
+                assert!(!text.contains("Linux OVAL · данные снимка"));
+                assert!(!text.contains("Windows OVAL · данные снимка"));
+                assert!(!text.contains("Результаты Windows OVAL показаны отдельно"));
+            }
+        }
+    }
+
+    #[test]
+    fn empty_oval_null_section_behaves_like_an_omitted_section() {
+        let base = rich_snapshot();
+        let baseline = render_html(&base).unwrap();
+        let page = story_text(&base);
+        for key in ["linux_oval", "windows_oval"] {
+            let mut snapshot = base.clone();
+            snapshot["report"][key] = Value::Null;
+            assert!(render_html(&snapshot).unwrap() == baseline, "{key}");
+            assert_eq!(story_text(&snapshot), page, "{key}");
+        }
+    }
+
+    #[test]
+    fn empty_oval_preserves_windows_warnings_without_claiming_results() {
+        for (warning, expected) in [
+            (
+                "windows_oval_unavailable",
+                "Не удалось выполнить расчёт Windows OVAL",
+            ),
+            (
+                "windows_oval_incomplete",
+                "Для части объектов или правил Windows OVAL недостаточно данных",
+            ),
+        ] {
+            let snapshot = json!({"platform":"windows","report":{
+                "windows_oval":{}, "warnings":[warning], "audit":{}
+            }});
+            let html = String::from_utf8(render_html(&snapshot).unwrap()).unwrap();
+            for text in [html, story_text(&snapshot)] {
+                assert!(text.contains("Windows OVAL · данные снимка"));
+                assert!(text.contains(expected));
+                assert!(!text.contains("Результаты Windows OVAL показаны отдельно"));
+            }
+        }
+    }
+
+    #[test]
+    fn empty_oval_is_distinct_from_a_recorded_zero_count() {
+        let windows = json!({"platform":"windows","report":{
+            "windows_oval":{"counts":{"true":0}}, "audit":{}
+        }});
+        let html = String::from_utf8(render_html(&windows).unwrap()).unwrap();
+        let pdf = story_text(&windows);
+        assert!(html.contains("условие выполнено <strong>0</strong>"));
+        assert!(pdf.contains("Условие выполнено | 0"));
+        for text in [html, pdf] {
+            assert!(text.contains("Результаты Windows OVAL показаны отдельно"));
+        }
+        let linux = json!({"platform":"linux","asset":"192.0.2.1","report":{
+            "linux_oval":{"total":0, "counts":{}, "results":[]}
+        }});
+        let html = String::from_utf8(render_html(&linux).unwrap()).unwrap();
+        for text in [html, story_text(&linux)] {
+            assert!(text.contains("Результатов OVAL · 0"));
+        }
     }
 
     #[test]

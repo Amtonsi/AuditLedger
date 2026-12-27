@@ -1262,6 +1262,14 @@ fn product_risks(matches: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+// Null and empty objects are placeholders. Keep recorded zero counts and leave
+// validation of any other input to the existing format-specific reader.
+fn oval_section<'a>(report: &'a Value, key: &str) -> Option<&'a Value> {
+    report.get(key).filter(|entry| {
+        !entry.is_null() && !matches!(entry, Value::Object(fields) if fields.is_empty())
+    })
+}
+
 fn linux_context(snapshot: &Value, result: &Value) -> Result<Value, AuthError> {
     let saved = json!({
         "id": snapshot["id"], "asset": snapshot["asset"], "platform": "linux",
@@ -1275,7 +1283,7 @@ fn linux_context(snapshot: &Value, result: &Value) -> Result<Value, AuthError> {
 
 pub(crate) fn render_html(snapshot: &Value) -> Result<Vec<u8>, AuthError> {
     let report = snapshot.get("report").cloned().unwrap_or_else(|| json!({}));
-    if let Some(result) = report.get("linux_oval") {
+    if let Some(result) = oval_section(&report, "linux_oval") {
         return crate::oval_export::render_html(&linux_context(snapshot, result)?);
     }
     let audit = report.get("audit").cloned().unwrap_or_else(|| json!({}));

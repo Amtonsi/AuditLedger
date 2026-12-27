@@ -665,7 +665,7 @@ fn wrap_pdf(value: &str, limit: usize) -> Vec<String> {
         current.push(character);
         if current.chars().count() >= limit {
             if let Some(space) = current.rfind(char::is_whitespace) {
-                let remainder = current[space + 1..].trim().to_owned();
+                let remainder = current[space..].trim().to_owned();
                 lines.push(current[..space].trim().into());
                 current = remainder;
             } else {
@@ -949,7 +949,8 @@ fn pdf_with_title(mut bytes: Vec<u8>, title: &str) -> Result<Vec<u8>, AuthError>
         .collect();
     metadata.set("Title", Object::String(encoded, StringFormat::Hexadecimal));
     bytes.clear();
-    doc.save_to(&mut bytes).map_err(|_| AuthError::Unavailable)?;
+    doc.save_to(&mut bytes)
+        .map_err(|_| AuthError::Unavailable)?;
     Ok(bytes)
 }
 
@@ -1002,6 +1003,19 @@ pub(crate) fn render_text_pdf(title: &str, lines: &[String]) -> Result<Vec<u8>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pdf_line_breaks_respect_utf8_whitespace_boundaries() {
+        for separator in [' ', '\t', '\u{a0}', '\u{202f}', '\u{3000}'] {
+            assert_eq!(wrap_pdf(&format!("А{separator}Б"), 3), ["А", "Б"]);
+            assert_eq!(
+                wrap_pdf(&format!("Привет{separator}мир"), 7),
+                ["Привет", "мир"]
+            );
+        }
+        assert_eq!(wrap_pdf("док\nтекст", 8), ["док", "текст"]);
+        assert_eq!(wrap_pdf("1234", 2), ["12", "34"]);
+    }
 
     fn saved() -> Value {
         json!({"id":"report-1", "asset":"192.0.2.25", "platform":"windows", "source_name":"QA",
@@ -1143,14 +1157,17 @@ mod tests {
 
     #[test]
     fn pdf_document_title_round_trips_in_readers_independently_of_page_fonts() {
-        for title in ["Аудит защищённости узла", "Проверка (№ 1) · 𐐀", "AuditLedger (test)"] {
+        for title in [
+            "Аудит защищённости узла",
+            "Проверка (№ 1) · 𐐀",
+            "AuditLedger (test)",
+        ] {
             let bytes = render_text_pdf(title, &["Fixture".into()]).unwrap();
             assert_eq!(title_from_reader(&bytes), title);
         }
-        let bytes = crate::managed_audit_report::render_pdf(
-            &crate::managed_audit_report::rich_snapshot(),
-        )
-        .unwrap();
+        let bytes =
+            crate::managed_audit_report::render_pdf(&crate::managed_audit_report::rich_snapshot())
+                .unwrap();
         assert_eq!(title_from_reader(&bytes), "Аудит защищённости узла");
     }
 
