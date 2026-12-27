@@ -111,6 +111,17 @@ class ManualSourceSelectionTests(unittest.TestCase):
             with self.subTest(path=name):
                 self.assertFalse(EDITION.selected(Path(name)))
 
+    def test_local_databases_and_sidecars_are_not_sources(self):
+        for base in ("rtk/history.db", "qa/state.SQLITE", "cache/index.sqlite3"):
+            for ending in ("", "-wal", "-shm", "-journal"):
+                path = Path(base + ending)
+                with self.subTest(name=path):
+                    self.assertFalse(BUILD.source_selected(path))
+                    self.assertFalse(EDITION.selected(path))
+        for name in ("server/src/db.rs", "migrations/001.sql", "rtk/history.db.md"):
+            with self.subTest(name=name):
+                self.assertTrue(EDITION.selected(Path(name)))
+
     def test_literal_credentials_and_live_session_tokens_are_rejected(self):
         """Литеральные пароли, enrollment token, cookie и CSRF запрещены в листинге."""
         samples = (

@@ -15,3 +15,9 @@ target-*/
 .release-upload/
 .upload-state.json
 .rpc-ownership-*
+
+# Local command history
+/rtk/history.db
+/rtk/history.db-journal
+/rtk/history.db-wal
+/rtk/history.db-shm

@@ -140,6 +140,9 @@ EXCLUDED_SOURCE_SUFFIXES = frozenset({
     ".pyc", ".key", ".pem", ".p12", ".pfx", ".age", ".pcap", ".pcapng", ".log", ".zip", ".exe",
     ".dump", ".env", ".blob", ".bin", ".dat", ".dll", ".so", ".dylib", ".a", ".lib", ".o", ".obj",
     ".iso", ".img", ".tar", ".gz", ".7z", ".rar", ".pdf", ".docx", ".pptx", ".xlsx",
+    # Local SQLite files and transaction journals can contain private working data.
+    *(ext + sidecar for ext in (".db", ".sqlite", ".sqlite3")
+      for sidecar in ("", "-wal", "-shm", "-journal")),
 })
 SENSITIVE_SOURCE_NAMES = frozenset({
     "owner.json", "agent.json", "enrollment.json", "enrollment-profile.json",
