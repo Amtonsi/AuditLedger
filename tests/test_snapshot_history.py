@@ -100,11 +100,63 @@ class SnapshotHistoryTests(unittest.TestCase):
 
     def test_modern_origin_is_checked_even_if_display_instances_look_correct(self):
         self.make_modern()
-        self.export["policy_results"].append(self.results.pop(1))
+        self.results[1]["class"] = "inventory"
         self.assertEqual(self.compare({KEY: "false"}, {KEY: "true"})["regressed"], 1)
         self.results[0]["source_profile"] = self.parts[1]["profile"]
         with self.assertRaises(ValueError):
             self.compare({KEY: "false"}, {KEY: "true"})
+
+    def test_total_requires_an_integer_even_for_one_row(self):
+        layout = {KEY: (self.parts[0]["profile"], "vulnerability")}
+        for total in (True, 1.0, "1", None):
+            with self.subTest(total=total), self.assertRaises(ValueError):
+                history.stored_rows({"results": self.results[:1], "total": total}, layout, 1, False)
+
+    def test_catalogue_record_count_requires_an_integer(self):
+        original = history.oval_fstec.import_archive
+        for count in (True, 1.0):
+            def invalid_count(*args, **kwargs):
+                edition = original(*args, **kwargs)
+                edition["parts"][0]["records"] = count
+                return edition
+
+            with self.subTest(count=count), patch.object(history.oval_fstec, "import_archive", side_effect=invalid_count):
+                with self.assertRaisesRegex(ValueError, "rules count"):
+                    self.compare({KEY: "false"}, {KEY: "true"})
+
+    def test_nonstandard_classes_are_compared_before_aggregation(self):
+        layout = {KEY: (self.parts[0]["profile"], "private-class")}
+        row = {**self.results[0], "class": "private-class"}
+        export = {"results": [row], "total": 1}
+        self.assertEqual(history.stored_rows(export, layout, 1, False), ({KEY: "false"}, {KEY: "other"}))
+        row["class"] = "unrelated-class"
+        with self.assertRaises(ValueError):
+            history.stored_rows(export, layout, 1, False)
+
+    def test_class_and_section_must_match_even_outside_selected_profile(self):
+        for modern in (False, True):
+            if modern:
+                self.make_modern()
+            row = self.results[1]
+            for kind in ("patch", "vulnerability", None, ""):
+                row["class"] = kind
+                with self.subTest(modern=modern, kind=kind), self.assertRaises(ValueError):
+                    self.compare({KEY: "false"}, {KEY: "true"})
+            del row["class"]
+            self.export["policy_results"].append(self.results.pop(1))
+            with self.subTest(modern=modern), self.assertRaises(ValueError):
+                self.compare({KEY: "false"}, {KEY: "true"})
+            self.results.insert(1, self.export["policy_results"].pop())
+
+    def test_policy_rows_belong_only_in_policy_results(self):
+        for kind in ("patch", "compliance"):
+            layout = {KEY: (self.parts[0]["profile"], kind)}
+            row = {**self.results[0], "class": kind}
+            export = {"total": 1, "results": [], "policy_results": [row]}
+            self.assertEqual(history.stored_rows(export, layout, 1, False), ({KEY: "false"}, {KEY: kind}))
+            export["results"] = export.pop("policy_results")
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                history.stored_rows(export, layout, 1, False)
 
     def test_refuses_ambiguous_or_unrelated_history(self):
         original = deepcopy(self.export)

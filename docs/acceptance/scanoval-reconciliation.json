@@ -1,0 +1,715 @@
+{
+  "schema": "auditledger.replay-reconciliation/1",
+  "same_state_proven": false,
+  "by_profile": {
+    "windows7-part1": {
+      "same_facts": {
+        "definitions": {
+          "rows": 15772,
+          "matched": 15772,
+          "matched_boolean": 15712,
+          "different": 0
+        },
+        "tests": {
+          "rows": 12299,
+          "matched": 12299,
+          "matched_boolean": 3434,
+          "different": 0,
+          "all_on_existing_files": 0,
+          "unclassified": 0
+        }
+      },
+      "independent_snapshot": {
+        "rows": 15772,
+        "matched": 9920,
+        "matched_boolean": 9906,
+        "different": 5852,
+        "opposite_boolean": 2,
+        "boolean_to_unknown": 5730,
+        "boolean_to_not_evaluated": 74,
+        "boolean_to_error": 0,
+        "boolean_to_not_applicable": 0,
+        "inconclusive_to_boolean": 46,
+        "different_inconclusive": 0,
+        "opposite_by_direction": {
+          "true_to_false": {
+            "inventory": 1,
+            "vulnerability": 1,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          },
+          "false_to_true": {
+            "inventory": 0,
+            "vulnerability": 0,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_true": {
+          "rows": 22,
+          "false": 2,
+          "true": 14,
+          "unknown": 5,
+          "not evaluated": 1,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 4,
+            "vulnerability": 1,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_false": {
+          "rows": 15690,
+          "false": 9892,
+          "true": 0,
+          "unknown": 5725,
+          "not evaluated": 73,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 208,
+            "vulnerability": 5517,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "unknown_total": 5744,
+        "unknown_shared": 14,
+        "other_to_unknown": 0,
+        "unknown_by_reason": {
+          "collection": 0,
+          "comparison": 0,
+          "item_missing": 0,
+          "missing_item": 0,
+          "mixed": 0,
+          "no_items": 0,
+          "object_missing": 5730,
+          "other": 0,
+          "state": 0,
+          "state_missing": 0,
+          "test_missing": 0,
+          "untraced": 0,
+          "variable": 0
+        }
+      }
+    },
+    "windows7-part2": {
+      "same_facts": {
+        "definitions": {
+          "rows": 32317,
+          "matched": 32317,
+          "matched_boolean": 32210,
+          "different": 0
+        },
+        "tests": {
+          "rows": 33478,
+          "matched": 33477,
+          "matched_boolean": 20335,
+          "different": 1,
+          "all_on_existing_files": 1,
+          "unclassified": 0
+        }
+      },
+      "independent_snapshot": {
+        "rows": 32317,
+        "matched": 18729,
+        "matched_boolean": 18715,
+        "different": 13588,
+        "opposite_boolean": 7,
+        "boolean_to_unknown": 13384,
+        "boolean_to_not_evaluated": 104,
+        "boolean_to_error": 0,
+        "boolean_to_not_applicable": 0,
+        "inconclusive_to_boolean": 93,
+        "different_inconclusive": 0,
+        "opposite_by_direction": {
+          "true_to_false": {
+            "inventory": 1,
+            "vulnerability": 2,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          },
+          "false_to_true": {
+            "inventory": 0,
+            "vulnerability": 4,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_true": {
+          "rows": 316,
+          "false": 3,
+          "true": 278,
+          "unknown": 34,
+          "not evaluated": 1,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 11,
+            "vulnerability": 23,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_false": {
+          "rows": 31894,
+          "false": 18437,
+          "true": 4,
+          "unknown": 13350,
+          "not evaluated": 103,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 524,
+            "vulnerability": 12826,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "unknown_total": 13398,
+        "unknown_shared": 14,
+        "other_to_unknown": 0,
+        "unknown_by_reason": {
+          "collection": 0,
+          "comparison": 14,
+          "item_missing": 0,
+          "missing_item": 0,
+          "mixed": 0,
+          "no_items": 0,
+          "object_missing": 13370,
+          "other": 0,
+          "state": 0,
+          "state_missing": 0,
+          "test_missing": 0,
+          "untraced": 0,
+          "variable": 0
+        }
+      }
+    },
+    "windows10-part1": {
+      "same_facts": {
+        "definitions": {
+          "rows": 15772,
+          "matched": 15772,
+          "matched_boolean": 15772,
+          "different": 0
+        },
+        "tests": {
+          "rows": 12299,
+          "matched": 12299,
+          "matched_boolean": 4073,
+          "different": 0,
+          "all_on_existing_files": 0,
+          "unclassified": 0
+        }
+      },
+      "independent_snapshot": {
+        "rows": 15772,
+        "matched": 9955,
+        "matched_boolean": 9955,
+        "different": 5817,
+        "opposite_boolean": 1,
+        "boolean_to_unknown": 5742,
+        "boolean_to_not_evaluated": 74,
+        "boolean_to_error": 0,
+        "boolean_to_not_applicable": 0,
+        "inconclusive_to_boolean": 0,
+        "different_inconclusive": 0,
+        "opposite_by_direction": {
+          "true_to_false": {
+            "inventory": 1,
+            "vulnerability": 0,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          },
+          "false_to_true": {
+            "inventory": 0,
+            "vulnerability": 0,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_true": {
+          "rows": 525,
+          "false": 1,
+          "true": 514,
+          "unknown": 10,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 2,
+            "vulnerability": 8,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_false": {
+          "rows": 15247,
+          "false": 9441,
+          "true": 0,
+          "unknown": 5732,
+          "not evaluated": 74,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 211,
+            "vulnerability": 5521,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "unknown_total": 5742,
+        "unknown_shared": 0,
+        "other_to_unknown": 0,
+        "unknown_by_reason": {
+          "collection": 0,
+          "comparison": 0,
+          "item_missing": 0,
+          "missing_item": 0,
+          "mixed": 0,
+          "no_items": 0,
+          "object_missing": 5742,
+          "other": 0,
+          "state": 0,
+          "state_missing": 0,
+          "test_missing": 0,
+          "untraced": 0,
+          "variable": 0
+        }
+      }
+    },
+    "windows10-part2": {
+      "same_facts": {
+        "definitions": {
+          "rows": 32317,
+          "matched": 32317,
+          "matched_boolean": 32317,
+          "different": 0
+        },
+        "tests": {
+          "rows": 33478,
+          "matched": 33478,
+          "matched_boolean": 20893,
+          "different": 0,
+          "all_on_existing_files": 0,
+          "unclassified": 0
+        }
+      },
+      "independent_snapshot": {
+        "rows": 32317,
+        "matched": 18953,
+        "matched_boolean": 18953,
+        "different": 13364,
+        "opposite_boolean": 9,
+        "boolean_to_unknown": 13252,
+        "boolean_to_not_evaluated": 103,
+        "boolean_to_error": 0,
+        "boolean_to_not_applicable": 0,
+        "inconclusive_to_boolean": 0,
+        "different_inconclusive": 0,
+        "opposite_by_direction": {
+          "true_to_false": {
+            "inventory": 1,
+            "vulnerability": 6,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          },
+          "false_to_true": {
+            "inventory": 0,
+            "vulnerability": 2,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_true": {
+          "rows": 480,
+          "false": 7,
+          "true": 451,
+          "unknown": 22,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 5,
+            "vulnerability": 17,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_false": {
+          "rows": 31837,
+          "false": 18502,
+          "true": 2,
+          "unknown": 13230,
+          "not evaluated": 103,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 530,
+            "vulnerability": 12700,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "unknown_total": 13252,
+        "unknown_shared": 0,
+        "other_to_unknown": 0,
+        "unknown_by_reason": {
+          "collection": 0,
+          "comparison": 0,
+          "item_missing": 0,
+          "missing_item": 0,
+          "mixed": 0,
+          "no_items": 0,
+          "object_missing": 13252,
+          "other": 0,
+          "state": 0,
+          "state_missing": 0,
+          "test_missing": 0,
+          "untraced": 0,
+          "variable": 0
+        }
+      }
+    }
+  },
+  "by_system": {
+    "windows7": {
+      "same_facts": {
+        "definitions": {
+          "rows": 48089,
+          "matched": 48089,
+          "matched_boolean": 47922,
+          "different": 0
+        },
+        "tests": {
+          "rows": 45777,
+          "matched": 45776,
+          "matched_boolean": 23769,
+          "different": 1,
+          "all_on_existing_files": 1,
+          "unclassified": 0
+        }
+      },
+      "independent_snapshot": {
+        "rows": 48089,
+        "matched": 28649,
+        "matched_boolean": 28621,
+        "different": 19440,
+        "opposite_boolean": 9,
+        "boolean_to_unknown": 19114,
+        "boolean_to_not_evaluated": 178,
+        "boolean_to_error": 0,
+        "boolean_to_not_applicable": 0,
+        "inconclusive_to_boolean": 139,
+        "different_inconclusive": 0,
+        "opposite_by_direction": {
+          "true_to_false": {
+            "inventory": 2,
+            "vulnerability": 3,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          },
+          "false_to_true": {
+            "inventory": 0,
+            "vulnerability": 4,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_true": {
+          "rows": 338,
+          "false": 5,
+          "true": 292,
+          "unknown": 39,
+          "not evaluated": 2,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 15,
+            "vulnerability": 24,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_false": {
+          "rows": 47584,
+          "false": 28329,
+          "true": 4,
+          "unknown": 19075,
+          "not evaluated": 176,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 732,
+            "vulnerability": 18343,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "unknown_total": 19142,
+        "unknown_shared": 28,
+        "other_to_unknown": 0,
+        "unknown_by_reason": {
+          "collection": 0,
+          "comparison": 14,
+          "item_missing": 0,
+          "missing_item": 0,
+          "mixed": 0,
+          "no_items": 0,
+          "object_missing": 19100,
+          "other": 0,
+          "state": 0,
+          "state_missing": 0,
+          "test_missing": 0,
+          "untraced": 0,
+          "variable": 0
+        }
+      }
+    },
+    "windows10": {
+      "same_facts": {
+        "definitions": {
+          "rows": 48089,
+          "matched": 48089,
+          "matched_boolean": 48089,
+          "different": 0
+        },
+        "tests": {
+          "rows": 45777,
+          "matched": 45777,
+          "matched_boolean": 24966,
+          "different": 0,
+          "all_on_existing_files": 0,
+          "unclassified": 0
+        }
+      },
+      "independent_snapshot": {
+        "rows": 48089,
+        "matched": 28908,
+        "matched_boolean": 28908,
+        "different": 19181,
+        "opposite_boolean": 10,
+        "boolean_to_unknown": 18994,
+        "boolean_to_not_evaluated": 177,
+        "boolean_to_error": 0,
+        "boolean_to_not_applicable": 0,
+        "inconclusive_to_boolean": 0,
+        "different_inconclusive": 0,
+        "opposite_by_direction": {
+          "true_to_false": {
+            "inventory": 2,
+            "vulnerability": 6,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          },
+          "false_to_true": {
+            "inventory": 0,
+            "vulnerability": 2,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_true": {
+          "rows": 1005,
+          "false": 8,
+          "true": 965,
+          "unknown": 32,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 7,
+            "vulnerability": 25,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "reference_false": {
+          "rows": 47084,
+          "false": 27943,
+          "true": 2,
+          "unknown": 18962,
+          "not evaluated": 177,
+          "not applicable": 0,
+          "error": 0,
+          "unknown_by_class": {
+            "inventory": 741,
+            "vulnerability": 18221,
+            "compliance": 0,
+            "patch": 0,
+            "miscellaneous": 0,
+            "other": 0
+          }
+        },
+        "unknown_total": 18994,
+        "unknown_shared": 0,
+        "other_to_unknown": 0,
+        "unknown_by_reason": {
+          "collection": 0,
+          "comparison": 0,
+          "item_missing": 0,
+          "missing_item": 0,
+          "mixed": 0,
+          "no_items": 0,
+          "object_missing": 18994,
+          "other": 0,
+          "state": 0,
+          "state_missing": 0,
+          "test_missing": 0,
+          "untraced": 0,
+          "variable": 0
+        }
+      }
+    }
+  },
+  "total": {
+    "same_facts": {
+      "definitions": {
+        "rows": 96178,
+        "matched": 96178,
+        "matched_boolean": 96011,
+        "different": 0
+      },
+      "tests": {
+        "rows": 91554,
+        "matched": 91553,
+        "matched_boolean": 48735,
+        "different": 1,
+        "all_on_existing_files": 1,
+        "unclassified": 0
+      }
+    },
+    "independent_snapshot": {
+      "rows": 96178,
+      "matched": 57557,
+      "matched_boolean": 57529,
+      "different": 38621,
+      "opposite_boolean": 19,
+      "boolean_to_unknown": 38108,
+      "boolean_to_not_evaluated": 355,
+      "boolean_to_error": 0,
+      "boolean_to_not_applicable": 0,
+      "inconclusive_to_boolean": 139,
+      "different_inconclusive": 0,
+      "opposite_by_direction": {
+        "true_to_false": {
+          "inventory": 4,
+          "vulnerability": 9,
+          "compliance": 0,
+          "patch": 0,
+          "miscellaneous": 0,
+          "other": 0
+        },
+        "false_to_true": {
+          "inventory": 0,
+          "vulnerability": 6,
+          "compliance": 0,
+          "patch": 0,
+          "miscellaneous": 0,
+          "other": 0
+        }
+      },
+      "reference_true": {
+        "rows": 1343,
+        "false": 13,
+        "true": 1257,
+        "unknown": 71,
+        "not evaluated": 2,
+        "not applicable": 0,
+        "error": 0,
+        "unknown_by_class": {
+          "inventory": 22,
+          "vulnerability": 49,
+          "compliance": 0,
+          "patch": 0,
+          "miscellaneous": 0,
+          "other": 0
+        }
+      },
+      "reference_false": {
+        "rows": 94668,
+        "false": 56272,
+        "true": 6,
+        "unknown": 38037,
+        "not evaluated": 353,
+        "not applicable": 0,
+        "error": 0,
+        "unknown_by_class": {
+          "inventory": 1473,
+          "vulnerability": 36564,
+          "compliance": 0,
+          "patch": 0,
+          "miscellaneous": 0,
+          "other": 0
+        }
+      },
+      "unknown_total": 38136,
+      "unknown_shared": 28,
+      "other_to_unknown": 0,
+      "unknown_by_reason": {
+        "collection": 0,
+        "comparison": 14,
+        "item_missing": 0,
+        "missing_item": 0,
+        "mixed": 0,
+        "no_items": 0,
+        "object_missing": 38094,
+        "other": 0,
+        "state": 0,
+        "state_missing": 0,
+        "test_missing": 0,
+        "untraced": 0,
+        "variable": 0
+      }
+    }
+  }
+}

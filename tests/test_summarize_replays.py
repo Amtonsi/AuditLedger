@@ -83,6 +83,32 @@ def unknown_groups(*rows):
 
 
 class UnknownValidationTests(TestCase):
+    def test_unknown_groups_must_match_the_two_reference_answers(self):
+        groups, matrix = unknown_groups("a")
+        groups["unknown"] = deepcopy(groups["false"])
+        with self.assertRaises(ValueError):
+            summary.validated_unknown(groups, matrix)
+
+    def test_one_reused_test_cannot_change_kind_between_rows(self):
+        groups, matrix = unknown_groups("a", "a")
+        group = groups["false"]
+        self.assertEqual(group["distinct_unknown_tests"], 1)
+        for section in ("by", "involves"):
+            group[section]["kind"] = {"registry": 1, "file": 1}
+        group["comparison_by_kind"] = {"registry": 1, "file": 1}
+        with self.assertRaises(ValueError):
+            summary.validated_unknown(groups, matrix)
+
+    def test_peak_reuse_must_be_feasible_within_each_kind(self):
+        # Three kinds with 3, 3, 2 rows at a peak of two need five tests.
+        groups, matrix = unknown_groups("a", "b", "c", "d", "a", "b", "c", "d")
+        group = groups["false"]
+        for section in ("by", "involves"):
+            group[section]["kind"] = {"registry": 3, "file": 3, "other": 2}
+        group["comparison_by_kind"] = dict(group["by"]["kind"])
+        with self.assertRaises(ValueError):
+            summary.validated_unknown(groups, matrix)
+
     def test_open_upper_bucket_and_reused_objects_are_valid(self):
         groups, matrix = unknown_groups("abcdefg", "ah", "i")
         row = summary.validated_unknown(groups, matrix)["false"]
@@ -143,7 +169,9 @@ class SummaryTests(TestCase):
                 doc["test_differences"] = {
                     "totals": {"all_on_existing_files": 1},
                     "examples": [{"id": "oval:PRIVATE:tst:1", "version": "1", "instance": "1", "reference": "false",
-                                  "python": "true", "rust": "true", "evidence": {"code": "all_on_existing_files"}}],
+                                  "python": "true", "rust": "true", "evidence": {
+                                      "code": "all_on_existing_files", "existing_passed": 1,
+                                      "absent_reported_false": 1}}],
                 }
                 (self.root / f"windows{system}-part{index}.json").write_text(json.dumps(doc), encoding="utf-8")
 
@@ -233,6 +261,24 @@ class SummaryTests(TestCase):
             "different_inconclusive": 12,
         })
 
+    def test_file_reason_needs_counts_for_both_kinds_of_file(self):
+        self.detailed_inputs()
+        doc = json.loads(self.first.read_bytes())
+        data = doc["test_differences"]["examples"][0]["evidence"]
+        for field in ("existing_passed", "absent_reported_false"):
+            for value in (None, 0, -1, 1.0, True, "1"):
+                with self.subTest(field=field, value=value):
+                    if value is None:
+                        data.pop(field)
+                    else:
+                        data[field] = value
+                    with self.assertRaises(ValueError):
+                        summary.part(doc, 1, "windows7", details=True)
+                    data[field] = 1
+        data.update(existing_passed=2, absent_reported_false=3)
+        result = summary.part(doc, 1, "windows7", details=True)
+        self.assertEqual(result["same_facts"]["tests"]["different"], 1)
+
     def test_sample_identity_uses_both_version_and_instance(self):
         self.detailed_inputs()
         doc = json.loads(self.first.read_bytes())
@@ -313,6 +359,41 @@ class SummaryTests(TestCase):
         with self.assertRaises(FileExistsError):
             summary.main(args)
         self.assertEqual(output.read_text(encoding="utf-8"), text)
+
+    def test_reconciliation_keeps_boolean_direction_and_shared_unknowns_separate(self):
+        self.detailed_inputs()
+        shared = unknown_groups("a")[0]
+        for path in self.root.glob("windows*-part*.json"):
+            doc = json.loads(path.read_bytes())
+            doc["independent_snapshot"]["unknown_evidence"] = shared
+            path.write_text(json.dumps(doc), encoding="utf-8")
+        out = self.root / "reconciliation.json"
+        summary.main(["--input", str(self.root), "--output", str(out), "--reconcile"])
+        contents = out.read_text(encoding="utf-8")
+        self.assertNotIn("PRIVATE", contents)
+        audit = json.loads(contents)
+        self.assertFalse(audit["same_state_proven"])
+        self.assertEqual(len(audit["by_profile"]), 4)
+        for entry, copies in [(audit["by_profile"]["windows7-part1"], 1),
+                              (audit["by_system"]["windows10"], 2), (audit["total"], 4)]:
+            self.assertEqual(entry["same_facts"]["tests"]["different"], copies)
+            self.assertEqual(entry["same_facts"]["tests"]["all_on_existing_files"], copies)
+            current = entry["independent_snapshot"]
+            self.assertEqual(current["rows"], 9 * copies)
+            self.assertEqual(current["different"], 3 * copies)
+            self.assertEqual(current["unknown_total"], 2 * copies)
+            self.assertEqual(current["unknown_shared"], copies)
+            self.assertEqual(current["boolean_to_unknown"], copies)
+            self.assertEqual(current["reference_true"]["rows"], 2 * copies)
+            self.assertEqual(current["reference_true"]["false"], copies)
+            self.assertEqual(current["reference_false"]["unknown"], copies)
+            self.assertEqual(current["opposite_by_direction"]["true_to_false"]["inventory"], copies)
+            self.assertEqual(current["unknown_by_reason"]["comparison"], copies)
+        doc = json.loads(self.first.read_bytes())
+        doc["independent_snapshot"]["unknown_evidence"]["false"]["rows"] += 1
+        self.first.write_text(json.dumps(doc), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            summary.summarize(self.root, reconcile=True)
 
     def test_later_registry_summary_is_opt_in_and_cannot_change_historical_counts(self):
         shared = unknown_groups("a")[0]

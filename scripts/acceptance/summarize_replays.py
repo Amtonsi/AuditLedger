@@ -6,6 +6,7 @@ consistency only. Differences from the archive are retained, including those
 on individual tests. The files do not establish simultaneous collection.
 Use --details to retain the profile boundaries, directions and prior matrix
 without disclosing example identifiers, timestamps or file fingerprints.
+Use --reconcile to check explanations and transitions together in one pass.
 """
 import argparse
 from collections import Counter
@@ -122,8 +123,14 @@ def difference_reasons(source, different, cells):
         ref, now = row["reference"], row["python"]
         require(ref != now == row["rust"] and cells[ref, now] > 0, "example transition")
         pairs[ref, now] += 1
-        code = "unclassified" if row["evidence"] is None else row["evidence"]["code"]
-        require(code != "all_on_existing_files" or (ref, now) == ("false", "true"), "test example reason")
+        evidence = row["evidence"]
+        code = "unclassified"
+        if evidence is not None:
+            require(isinstance(evidence, dict) and evidence.get("code") == "all_on_existing_files"
+                    and (ref, now) == ("false", "true")
+                    and count(evidence.get("existing_passed")) > 0
+                    and count(evidence.get("absent_reported_false")) > 0, "mixed file evidence")
+            code = evidence["code"]
         codes[code] += 1
     # Beyond the 25 displayed examples, only remaining false -> true rows
     # can still account for any unrepresented all_on_existing_files cases.
@@ -301,6 +308,7 @@ def validated_unknown(source, matrix):
     """Check each exclusive partition and bounds on overlapping contributions."""
     from .unknown_evidence import CLASSES, FLAGS, KINDS, REASONS
 
+    require(isinstance(source, dict) and source.keys() == {"true", "false"}, "unknown groups")
     extra = {"mixed", "other", "untraced"}
     domains = {
         "class": CLASSES | {"other"},
@@ -356,6 +364,12 @@ def validated_unknown(source, matrix):
             require(exclusive["untraced"] >= 0 and traced + (0 if flag else mixed) <= sum(counts.values()) <= maximum
                     and all(exclusive[label] <= counts.get(label, 0) <= exclusive[label] + mixed
                             for label in domains[key]), "contributor counts")
+            # A test has one label per field within a profile. Each distinct
+            # label needs its own tests, each contributing to at most peak rows.
+            if traced:
+                peak = row["most_reused_test_rows"]
+                minimum_tests = sum((n + peak - 1) // peak for n in counts.values())
+                require(minimum_tests <= row["distinct_unknown_tests"], "contributor reuse")
             overlaps[key] = counts
         cmp_counts = values(group["comparison_by_kind"], domains["kind"] - {"untraced"})
         comparisons = overlaps["reason"].get("comparison", 0)
@@ -404,10 +418,42 @@ def unknown_summary(profiles, *, later_registry=False):
             "total": reduce_rows([g for profile in profiles.values() for g in profile.values()])}
 
 
-def summarize(folder, *, unknown=False, later_registry=False, details=False):
+def reconcile_part(item, evidence):
+    """Keep the original verdicts. A file explanation is still a discrepancy."""
+    from .unknown_evidence import REASONS
+
+    same = item["same_facts"]
+    outcomes = {kind: select(same[kind], "rows", "matched", "matched_boolean", "different")
+                for kind in ("definitions", "tests")}
+    outcomes["tests"].update(same["tests"]["difference_reasons"])
+    current = item["independent_snapshot"]
+    cells = current["matrix"]
+    groups = validated_unknown(evidence, cells)
+    counts = select(current, "rows", "matched", "matched_boolean", "different")
+    counts.update(current["difference_categories"])
+    counts["opposite_by_direction"] = current["opposite_by_direction"]
+    for ref, group in groups.items():
+        counts["reference_" + ref] = {
+            "rows": sum(cells[ref].values()), **cells[ref],
+            "unknown_by_class": histogram(group["by"]["class"], CLASSES),
+        }
+    counts["unknown_total"] = sum(row["unknown"] for row in cells.values())
+    counts["unknown_shared"] = cells["unknown"]["unknown"]
+    counts["other_to_unknown"] = sum(cells[k]["unknown"] for k in ("error", "not evaluated", "not applicable"))
+    reasons = Counter()
+    for group in groups.values():
+        reasons.update(group["by"]["reason"])
+    counts["unknown_by_reason"] = histogram(reasons, sorted(REASONS | {"mixed", "other", "untraced"}))
+    require(sum(reasons.values()) == counts["boolean_to_unknown"]
+            == counts["unknown_total"] - counts["unknown_shared"] - counts["other_to_unknown"],
+            "unknown reconciliation")
+    return {"same_facts": outcomes, "independent_snapshot": counts}
+
+
+def summarize(folder, *, unknown=False, later_registry=False, details=False, reconcile=False):
     require(not later_registry or unknown, "later registry requires unknown outcomes")
-    require(not (details and unknown), "choose one summary mode")
-    if details:
+    require(sum((details, unknown, reconcile)) <= 1, "choose one summary mode")
+    if details or reconcile or unknown:
         names = {f"windows{system}-part{index}.json" for system in (7, 10) for index in (1, 2)}
         require({p.name for p in folder.iterdir()
                  if re.fullmatch(r"windows(?:7|10)-part[0-9]+\.json", p.name, re.I)} == names, "profile set")
@@ -420,10 +466,13 @@ def summarize(folder, *, unknown=False, later_registry=False, details=False):
             name = f"{system}-part{index}.json"
             try:
                 doc = json.loads((folder / name).read_bytes(), object_pairs_hook=unique)
-                item = part(doc, index, system, details=details)
-                if details:
-                    profiles[name[:-5]] = item
+                item = part(doc, index, system, details=details or reconcile)
+                object_count = item["same_facts"]["coverage"]["objects"]
                 saved, fresh = doc["independent_snapshot"], doc["registry_comparison"]
+                if reconcile:
+                    item = reconcile_part(item, saved["unknown_evidence"])
+                if details or reconcile:
+                    profiles[name[:-5]] = item
                 if unknown:
                     groups = validated_unknown(saved["unknown_evidence"], item["independent_snapshot"]["matrix"])
                     if later_registry:
@@ -445,7 +494,7 @@ def summarize(folder, *, unknown=False, later_registry=False, details=False):
                     require(first == key, "mixed snapshots")
                 # Rules determine which registry addresses are literal, even if a view was not collected.
                 profile = (digest(doc, "rules"), doc["definitions"], doc["tests"],
-                           item["same_facts"]["coverage"]["objects"],
+                           object_count,
                            fresh["literal_objects"], fresh["excluded_registry_objects"])
                 require(rules.setdefault(index, profile) == profile, "mixed profiles")
                 parts.append(item)
@@ -457,8 +506,9 @@ def summarize(folder, *, unknown=False, later_registry=False, details=False):
     require(len(snapshots | registry_inputs) == 4 and len(inventories) == 2, "reused snapshots")
     if unknown:
         return unknown_summary(profiles, later_registry=later_registry)
-    if details:
-        return {"schema": "auditledger.replay-details/1", "same_state_proven": False,
+    if details or reconcile:
+        schema = "auditledger.replay-reconciliation/1" if reconcile else "auditledger.replay-details/1"
+        return {"schema": schema, "same_state_proven": False,
                 "by_profile": profiles, "by_system": systems, "total": add(*systems.values())}
     return {"schema": "auditledger.replay-summary/1", "same_state_proven": False,
             "by_system": systems, "total": add(*systems.values())}
@@ -473,12 +523,15 @@ def main(argv=None):
                       help="Summarize evidence behind unknown outcomes using the full test index")
     mode.add_argument("--details", action="store_true",
                       help="Keep all four profile matrices, change directions and previous counts")
+    mode.add_argument("--reconcile", action="store_true",
+                      help="Validate the original result matrix and unknown explanations from the same four reports")
     parser.add_argument("--with-later-registry", action="store_true",
                         help="With --unknown, add coverage of unresolved tests by later registry observations")
     args = parser.parse_args(argv)
     if args.with_later_registry and not args.unknown:
         parser.error("--with-later-registry requires --unknown")
-    data = summarize(args.input, unknown=args.unknown, later_registry=args.with_later_registry, details=args.details)
+    data = summarize(args.input, unknown=args.unknown, later_registry=args.with_later_registry,
+                     details=args.details, reconcile=args.reconcile)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(data, stream, indent=2)
         stream.write("\n")

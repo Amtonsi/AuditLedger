@@ -29,10 +29,7 @@ def classes(path):
             if not oval.POSITIVE.fullmatch(version or "") or identifier in seen:
                 raise ValueError("Invalid or repeated historical definition")
             seen.add(identifier)
-            label = node.get("class")
-            yield (identifier, version), label if label in (
-                "vulnerability", "inventory", "compliance", "patch", "miscellaneous"
-            ) else "other"
+            yield (identifier, version), node.get("class") or "unclassified"
         if len(stack) == 2 and node.tag == kind + "definitions":
             break
         stack.pop()
@@ -89,7 +86,7 @@ def edition_rows(export, archive, selected):
                 reassigned += instances[identity] > 1
                 layout[(*identity, str(instances[identity]))] = (source["profile"], label)
                 found += 1
-            if found != source["records"]:
+            if type(source.get("records")) is not int or found != source["records"]:
                 raise ValueError("Historical rules count changed during parsing")
             if modern and old["reassigned_instances"] != reassigned:
                 raise ValueError("Incorrect reassigned instance count")
@@ -100,10 +97,11 @@ def stored_rows(export, layout, number, modern):
     name = f"fstec-windows-part{number}"
     results, policies = export.get("results"), export.get("policy_results", [])
     if (not isinstance(results, list) or not isinstance(policies, list)
-            or len(results) + len(policies) != len(layout) or export.get("total") != len(layout)):
+            or type(export.get("total")) is not int or export["total"] != len(layout)
+            or len(results) + len(policies) != len(layout)):
         raise ValueError("Incomplete historical export")
     prior, labels, seen = {}, {}, set()
-    for rows in (results, policies):
+    for rows, policy in ((results, False), (policies, True)):
         for row in rows:
             if not isinstance(row, dict) or not isinstance(row.get("result"), str) or row["result"] not in oval.RESULT_LABELS:
                 raise ValueError("Unknown historical result")
@@ -112,13 +110,20 @@ def stored_rows(export, layout, number, modern):
                 raise ValueError("Unexpected or duplicate historical identity")
             seen.add(display)
             profile, label = layout[display]
+            # Older exports can omit the class. Check explicit values before
+            # mapping nonstandard classes to a safe aggregate label.
+            if row.get("class", label) != label or (label in oval.POLICY_CLASSES) != policy:
+                raise ValueError("Inconsistent historical result class or section")
             origin = "source_profile" in row or "source_instance" in row
             if (origin != modern
                     or modern and (row.get("source_profile") != profile or row.get("source_instance") != "1")):
                 raise ValueError("Inconsistent historical profile, origin or instance")
             if profile == name:
                 key = (*display[:2], "1")
-                prior[key], labels[key] = row["result"], label
+                prior[key] = row["result"]
+                labels[key] = label if label in (
+                    "vulnerability", "inventory", "compliance", "patch", "miscellaneous"
+                ) else "other"
     return prior, labels
 
 

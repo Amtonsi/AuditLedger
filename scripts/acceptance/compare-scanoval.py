@@ -15,10 +15,20 @@ from pathlib import Path
 from defusedxml.ElementTree import iterparse
 
 from auditledger import oval, oval_evaluator
-from scripts.acceptance.replay_scanoval import CheckedStream, MAX_ARCHIVE, validate_result_position
+from scripts.acceptance.replay_scanoval import (
+    CheckedStream, MAX_ARCHIVE, index_key, insert, validate_result_position,
+)
 
 
 RESULTS = f"{{{oval.NS['r']}}}"
+DEFINITION = RESULTS + "definition"
+TEST = RESULTS + "test"
+TESTED_ITEM = RESULTS + "tested_item"
+RESULT_FIELDS = {
+    DEFINITION: {"definition_id", "version", "variable_instance", "result"},
+    TEST: {"test_id", "version", "variable_instance", "result"},
+    TESTED_ITEM: {"item_id", "result"},
+}
 
 
 def definition_key(identifier, version, instance, result):
@@ -29,20 +39,49 @@ def definition_key(identifier, version, instance, result):
     return identifier, version, instance
 
 
+def validate_row_fields(element, parent):
+    if element.tag == TESTED_ITEM and parent != TEST:
+        raise ValueError("Misplaced OVAL tested item")
+    if parent == TEST and element.tag != TESTED_ITEM and element.tag.rsplit("}", 1)[-1] == "tested_item":
+        raise ValueError("Inconsistent OVAL tested item namespace")
+    fields = RESULT_FIELDS.get(element.tag)
+    if fields is None:
+        return
+    # OVAL row attributes are unqualified. In particular, a qualified
+    # variable_instance must never silently turn into the default instance 1.
+    if any(name.startswith("{") and name.rsplit("}", 1)[-1] in fields for name in element.attrib):
+        raise ValueError("Ambiguous OVAL result attributes")
+    if element.get("result") not in oval.RESULT_LABELS:
+        raise ValueError("Unknown OVAL outcome")
+
+
 def indexed_results(source):
     """Сохраняет версию определения и экземпляр переменной в ключе сравнения."""
     stack, found, sections = [], {}, set()
+    tests, items = {}, {}
     for event, element in iterparse(source, events=("start", "end"), forbid_dtd=True):
         if event == "start":
             stack.append(element)
             validate_result_position(stack, sections)
+            validate_row_fields(element, stack[-2].tag if len(stack) > 1 else None)
             continue
-        if element.tag == RESULTS + "definition":
+        if element.tag == DEFINITION:
             key = definition_key(element.get("definition_id"), element.get("version"),
                                  element.get("variable_instance", "1"), element.get("result"))
             if key in found:
                 raise ValueError(f"Duplicate OVAL definition instance: {key}")
             found[key] = element.get("result")
+        elif element.tag == TESTED_ITEM:
+            item_id = element.get("item_id")
+            if not item_id or item_id.strip() != item_id:
+                raise ValueError("Invalid OVAL tested item identifier")
+            insert(items, item_id, element.get("result"))
+        elif element.tag == TEST:
+            key = index_key("tests", element.get("test_id"), element.get("version"),
+                            element.get("variable_instance", "1"))
+            insert(tests, key, element.get("result"))
+            # Item identifiers are unique within a test, not across tests.
+            items.clear()
         stack.pop()
         if stack:
             stack[-1].remove(element)
