@@ -12,7 +12,11 @@
 
 Откройте раздел «Инвентаризация» и сравните сведения об одной программе из двух источников. Затем в разделе «Применимость» проверьте, почему у одного приложения версия находится за пределами диапазона, а у другого сведений для решения не хватило.
 
-[Короткий обзор · 30 с](https://github.com/Amtonsi/AuditLedger/raw/refs/heads/main/docs/media/AuditLedger-Instagram-30s.mp4) · [Русские субтитры](../media/AuditLedger-Instagram-30s.vtt)
+[Обзор для Instagram · 59 с](https://github.com/Amtonsi/AuditLedger/raw/refs/heads/main/docs/media/AuditLedger-Instagram-59s.mp4) · [Русские субтитры](../media/AuditLedger-Instagram-59s.vtt)
+
+В вертикальном обзоре показаны оба способа сканирования. На примере двух программ разберём, когда версия исключает уязвимость, а когда данных для вывода пока не хватает. В конце сравним два запуска и откроем «Контроль устранения».
+
+[Короткая версия · 30 с](https://github.com/Amtonsi/AuditLedger/raw/refs/heads/main/docs/media/AuditLedger-Instagram-30s.mp4) · [Русские субтитры](../media/AuditLedger-Instagram-30s.vtt)
 
 ## Сборка автономного руководства
 

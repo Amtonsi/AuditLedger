@@ -1,0 +1,124 @@
+{
+  "schema": "auditledger.windows-offline-qa/1",
+  "date": "2026-12-27",
+  "same_state_proven": false,
+  "scanoval": {
+    "source": "scanoval-matrix-qa33.json",
+    "unknown_source": "oval-unknown-windows.json",
+    "new_evaluation": false,
+    "independent_unknown_by_snapshot_flag": {
+      "complete": 14,
+      "missing": 38094
+    }
+  },
+  "import": {
+    "by_system": {
+      "10": {
+        "evidence_pairs": 1890,
+        "exact": 5,
+        "inputs": 5,
+        "issues": {},
+        "matched_sections": 85,
+        "registry_observations": 5242,
+        "supplied_sections": 85
+      },
+      "11": {
+        "evidence_pairs": 8748,
+        "exact": 10,
+        "inputs": 10,
+        "issues": {},
+        "matched_sections": 170,
+        "registry_observations": 10480,
+        "supplied_sections": 170
+      },
+      "7": {
+        "evidence_pairs": 1030,
+        "exact": 5,
+        "inputs": 5,
+        "issues": {},
+        "matched_sections": 85,
+        "registry_observations": 5242,
+        "supplied_sections": 85
+      },
+      "XP": {
+        "evidence_pairs": 26424,
+        "exact": 6,
+        "inputs": 6,
+        "issues": {},
+        "matched_sections": 102,
+        "registry_observations": 0,
+        "supplied_sections": 78
+      }
+    },
+    "exact": 26,
+    "inputs": 26,
+    "total": {
+      "inputs": 26,
+      "exact": 26,
+      "supplied_sections": 418,
+      "matched_sections": 442,
+      "evidence_pairs": 38092,
+      "registry_observations": 20964
+    }
+  },
+  "qa32_controls": {
+    "section_counts": {
+      "supplied": 64,
+      "source_retained": 64,
+      "normalized": 68,
+      "partial_after_import": 13,
+      "evidence": 5897
+    },
+    "xp_added": {
+      "disk_protection": "not_applicable",
+      "secure_boot": "not_applicable",
+      "servicing": "not_applicable",
+      "uac": "not_applicable"
+    }
+  },
+  "comparison_fixtures": {
+    "paired_examples": 4688,
+    "identical_results": 4688
+  },
+  "windows11": {
+    "agent_inputs": 10,
+    "direct_inventory_exports": 11,
+    "remote_origin_proven": false,
+    "inputs_verified": 21,
+    "comparison_counts": {
+      "pairs": 110,
+      "valid": 110,
+      "default_unchanged": 110,
+      "original_fields_unchanged": 110,
+      "same_rows": 16,
+      "same_updates": 110,
+      "exact_observations": 5,
+      "all_sources_complete": 0,
+      "software_and_updates_match": 16,
+      "same_limits": 63,
+      "same_warnings": 10,
+      "complete_match": 0,
+      "same_state_proven": 0
+    },
+    "observations_per_pair": {
+      "sections_agent": {
+        "17": 110
+      },
+      "sections_agentless": {
+        "0": 110
+      },
+      "registry_facts_agent": {
+        "1048": 110
+      },
+      "registry_facts_agentless": {
+        "0": 110
+      },
+      "time_agent_status": {
+        "known": 110
+      },
+      "time_agentless_status": {
+        "missing": 110
+      }
+    }
+  }
+}
