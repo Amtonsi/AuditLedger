@@ -56,7 +56,7 @@ def save_summary(path, data):
 
 
 def failure_diagnostics(root):
-    """Retain only counts after the disposable stack has stopped, never SQL or messages."""
+    """Retain only event counts from the disposable stack, never SQL or messages."""
     def tail(name):
         try:
             with (root / name).open("rb") as stream:
@@ -65,9 +65,11 @@ def failure_diagnostics(root):
         except OSError:
             return b""
 
-    # PostgreSQL's localized severity is followed by two spaces and SQLSTATE in verbose mode.
+    # Match the controlled prefix as well as the verbose SQLSTATE. A code-like
+    # substring inside a quoted statement or a detail line is not an event.
     codes = Counter()
-    for code in re.findall(rb":  ([0-9A-Z]{5}):", tail("database.log")):
+    pattern = rb"(?m)^ALSOAK/([0-9A-Z]{5})/[^:\r\n]{1,80}:  \1:"
+    for code in re.findall(pattern, tail("database.log")):
         key = code.decode("ascii")
         try:
             psycopg.errors.lookup(key)
@@ -185,8 +187,9 @@ def stack(payload, root, checks_per_source=CHECKS):
             "--pwfile", password_file, "--encoding=UTF8", "--no-locale")
         password_file.unlink()
         ctl = pg / "pg_ctl.exe"
-        run(ctl, "start", "-D", cluster, "-o", f"-h 127.0.0.1 -p {db_port} -c log_error_verbosity=verbose",
-            "-l", root / "database.log", "-w")
+        database_options = (f"-h 127.0.0.1 -p {db_port} -c log_error_verbosity=verbose "
+                            "-c log_line_prefix=ALSOAK/%e/")
+        run(ctl, "start", "-D", cluster, "-o", database_options, "-l", root / "database.log", "-w")
         resources.callback(run, ctl, "stop", "-D", cluster, "-m", "fast", "-w")
         for name in ("mfa.key", "snapshot.key"):
             (root / name).write_bytes(secrets.token_bytes(32))
@@ -228,6 +231,26 @@ def stack(payload, root, checks_per_source=CHECKS):
         pg_pid = int((cluster / "postmaster.pid").read_text(encoding="utf-8").splitlines()[0])
         processes["postgres"] = psutil.Process(pg_pid)
         yield db, base, processes
+
+
+@contextlib.contextmanager
+def observed_stack(payload, root, checks_per_source, summary):
+    """Keep the live measurement distinct from connection errors during teardown."""
+    phase = "startup"
+    try:
+        with stack(payload, root, checks_per_source) as services:
+            phase = "measurement"
+            try:
+                yield services
+            finally:
+                summary["diagnostics_before_stop"] = failure_diagnostics(root)
+            phase = "shutdown"
+    except Exception:
+        summary["failure_phase"] = phase
+        raise
+    finally:
+        # This is a second snapshot of the log tail, not a count of shutdown-only events.
+        summary["diagnostics_after_exit"] = failure_diagnostics(root)
 
 
 def stop(process):
@@ -556,16 +579,12 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="al-soak-") as folder:
             root = Path(folder)
-            try:
-                with stack(payload, root, args.checks_per_source) as (db, base, processes):
-                    copy = root / "auditledger-server.exe"
-                    if digest(copy) != expected:
-                        raise RuntimeError("Unexpected copy")
-                    measure(db, base, processes, 30 if args.smoke else DURATION, output, summary)
-                    summary["same_binary"] = digest(copy) == digest(server) == expected
-            except Exception:
-                summary["diagnostics"] = failure_diagnostics(root)
-                raise
+            with observed_stack(payload, root, args.checks_per_source, summary) as (db, base, processes):
+                copy = root / "auditledger-server.exe"
+                if digest(copy) != expected:
+                    raise RuntimeError("Unexpected copy")
+                measure(db, base, processes, 30 if args.smoke else DURATION, output, summary)
+                summary["same_binary"] = digest(copy) == digest(server) == expected
     except Exception as error:
         summary.update(verdict="NOT_PASS", failure=type(error).__name__)
         raise

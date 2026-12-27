@@ -1,8 +1,9 @@
+import contextlib
 import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scripts.acceptance import loaded_soak as soak
 
@@ -48,11 +49,13 @@ class LoadedSoakTests(unittest.TestCase):
             root = Path(tmp)
             self.assertEqual(soak.failure_diagnostics(root), {"sqlstate": {}, "events": {}})
             (root / "database.log").write_bytes(
-                b"ERROR:  57014: statement timeout, private-value\n"
-                b"STATEMENT:  SELECT 'password', '01234: private-value'\n"
-                b"ERROR:  57014: another value\n"
-                b"\xff:  55P03: relation private-name\n"
-                b"DETAIL:  OTHER: private-value\n"
+                b"ALSOAK/57014/ERROR:  57014: statement timeout, private-value\n"
+                b"ALSOAK/57014/STATEMENT:  SELECT 'SQL marker:  08006: private-value'\n"
+                b"ALSOAK/57014/ERROR:  57014: another value\n"
+                b"ALSOAK/55P03/\xff:  55P03: relation private-name\n"
+                b"ALSOAK/55P03/DETAIL:  08006: ignore a mismatched marker\n"
+                b"STATEMENT:  SELECT 'marker:  08006: private-value'\n"
+                b"ALSOAK/00000/LOG:  00000: service\n"
             )
             (root / "services.log").write_bytes(
                 b"Database error: DbError { personal: private-value }\n"
@@ -63,6 +66,43 @@ class LoadedSoakTests(unittest.TestCase):
                 "sqlstate": {"57014": 2, "55P03": 1},
                 "events": {"database_error": 1, "panic": 1},
             })
+
+    def test_diagnostics_separate_measurement_from_disposable_stack_shutdown(self):
+        for failure in (None, "startup", "measurement", "shutdown"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                log = root / "database.log"
+                summary = {}
+
+                @contextlib.contextmanager
+                def fixture(*args):
+                    if failure == "startup":
+                        raise RuntimeError("startup")
+                    log.write_bytes(b"ALSOAK/57014/ERROR:  57014: statement timeout, private\n")
+                    try:
+                        yield "running"
+                    finally:
+                        with log.open("ab") as stream:
+                            stream.write(b"ALSOAK/08006/ERROR:  08006: disconnected\n" * 5)
+                            stream.write(b"ALSOAK/57P01/FATAL:  57P01: shutdown\n")
+                        if failure == "shutdown":
+                            raise RuntimeError("shutdown")
+
+                with patch.object(soak, "stack", fixture):
+                    expected = self.assertRaisesRegex(RuntimeError, failure) if failure else contextlib.nullcontext()
+                    with expected, soak.observed_stack(None, root, 48, summary) as value:
+                        self.assertEqual(value, "running")
+                        if failure == "measurement":
+                            raise RuntimeError("measurement")
+                self.assertEqual(summary.get("failure_phase"), failure)
+                self.assertNotIn("private", json.dumps(summary))
+                if failure == "startup":
+                    self.assertNotIn("diagnostics_before_stop", summary)
+                    self.assertEqual(summary["diagnostics_after_exit"]["sqlstate"], {})
+                else:
+                    self.assertEqual(summary["diagnostics_before_stop"]["sqlstate"], {"57014": 1})
+                    self.assertEqual(summary["diagnostics_after_exit"]["sqlstate"],
+                                     {"57014": 1, "08006": 5, "57P01": 1})
 
     def test_invalid_size_is_rejected_before_writing_a_fixture(self):
         with tempfile.TemporaryDirectory() as tmp:
