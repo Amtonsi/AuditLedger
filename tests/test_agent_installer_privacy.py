@@ -3,6 +3,7 @@ from io import BytesIO
 from pathlib import Path
 import stat
 import tarfile
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest import TestCase, mock
@@ -17,10 +18,47 @@ PAYLOAD = {
 }
 
 
+def cleanup_staging(temporary):
+    """A deleted child can remain visible briefly on Windows (ERROR_DIR_NOT_EMPTY)."""
+    for attempt in range(5):
+        try:
+            temporary.cleanup()
+            return
+        except OSError as error:
+            if getattr(error, "winerror", None) != 145 or attempt == 4:
+                raise
+            time.sleep(0.05 * 2**attempt)
+
+
+class InstallerCleanupTests(TestCase):
+    def test_only_transient_directory_not_empty_is_retried(self):
+        pending = OSError()
+        pending.winerror = 145
+        with mock.patch("time.sleep") as wait:
+            temporary = mock.Mock()
+            temporary.cleanup.side_effect = [pending, pending, None]
+            cleanup_staging(temporary)
+            self.assertEqual(temporary.cleanup.call_count, 3)
+            self.assertEqual(wait.call_count, 2)
+
+    def test_cleanup_still_reports_persistent_or_unrelated_errors(self):
+        for code, attempts in ((145, 5), (5, 1), (None, 1)):
+            with self.subTest(code=code), mock.patch("time.sleep") as wait:
+                failure = OSError()
+                failure.winerror = code
+                temporary = mock.Mock()
+                temporary.cleanup.side_effect = failure
+                with self.assertRaises(OSError) as error:
+                    cleanup_staging(temporary)
+                self.assertIs(error.exception, failure)
+                self.assertEqual(temporary.cleanup.call_count, attempts)
+                self.assertEqual(wait.call_count, attempts - 1)
+
+
 class AgentInstallerPrivacyTests(TestCase):
     def setUp(self):
         temporary = TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
+        self.addCleanup(cleanup_staging, temporary)
         self.root = Path(temporary.name)
         self.staging = self.root / "staging"
         self.output = self.root / "agent.run"
