@@ -6,12 +6,14 @@ The only inputs are signed synthetic inventory reports on the test machine.
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 import contextlib
 from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 import socket
@@ -51,6 +53,32 @@ def save_summary(path, data):
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     tmp.replace(path)
+
+
+def failure_diagnostics(root):
+    """Retain only counts after the disposable stack has stopped, never SQL or messages."""
+    def tail(name):
+        try:
+            with (root / name).open("rb") as stream:
+                stream.seek(max(0, stream.seek(0, os.SEEK_END) - 1024 * 1024))
+                return stream.read()
+        except OSError:
+            return b""
+
+    # PostgreSQL's localized severity is followed by two spaces and SQLSTATE in verbose mode.
+    codes = Counter()
+    for code in re.findall(rb":  ([0-9A-Z]{5}):", tail("database.log")):
+        key = code.decode("ascii")
+        try:
+            psycopg.errors.lookup(key)
+        except KeyError:
+            continue
+        if not key.startswith(("00", "01", "02")):
+            codes[key] += 1
+    services = tail("services.log")
+    events = {"database_error": services.count(b"Database error:"),
+              "panic": services.count(b" panicked at ")}
+    return {"sqlstate": dict(codes), "events": {k: v for k, v in events.items() if v}}
 
 
 def canonical(value):
@@ -157,7 +185,7 @@ def stack(payload, root, checks_per_source=CHECKS):
             "--pwfile", password_file, "--encoding=UTF8", "--no-locale")
         password_file.unlink()
         ctl = pg / "pg_ctl.exe"
-        run(ctl, "start", "-D", cluster, "-o", f"-h 127.0.0.1 -p {db_port}",
+        run(ctl, "start", "-D", cluster, "-o", f"-h 127.0.0.1 -p {db_port} -c log_error_verbosity=verbose",
             "-l", root / "database.log", "-w")
         resources.callback(run, ctl, "stop", "-D", cluster, "-m", "fast", "-w")
         for name in ("mfa.key", "snapshot.key"):
@@ -528,12 +556,16 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="al-soak-") as folder:
             root = Path(folder)
-            with stack(payload, root, args.checks_per_source) as (db, base, processes):
-                copy = root / "auditledger-server.exe"
-                if digest(copy) != expected:
-                    raise RuntimeError("Unexpected copy")
-                measure(db, base, processes, 30 if args.smoke else DURATION, output, summary)
-                summary["same_binary"] = digest(copy) == digest(server) == expected
+            try:
+                with stack(payload, root, args.checks_per_source) as (db, base, processes):
+                    copy = root / "auditledger-server.exe"
+                    if digest(copy) != expected:
+                        raise RuntimeError("Unexpected copy")
+                    measure(db, base, processes, 30 if args.smoke else DURATION, output, summary)
+                    summary["same_binary"] = digest(copy) == digest(server) == expected
+            except Exception:
+                summary["diagnostics"] = failure_diagnostics(root)
+                raise
     except Exception as error:
         summary.update(verdict="NOT_PASS", failure=type(error).__name__)
         raise

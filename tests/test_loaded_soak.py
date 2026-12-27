@@ -43,6 +43,27 @@ class LoadedSoakTests(unittest.TestCase):
                     bytes.fromhex(signature["signature"]), soak.canonical(signature["metadata"])
                 )
 
+    def test_failure_diagnostics_keep_only_database_codes_and_event_counts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.assertEqual(soak.failure_diagnostics(root), {"sqlstate": {}, "events": {}})
+            (root / "database.log").write_bytes(
+                b"ERROR:  57014: statement timeout, private-value\n"
+                b"STATEMENT:  SELECT 'password', '01234: private-value'\n"
+                b"ERROR:  57014: another value\n"
+                b"\xff:  55P03: relation private-name\n"
+                b"DETAIL:  OTHER: private-value\n"
+            )
+            (root / "services.log").write_bytes(
+                b"Database error: DbError { personal: private-value }\n"
+                b"postgresql://user:private-value@127.0.0.1/\n"
+                b"thread 'scheduler' panicked at hidden-file:42\n"
+            )
+            self.assertEqual(soak.failure_diagnostics(root), {
+                "sqlstate": {"57014": 2, "55P03": 1},
+                "events": {"database_error": 1, "panic": 1},
+            })
+
     def test_invalid_size_is_rejected_before_writing_a_fixture(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
