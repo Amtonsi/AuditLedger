@@ -114,24 +114,27 @@ fn extend_files(
     response: &mut Value,
     rows: &[Value],
     allowed: &BTreeSet<String>,
-) -> Result<(), AuthError> {
+) -> Result<BTreeMap<String, u64>, AuthError> {
+    let mut counts = BTreeMap::new();
     for row in rows {
         let path = row
             .get("reference")
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("Ответ WMI содержит файл за пределами обследования."))?;
         let parent = parent_path(path)
-            .ok_or_else(|| invalid("Ответ WMI содержит файл за пределами обследования."))?;
+            .ok_or_else(|| invalid("Ответ WMI содержит файл за пределами обследования."))?
+            .to_lowercase();
         let name = path.rsplit('\\').next().unwrap_or("");
         if !local_path(path)
             || row.get("source").and_then(Value::as_str) != Some("files")
-            || !allowed.contains(&parent.to_lowercase())
+            || !allowed.contains(&parent)
             || row.get("name").and_then(Value::as_str) != Some(name)
         {
             return Err(invalid(
                 "Ответ WMI содержит файл за пределами обследования.",
             ));
         }
+        *counts.entry(parent).or_insert(0) += 1;
     }
     response
         .get("software")
@@ -141,7 +144,7 @@ fn extend_files(
         .as_array_mut()
         .expect("checked software")
         .extend_from_slice(rows);
-    Ok(())
+    Ok(counts)
 }
 
 fn parse_rpc_response(raw: &[u8], request_id: &str, address: &str) -> Result<Value, AuthError> {
@@ -256,6 +259,12 @@ fn parse_rpc_response(raw: &[u8], request_id: &str, address: &str) -> Result<Val
             target.insert(key.clone(), value.clone());
         }
     }
+    if (frames.contains_key("AUDIT_RPC_ROOT_FILES")
+        || frames.contains_key("AUDIT_RPC_DIRECTORY_FILES"))
+        && !response["software_coverage"].is_object()
+    {
+        return Err(invalid("Некорректный ответ WMI."));
+    }
     if let Some(frame) = frames.remove("AUDIT_RPC_ROOT_FILES") {
         let rows = frame
             .get("software")
@@ -328,10 +337,31 @@ fn parse_rpc_response(raw: &[u8], request_id: &str, address: &str) -> Result<Val
             .get("software")
             .and_then(Value::as_array)
             .ok_or_else(|| invalid("Некорректный ответ WMI."))?;
-        extend_files(&mut response, rows, &allowed)?;
+        let counts = extend_files(&mut response, rows, &allowed)?;
+        // Count attached observations after validation. Older reports do not
+        // include per-directory counts, and a missing count must not erase a row.
+        let normalized: Vec<_> = directories
+            .iter()
+            .map(|entry| {
+                let path = entry["path"].as_str().expect("validated directory");
+                let records = counts.get(&path.to_lowercase()).copied().unwrap_or(0);
+                json!({"path":path,"status":entry["status"],"records":records})
+            })
+            .collect();
         let previous = response["software_coverage"]["files"].clone();
-        let records =
-            previous.get("records").and_then(Value::as_u64).unwrap_or(0) + rows.len() as u64;
+        if !previous.is_null() && !previous.is_object() {
+            return Err(invalid("Некорректный ответ WMI."));
+        }
+        let records = previous
+            .get("records")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            .checked_add(rows.len() as u64)
+            .filter(|&count| count <= i64::MAX as u64)
+            .ok_or_else(|| invalid("Некорректное количество файлов WMI."))?;
+        if previous.is_null() {
+            response["software_coverage"]["files"] = json!({"roots":[]});
+        }
         response["software_coverage"]["files"]["status"] = json!(if allowed.is_empty()
             && previous
                 .get("roots")
@@ -344,7 +374,7 @@ fn parse_rpc_response(raw: &[u8], request_id: &str, address: &str) -> Result<Val
         });
         response["software_coverage"]["files"]["scope"] = json!("wmi_directories");
         response["software_coverage"]["files"]["records"] = json!(records);
-        response["software_coverage"]["files"]["directories"] = json!(directories);
+        response["software_coverage"]["files"]["directories"] = Value::Array(normalized);
     }
     Ok(response)
 }
@@ -1450,6 +1480,35 @@ mod tests {
         )
         .unwrap();
         assert_ne!(changed.fingerprint(), group.fingerprint());
+    }
+
+    #[test]
+    fn archived_directory_frames_count_only_attached_files_and_keep_empty_directories() {
+        let checkpoint = json!({"protocol":PROTOCOL,"request_id":"test","address":"192.0.2.8",
+            "platform":"windows","host":"QA-TEST","os":"Windows","software":[],"rpc_sections":{},
+            "software_coverage":{},"windows_directory":r"C:\Windows"});
+        let drivers = r"C:\Windows\System32\drivers";
+        let system = r"C:\Windows\System32";
+        let frame = json!({"directories":[
+            {"path":drivers,"status":"collected","note":"discard"},
+            {"path":system,"status":"partial","records":99}],
+            "software":[{"source":"files","name":"Sample.sys",
+                "reference":r"c:\WINDOWS\system32\drivers\Sample.sys"}]});
+        let raw = format!("AUDIT_RPC_CHECKPOINT {checkpoint}\nAUDIT_RPC_DIRECTORY_FILES {frame}\n");
+        let parsed = parse_rpc_response(raw.as_bytes(), "test", "192.0.2.8").unwrap();
+        let report = inventory::windows_report(&parsed).unwrap();
+        assert_eq!(
+            report["software_coverage"]["files"],
+            json!({
+                "status":"partial","roots":[],"scope":"wmi_directories","records":1,
+                "directories":[{"path":drivers,"status":"collected","records":1},
+                    {"path":system,"status":"partial","records":0}]
+            })
+        );
+        assert_eq!(
+            report["software"][0]["evidence"][0]["reference"],
+            frame["software"][0]["reference"]
+        );
     }
 
     #[test]

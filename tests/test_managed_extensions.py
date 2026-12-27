@@ -315,6 +315,7 @@ class ManagedExtensionsTests(unittest.TestCase):
                             "software": [{"name": "Test program", "version": "1.1", "source": "registry"}],
                             "software_coverage": {"registry": {"status": "complete"}}}
                 with (patch.object(managed_collectors, "read_winrm", return_value=("collected", json.dumps(primary).encode())),
+                      patch.object(managed_inventory, "collector_address", return_value=None),
                       patch.object(managed_collectors, "read_rpc",
                                    return_value=("collected", json.dumps(registry).encode())) as read_rpc,
                       patch.object(managed_collectors, "read_smb_file_search",

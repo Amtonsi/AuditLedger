@@ -184,12 +184,12 @@ pub(crate) fn windows_software(
         }
         let mut version = value_text(item.get("version"), 160);
         let vendor = value_text(item.get("vendor"), 320);
-        if !with_sources {
-            software.push(json!({"name": name, "version": version, "vendor": vendor}));
-            continue;
-        }
         let Some(source) = item.get("source").and_then(Value::as_str)
             .filter(|source| supported_software_source(source)) else {
+            // Keep legacy flat rows, but retain provenance on rows that have it.
+            if !with_sources {
+                software.push(json!({"name": name, "version": version, "vendor": vendor}));
+            }
             continue;
         };
         let reference = value_text(item.get("reference"), 384);
@@ -224,7 +224,7 @@ pub(crate) fn windows_software(
                 item.get("product_version").and_then(Value::as_str).unwrap_or(""),
             )
         {
-            if !item.contains_key("file_version") {
+            if file_version.is_empty() {
                 file_version = version;
             }
             version = product_version;
@@ -319,6 +319,79 @@ fn windows_file_failure(value: &Value) -> Option<Value> {
     Some(json!({"operation":operation, "path":path, "raw_os_error":code}))
 }
 
+const MSI_OPERATIONS: &[&str] = &[
+    "CreateObject",
+    "ProductsEx",
+    "Enumerator",
+    "Product",
+    "MsiEnumProductsExW",
+];
+
+// Legacy reports keep per-context MSI counts separate from the global totals.
+// Retain only bounded counters and known failure codes, never provider text.
+fn preserve_msi_contexts(target: &mut Value, supplied: Option<&Value>) {
+    let Some(raw) = supplied.and_then(Value::as_object) else {
+        return;
+    };
+    let mut contexts = Map::new();
+    for name in ["machine", "users"] {
+        let Some(item) = raw.get(name) else {
+            continue;
+        };
+        let mut context = json!({});
+        let status = item.get("status").and_then(Value::as_str);
+        if matches!(status, Some("complete" | "partial" | "unavailable")) {
+            context["status"] = item["status"].clone();
+        }
+        let mut invalid = false;
+        for key in [
+            "query_ok",
+            "query_errors",
+            "enumerated",
+            "records",
+            "errors",
+        ] {
+            if let Some(count) = unsigned(item.get(key), MAX_SOFTWARE) {
+                context[key] = json!(count);
+            } else if item.get(key).is_some() {
+                invalid = true;
+            }
+        }
+        if item
+            .get("failed_operation")
+            .and_then(Value::as_str)
+            .is_some_and(|op| MSI_OPERATIONS.contains(&op))
+        {
+            context["failed_operation"] = item["failed_operation"].clone();
+        }
+        if let Some(code) = item
+            .get("hresult")
+            .and_then(Value::as_i64)
+            .filter(|code| (i32::MIN as i64..=u32::MAX as i64).contains(code))
+        {
+            context["hresult"] = json!(code);
+        }
+        if status == Some("complete")
+            && (invalid
+                || context["query_errors"].as_u64().is_some_and(|n| n > 0)
+                || context["errors"].as_u64().is_some_and(|n| n > 0)
+                || context.get("failed_operation").is_some()
+                || context["hresult"].as_i64().is_some_and(|n| n != 0))
+        {
+            context["status"] = json!("partial");
+        }
+        if context["status"] != "complete" && target["status"] == "complete" {
+            target["status"] = json!("partial");
+        }
+        if context.as_object().is_some_and(|row| !row.is_empty()) {
+            contexts.insert(name.to_owned(), context);
+        }
+    }
+    if !contexts.is_empty() {
+        target["contexts"] = Value::Object(contexts);
+    }
+}
+
 fn preserve_msi_diagnostics(target: &mut Value, supplied: &serde_json::Map<String, Value>) {
     if !matches!(
         supplied.get("status").and_then(Value::as_str),
@@ -328,8 +401,15 @@ fn preserve_msi_diagnostics(target: &mut Value, supplied: &serde_json::Map<Strin
     }
     for (field, allowed) in [
         ("stage", &["CreateObject", "ProductsEx"][..]),
-        ("failed_operation", &["CreateObject", "ProductsEx", "Enumerator", "Product", "MsiEnumProductsExW"][..]),
-        ("fallback", &["Installer.Products", "Installer.ProductsEx", "MsiEnumProductsExW"][..]),
+        ("failed_operation", MSI_OPERATIONS),
+        (
+            "fallback",
+            &[
+                "Installer.Products",
+                "Installer.ProductsEx",
+                "MsiEnumProductsExW",
+            ][..],
+        ),
         ("scope", &["machine/current-user"][..]),
     ] {
         if supplied
@@ -371,17 +451,6 @@ fn windows_msi_failure(value: &Value) -> Option<Value> {
         return None;
     }
     Some(json!({"property":property, "native_status":native_status}))
-}
-
-fn local_windows_path(value: &Value) -> bool {
-    value.as_str().is_some_and(|path| {
-        let bytes = path.as_bytes();
-        bytes.len() >= 4
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && bytes[2] == b'\\'
-            && !path.chars().any(|ch| ch.is_control())
-    })
 }
 
 // The PowerShell metadata reader accepts printable ASCII and BMP letters and
@@ -572,11 +641,14 @@ fn firefox_home_facts(value: Option<&Value>) -> Option<Value> {
     Some(Value::Object(normalized))
 }
 
+// Match the Windows inventory limit in managed_inventory.py. File counts
+// represent the walk, not just the subset of files retained as evidence.
+const MAX_SOFTWARE: u64 = 32_768;
+
 pub(crate) fn windows_coverage(
     raw: Option<&Value>,
     platform: Option<&crate::windows_platform::Platform>,
 ) -> Value {
-    let empty = json!({});
     let raw = raw.and_then(Value::as_object).cloned().unwrap_or_default();
     let mut coverage = serde_json::Map::new();
     for source in [
@@ -624,10 +696,13 @@ pub(crate) fn windows_coverage(
             let maximum = if source == "files" && matches!(field, "records" | "errors") {
                 i64::MAX as u64
             } else {
-                12_000
+                MAX_SOFTWARE
             };
             if let Some(value) = unsigned(item.get(field), maximum) {
                 section[field] = json!(value);
+            } else if item.contains_key(field) && status == "complete" {
+                // Omitted counters are compatible with older reports. Invalid ones are not.
+                section["status"] = json!("partial");
             }
         }
         if item.get("limited").and_then(Value::as_bool) == Some(true) {
@@ -655,6 +730,7 @@ pub(crate) fn windows_coverage(
             section["status"] = json!("partial");
         }
         if source == "msi" {
+            preserve_msi_contexts(&mut section, item.get("contexts"));
             preserve_msi_diagnostics(&mut section, &item);
             let mut overflow = 0_u64;
             if let Some(failures) = item.get("failures").and_then(Value::as_array) {
@@ -710,28 +786,47 @@ pub(crate) fn windows_coverage(
                         .collect(),
                 );
             }
-            if item.get("scope").and_then(Value::as_str) == Some("drive_roots") {
-                section["scope"] = json!("drive_roots");
+            let scope = item.get("scope").and_then(Value::as_str);
+            if matches!(scope, Some("drive_roots" | "wmi_directories")) {
+                section["scope"] = item["scope"].clone();
             }
-            if item.get("scope").and_then(Value::as_str) == Some("wmi_directories") {
-                section["scope"] = json!("wmi_directories");
-                section["directories"] = Value::Array(
-                    item.get("directories")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .take(2)
-                        .filter(|directory| {
-                            local_windows_path(directory.get("path").unwrap_or(&empty))
-                                && matches!(
-                                    directory.get("status").and_then(Value::as_str),
-                                    Some("collected" | "partial" | "unavailable" | "skipped")
-                                )
-                                && directory.get("records").and_then(Value::as_u64).is_some()
-                        })
-                        .cloned()
-                        .collect(),
-                );
+            if scope == Some("drive_roots")
+                && section["status"] == "complete"
+                && section["roots"].as_array().is_none_or(Vec::is_empty)
+            {
+                section["status"] = json!("partial");
+            }
+            if scope == Some("wmi_directories") {
+                let supplied = item.get("directories").and_then(Value::as_array);
+                let directories: Vec<_> = supplied
+                    .into_iter()
+                    .flatten()
+                    .take(2)
+                    .filter_map(|entry| {
+                        let path = entry.get("path")?.as_str()?;
+                        let status = entry.get("status")?.as_str()?;
+                        if !crate::file_inventory::local_path(path)
+                            || !matches!(
+                                status,
+                                "collected" | "partial" | "unavailable" | "skipped"
+                            )
+                        {
+                            return None;
+                        }
+                        let records = entry.get("records")?.as_u64()?;
+                        Some(json!({"path":path,"status":status,"records":records}))
+                    })
+                    .collect();
+                if section["status"] == "complete"
+                    && (directories.len() != 2
+                        || supplied.is_none_or(|rows| rows.len() != 2)
+                        || directories
+                            .iter()
+                            .any(|entry| entry["status"] != "collected"))
+                {
+                    section["status"] = json!("partial");
+                }
+                section["directories"] = Value::Array(directories);
             }
             if item.get("all_local_disks").and_then(Value::as_bool) == Some(true) {
                 section["all_local_disks"] = json!(true);
@@ -857,17 +952,25 @@ fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value) {
     if let Some(input) = data.get("software_coverage") {
         let mut counts = std::collections::BTreeMap::new();
         for row in rows {
+            if value_text(row.get("name"), 320).is_empty() {
+                continue;
+            }
             if let Some(source) = row["source"].as_str().filter(|s| supported_software_source(s)) {
                 *counts.entry(source).or_insert(0_u64) += 1;
             }
         }
         for (name, source) in sources.iter_mut() {
+            if !matches!(source["status"].as_str(), Some("complete" | "partial")) {
+                continue;
+            }
             let count = counts.get(name.as_str()).copied().unwrap_or(0);
-            let supplied = &input[name.as_str()]["records"];
-            if source["status"] == "complete"
-                && (supplied.is_i64() || supplied.is_u64())
-                && supplied.as_u64() != Some(count)
+            if count > 0
+                && input[name.as_str()].get("records").is_none()
+                && (name == "files" || count <= MAX_SOFTWARE)
             {
+                source["records"] = json!(count);
+                source["records_source"] = json!("observed_rows");
+            } else if source["records"].as_u64() != Some(count) {
                 source["status"] = json!("partial");
             }
         }
@@ -1169,6 +1272,213 @@ pub(crate) fn inventory_receipt(report: &Value, transport: &str) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn software_preserves_explicit_sources_without_inventing_a_missing_summary() {
+        let legacy = json!({"name":"Older","version":"2","vendor":"Vendor"});
+        let report = windows_report(&json!({
+            "platform":"windows","os":"Windows 11","software":[
+                {"source":"registry","name":"Product","version":"1","reference":"Key",
+                    "registry_view":64,"install_location":r"C:\NotCertified"},
+                legacy,
+                {"source":"files","name":"Program","reference":r"C:\Example\Program",
+                    "version":"1","file_version":"1.2","product_version":"1.0"},
+                {"name":"Unknown source","source":[],"reference":"drop"}
+            ]
+        }))
+        .unwrap();
+        let rows = &report["software"];
+        assert_eq!(
+            rows[0]["evidence"],
+            json!([{"source":"registry","reference":"Key","registry_view":64}])
+        );
+        assert_eq!(rows[1], legacy);
+        assert_eq!(
+            rows[2]["evidence"],
+            json!([{"source":"files","reference":r"C:\Example\Program",
+            "file_version":"1.2","product_version":"1.0"}])
+        );
+        assert_eq!(
+            rows[3],
+            json!({"name":"Unknown source","version":"","vendor":""})
+        );
+        assert!(report.get("software_coverage").is_none());
+        assert!(
+            inventory_receipt(&report, "rpc")["sections"]
+                .get("software.registry")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn empty_optional_file_version_cannot_erase_a_reported_compatibility_version() {
+        for value in [
+            Value::Null,
+            json!(""),
+            json!("  "),
+            json!(false),
+            json!({}),
+            json!("6.2.22631.8"),
+        ] {
+            let report = windows_report(&json!({"platform":"windows","os":"Windows 11","release":"10.0.22631",
+                "software":[{"source":"files","name":"Program","reference":r"C:\Example\Program",
+                    "vendor":"Microsoft Corporation","version":"6.2.22631.7","product_version":"10.0.22631.5",
+                    "file_version":value}],"software_coverage":{"files":{"status":"complete","records":1}}})).unwrap();
+            let row = &report["software"][0];
+            assert_eq!(row["version"], "10.0.22631.5");
+            let expected = if value == "6.2.22631.8" {
+                "6.2.22631.8"
+            } else {
+                "6.2.22631.7"
+            };
+            assert_eq!(row["evidence"][0]["file_version"], expected);
+        }
+    }
+
+    #[test]
+    fn windows_coverage_keeps_rootless_file_observations_and_declares_limited_scope() {
+        let directory = json!({"path":r"C:\Example\Archive","status":"collected","records":1});
+        let mut extra = directory.clone();
+        extra["unrecognized"] = json!("not retained");
+        let raw = json!({"files":{"status":"complete","scope":"wmi_directories","records":1,
+            "directories":[extra, {"path":r"C:\Example\..\Invalid","status":"collected","records":0}]}});
+        assert_eq!(
+            windows_coverage(Some(&raw), None)["files"],
+            json!({"status":"partial","scope":"wmi_directories","records":1,"directories":[directory]})
+        );
+        let roots = json!({"files":{"status":"complete","scope":"drive_roots","records":0}});
+        assert_eq!(
+            windows_coverage(Some(&roots), None)["files"],
+            json!({"status":"partial","scope":"drive_roots","records":0})
+        );
+        let counters = json!({"files":{"status":"partial","records":0,"errors":3,
+            "access_denied":2,"all_local_disks":true,"files_seen":18,"directories_seen":4,
+            "binaries_seen":0,"reparse_skipped":1}});
+        assert_eq!(
+            windows_coverage(Some(&counters), None)["files"],
+            counters["files"]
+        );
+    }
+
+    #[test]
+    fn windows_coverage_does_not_drop_large_counts_or_certify_invalid_counters() {
+        for count in [12_000_u64, 12_001, 32_768] {
+            let raw = json!({"registry":{"status":"partial","records":count,"errors":count}});
+            assert_eq!(
+                windows_coverage(Some(&raw), None)["registry"],
+                raw["registry"]
+            );
+        }
+        for (field, value) in [
+            ("records", json!(true)),
+            ("records", json!("1")),
+            ("records", json!(1.0)),
+            ("records", Value::Null),
+            ("errors", json!(-1)),
+            ("errors", json!(32769)),
+            ("profiles_unloaded", json!(true)),
+        ] {
+            let mut raw = json!({"registry":{"status":"complete","records":1},
+                "services":{"status":"complete","records":0}});
+            raw["registry"][field] = value;
+            let coverage = windows_coverage(Some(&raw), None);
+            assert_eq!(coverage["registry"]["status"], "partial", "{field}");
+            assert_eq!(coverage["services"], raw["services"]);
+        }
+    }
+
+    #[test]
+    fn missing_counts_use_input_observations_without_correcting_contradictory_claims() {
+        let mut raw = json!({"platform":"windows", "os":"Windows 11",
+            "software":[{"name":"Example","source":"registry","reference":"A"},
+                {"name":"Example","source":"registry","reference":"B"}],
+            "software_coverage":{"registry":{"status":"complete"}}});
+        let report = windows_report(&raw).unwrap();
+        assert_eq!(report["software"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            report["software"][0]["evidence"].as_array().unwrap().len(),
+            2
+        );
+        assert_eq!(
+            report["software_coverage"]["registry"],
+            json!({"status":"complete","records":2,"records_source":"observed_rows"})
+        );
+        raw["software_coverage"]["registry"]["records"] = json!(0);
+        let limited = windows_report(&raw).unwrap();
+        assert_eq!(
+            limited["software_coverage"]["registry"],
+            json!({"status":"partial","records":0})
+        );
+    }
+
+    #[test]
+    fn partial_sources_without_counts_keep_observed_rows_and_their_scope() {
+        for source in [
+            "registry",
+            "msi",
+            "services",
+            "files",
+            "user_registry",
+            "appx",
+        ] {
+            let mut raw = json!({"platform":"windows","os":"Windows 11","software_coverage":{},
+                "software":[{"name":"Sample","source":source,"reference":"A"},
+                    {"name":"Sample","source":source,"reference":"B"}]});
+            raw["software_coverage"][source] = json!({"status":"partial","limited":true});
+            let report = windows_report(&raw).unwrap();
+            let info = &report["software_coverage"][source];
+            assert_eq!(info["records"], 2, "{source}");
+            assert_eq!(info["records_source"], "observed_rows", "{source}");
+            assert_eq!(info["status"], "partial");
+            assert_eq!(info["limited"], true);
+            raw["software_coverage"][source]["records"] = json!(0);
+            let declared = windows_report(&raw).unwrap();
+            assert_eq!(
+                declared["software_coverage"][source],
+                raw["software_coverage"][source]
+            );
+        }
+    }
+
+    #[test]
+    fn msi_contexts_keep_only_typed_machine_and_user_counters() {
+        let machine = json!({"status":"complete","query_ok":1,"query_errors":0,
+            "enumerated":2,"records":2,"errors":0});
+        let users = json!({"status":"unavailable","query_ok":0,"query_errors":1,
+            "enumerated":0,"records":0,"errors":1,"failed_operation":"ProductsEx",
+            "hresult":-2147467259_i64});
+        let mut source = json!({"status":"partial","records":2,
+            "contexts":{"machine":machine,"users":users,"unrecognized":{"records":8}}});
+        source["contexts"]["users"]["message"] = json!("private-detail");
+        for (before, after) in [
+            ("partial", "partial"),
+            ("complete", "partial"),
+            ("unavailable", "unavailable"),
+        ] {
+            source["status"] = json!(before);
+            let raw = json!({"msi":source});
+            let parsed = windows_coverage(Some(&raw), None);
+            assert_eq!(
+                parsed["msi"],
+                json!({"status":after,"records":2,
+                "contexts":{"machine":machine,"users":users}})
+            );
+        }
+        let raw = json!({"msi":{"status":"complete","records":0,"contexts":{
+            "users":{"status":"complete","records":false,"errors":-1,"query_ok":0.0,
+                "query_errors":"0","enumerated":32769,"failed_operation":"private-detail",
+                "hresult":4294967296_u64},
+            "machine":{"status":"complete","query_errors":1}
+        }}});
+        let parsed = windows_coverage(Some(&raw), None);
+        assert_eq!(parsed["msi"]["status"], "partial");
+        assert_eq!(
+            parsed["msi"]["contexts"],
+            json!({
+                "users":{"status":"partial"}, "machine":{"status":"partial","query_errors":1}
+            })
+        );
+    }
 
     #[test]
     fn incomplete_sources_cannot_assert_full_coverage() {

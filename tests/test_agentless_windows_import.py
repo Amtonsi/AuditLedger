@@ -3,7 +3,7 @@
 from copy import deepcopy
 from unittest import TestCase, mock
 
-from auditledger import folder_snapshots, managed_collectors, managed_inventory, windows_audit
+from auditledger import folder_snapshots, managed_collectors, managed_inventory, windows_audit, windows_legacy
 from auditledger.model import canonical
 
 
@@ -157,6 +157,156 @@ class AgentlessWindowsImportTests(TestCase):
         self.assertEqual([stored[key]["value"]["origin"] for key in stored], list(stored))
         self.assertEqual(supplied, original)
         self.assertEqual(report["node_identity"], {"netbios_name": "QA-TEST", "dns_name": "qa-test.example.invalid"})
+
+    def test_file_scope_and_diagnostics_survive_without_an_optional_roots_list(self):
+        readable = {"path": r"C:\Example\Archive", "status": "collected", "records": 1}
+        skipped = {"path": r"C:\Example\Other", "status": "skipped", "records": 0}
+        files = {"status": "complete", "scope": "wmi_directories", "records": 1,
+                 "directories": [{**readable, "unexpected": "drop"}, skipped]}
+        package = {"name": "Example", "source": "files", "reference": r"C:\Example\Archive\Example"}
+        for scope in ("drive_roots", "wmi_directories"):
+            with self.subTest(scope=scope):
+                report = self.rpc({}, software=[package], software_coverage={"files": {**files, "scope": scope}})
+                expected = {"status": "partial", "scope": scope, "records": 1}
+                if scope == "wmi_directories":
+                    expected["directories"] = [readable, skipped]
+                self.assertEqual(report["software_coverage"]["files"], expected)
+                self.assertEqual(managed_inventory.inventory_receipt(report, "rpc")["sections"]["software.files"],
+                                 "partial")
+                self.assertEqual(report["software"][0]["evidence"][0]["reference"], package["reference"])
+        counters = {"status": "partial", "records": 0, "errors": 3, "access_denied": 2,
+                    "all_local_disks": True, "files_seen": 18, "directories_seen": 4,
+                    "binaries_seen": 0, "reparse_skipped": 1}
+        self.assertEqual(self.rpc({}, software_coverage={"files": counters})["software_coverage"]["files"],
+                         counters)
+
+    def test_explicit_unreadable_coverage_cannot_certify_software_complete(self):
+        row = {"source": "registry", "name": "Example", "reference": "A"}
+        for field, value in (("records", True), ("records", "1"), ("records", 1.0), ("records", None),
+                             ("errors", -1), ("errors", 32769), ("profiles_unloaded", True)):
+            with self.subTest(field=field, value=value):
+                coverage = {"registry": {"status": "complete", "records": 1, field: value},
+                            "services": {"status": "complete", "records": 0}}
+                report = self.rpc({}, software=[row], software_coverage=coverage)
+                self.assertEqual(report["software_coverage"]["registry"]["status"], "partial")
+                self.assertEqual(report["software_coverage"]["services"], coverage["services"])
+                self.assertEqual(report["software"][0]["evidence"], [{"source": "registry", "reference": "A"}])
+
+    def test_missing_record_count_uses_observed_rows_without_masking_explicit_disagreement(self):
+        row = {"source": "registry", "name": "Example", "reference": "A"}
+        for extra, records, status in (({}, 2, "complete"), ({"records": 0}, 0, "partial")):
+            with self.subTest(extra=extra):
+                report = self.rpc({}, software=[row, dict(row, reference="B")],
+                                  software_coverage={"registry": {"status": "complete", **extra}})
+                expected = {"status": status, "records": records}
+                if not extra:
+                    expected["records_source"] = "observed_rows"
+                self.assertEqual(report["software_coverage"]["registry"], expected)
+                self.assertEqual(len(report["software"]), 1)
+                self.assertEqual(len(report["software"][0]["evidence"]), 2)
+
+    def test_partial_sources_keep_observed_row_counts_without_overriding_explicit_values(self):
+        for source in managed_inventory.WINDOWS_SOURCES:
+            row = {"source": source, "name": "Example", "reference": "A"}
+            for supplied in ({}, {"records": 0}, {"records": 2}):
+                with self.subTest(source=source, supplied=supplied):
+                    info = {"status": "partial", "limited": True, **supplied}
+                    report = self.rpc({}, software=[row, dict(row, reference="B")],
+                                      software_coverage={source: info})
+                    expected = info if supplied else {**info, "records": 2, "records_source": "observed_rows"}
+                    self.assertEqual(report["software_coverage"][source], expected)
+                    receipt = managed_inventory.inventory_receipt(report, "rpc")
+                    self.assertEqual(receipt["sections"]["software." + source], "partial")
+
+    def test_registry_supplement_preserves_registry_evidence_of_a_mixed_source_application(self):
+        original = {"name": "Example", "version": "1", "source": "registry", "reference": "A"}
+        other = {**original, "source": "msi", "reference": "Other provider"}
+        registry = {**original, "reference": "B", "registry_view": 64}
+        for order in ([registry, other], [other, registry]):
+            with self.subTest(first=order[0]["source"]):
+                report = self.rpc({}, software=[original],
+                                  software_coverage={"registry": {"status": "partial", "records": 1}})
+                extra = facts(software=order, software_coverage={
+                    "registry": {"status": "complete", "records": 1}, "msi": {"status": "complete", "records": 1},
+                })
+                with mock.patch.object(managed_collectors, "read_rpc", return_value=("collected", canonical(extra))):
+                    managed_inventory.supplement_wmi_registry(report, None, {"computer": "QA-TEST"})
+                self.assertEqual(report["software"][0]["evidence"], [
+                    {"source": "registry", "reference": "A"},
+                    {"source": "registry", "reference": "B", "registry_view": 64},
+                ])
+                self.assertEqual(report["wmi_registry"]["records"], 1)
+                self.assertEqual(report["wmi_registry"]["added_records"], 1)
+                self.assertEqual(report["software_coverage"]["registry"], {"status": "partial", "records": 2})
+                self.assertEqual(report["software_coverage"]["msi"]["status"], "unavailable")
+
+    def test_per_row_provenance_survives_an_omitted_source_summary(self):
+        registry = {"source": "registry", "name": "Product", "version": "1", "reference": "Key",
+                    "registry_view": 64, "install_location": r"C:\NotCertified"}
+        legacy = {"name": "Older", "version": "2", "vendor": "Vendor"}
+        file = {"source": "files", "name": "Program", "reference": r"C:\Example\Program",
+                "version": "1", "file_version": "1.2", "product_version": "1.0"}
+        rows = [registry, legacy, file, {**legacy, "name": "Unknown source", "source": [],
+                                       "reference": "drop"}]
+        for rpc in (False, True):
+            with self.subTest(rpc=rpc):
+                report = managed_inventory.windows_report(canonical(facts(rpc_sections={}, software=rows)), rpc=rpc)
+                first, old, third, other = report["software"]
+                self.assertEqual(first["evidence"], [{"source": "registry", "reference": "Key",
+                                                      "registry_view": 64}])
+                self.assertEqual(old, legacy)
+                self.assertEqual(third["evidence"], [{"source": "files", "reference": file["reference"],
+                                                      "file_version": "1.2", "product_version": "1.0"}])
+                self.assertEqual(other, {**legacy, "name": "Unknown source"})
+                self.assertNotIn("software_coverage", report)
+                receipt = managed_inventory.inventory_receipt(report, "rpc" if rpc else "offline")
+                self.assertNotIn("software.registry", receipt["sections"])
+
+    def test_empty_optional_file_version_cannot_erase_an_observed_compatibility_version(self):
+        row = {"source": "files", "name": "Program", "reference": r"C:\Example\Program",
+               "vendor": "Microsoft Corporation", "version": "6.2.22631.7", "product_version": "10.0.22631.5"}
+        for supplied in (None, "", "  ", False, {}, "6.2.22631.8"):
+            with self.subTest(supplied=supplied):
+                report = self.rpc({}, software=[{**row, "file_version": supplied}],
+                                  software_coverage={"files": {"status": "complete", "records": 1}})
+                package, = report["software"]
+                self.assertEqual(package["version"], row["product_version"])
+                evidence, = package["evidence"]
+                self.assertEqual(evidence["file_version"], supplied if supplied == "6.2.22631.8" else row["version"])
+
+    def test_msi_contexts_keep_typed_counters_and_failure_status_on_both_imports(self):
+        machine = {"status": "complete", "query_ok": 1, "query_errors": 0,
+                   "enumerated": 2, "records": 2, "errors": 0}
+        users = {"status": "unavailable", "query_ok": 0, "query_errors": 1, "enumerated": 0,
+                 "records": 0, "errors": 1, "failed_operation": "ProductsEx", "hresult": -2147467259}
+        contexts = {"machine": machine, "users": {**users, "message": "private-detail"},
+                    "unrecognized": {"records": 8}}
+        rows = [{"name": "Example " + str(i), "source": "msi"} for i in range(2)]
+        for before, after in (("partial", "partial"), ("complete", "partial"), ("unavailable", "unavailable")):
+            coverage = {"msi": {"status": before, "records": 2, "contexts": contexts}}
+            xp = facts(format=windows_legacy.COLLECTOR, os="Microsoft Windows XP Professional",
+                       architecture="x86", release="5.1.2600", build="2600", service_pack=3,
+                       services=[], local_accounts=[], software=rows, software_coverage=coverage,
+                       coverage={"updates": "collected", "services": "unavailable",
+                                 "local_accounts": "collected", "registry32": "collected"})
+            for name, report in (("legacy", windows_legacy.parse_capture(canonical(xp))),
+                                 ("rpc", self.rpc({}, software=rows, software_coverage=coverage))):
+                with self.subTest(status=before, parser=name):
+                    self.assertEqual(report["software_coverage"]["msi"], {
+                        "status": after, "records": 2, "contexts": {"machine": machine, "users": users},
+                    })
+                    self.assertNotIn(b"private-detail", canonical(report))
+
+    def test_malformed_msi_contexts_cannot_certify_full_coverage_or_store_arbitrary_text(self):
+        users = {"status": "complete", "records": False, "errors": -1, "query_ok": 0.0,
+                 "query_errors": "0", "enumerated": 32769, "failed_operation": "private-detail",
+                 "hresult": 4294967296}
+        contexts = {"machine": {"status": "complete", "query_errors": 1}, "users": users}
+        report = self.rpc({}, software_coverage={"msi": {"status": "complete", "records": 0, "contexts": contexts}})
+        self.assertEqual(report["software_coverage"]["msi"], {
+            "status": "partial", "records": 0,
+            "contexts": {"machine": {"status": "partial", "query_errors": 1}, "users": {"status": "partial"}},
+        })
 
     def test_incomplete_primary_keeps_distinct_secondary_registry_observations(self):
         def package(name, path):

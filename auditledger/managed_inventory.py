@@ -646,6 +646,45 @@ def text(value, limit=320):
     return "".join(char if char.isprintable() else " " for char in value).strip()[:limit]
 
 
+_MSI_OPERATIONS = ("CreateObject", "ProductsEx", "Enumerator", "Product", "MsiEnumProductsExW")
+
+
+def _copy_msi_contexts(raw, section):
+    """Legacy MSI reports can describe machine and user enumeration separately."""
+    if not isinstance(raw, dict):
+        return
+    contexts = {}
+    for name in ("machine", "users"):
+        if name not in raw:
+            continue
+        item = raw[name] if isinstance(raw[name], dict) else {}
+        context = {}
+        status = item.get("status")
+        if status in ("complete", "partial", "unavailable"):
+            context["status"] = status
+        invalid = False
+        for key in ("query_ok", "query_errors", "enumerated", "records", "errors"):
+            value = item.get(key)
+            if type(value) is int and 0 <= value <= MAX_SOFTWARE:
+                context[key] = value
+            elif key in item:
+                invalid = True
+        if item.get("failed_operation") in _MSI_OPERATIONS:
+            context["failed_operation"] = item["failed_operation"]
+        hr = item.get("hresult")
+        if type(hr) is int and -(2**31) <= hr < 2**32:
+            context["hresult"] = hr
+        if status == "complete" and (invalid or context.get("query_errors") or context.get("errors")
+                                     or context.get("failed_operation") or context.get("hresult")):
+            context["status"] = "partial"
+        if context.get("status") != "complete" and section["status"] == "complete":
+            section["status"] = "partial"
+        if context:
+            contexts[name] = context
+    if contexts:
+        section["contexts"] = contexts
+
+
 def _msi_failure(row):
     if (isinstance(row, dict) and row.keys() == {"property", "native_status"}
             and row["property"] in ("InstallState", "InstalledProductName", "VersionString", "Publisher")
@@ -691,6 +730,9 @@ def windows_coverage(raw, platform=None):
             maximum = 2**63 - 1 if source == "files" and field in ("records", "errors") else MAX_SOFTWARE
             if type(value) is int and 0 <= value <= maximum:
                 section[field] = value
+            elif field in item and status == "complete":
+                # Older reports omit counters. An explicitly unreadable count is different.
+                section["status"] = "partial"
         if item.get("limited") is True:
             section["limited"] = True
         # An optimistic status cannot override an explicit restriction or a collection error.
@@ -708,10 +750,12 @@ def windows_coverage(raw, platform=None):
             ))
         ):
             section["status"] = "partial"
+        if source == "msi":
+            _copy_msi_contexts(item.get("contexts"), section)
         if source == "msi" and (item.get("status") in ("partial", "unavailable") or section["status"] == "partial"):
             for field, allowed in (
                 ("stage", ("CreateObject", "ProductsEx")),
-                ("failed_operation", ("CreateObject", "ProductsEx", "Enumerator", "Product", "MsiEnumProductsExW")),
+                ("failed_operation", _MSI_OPERATIONS),
                 ("fallback", ("Installer.Products", "Installer.ProductsEx", "MsiEnumProductsExW")),
                 ("scope", ("machine/current-user",)),
             ):
@@ -732,24 +776,34 @@ def windows_coverage(raw, platform=None):
         capabilities = item.get("capabilities")
         if source == "registry" and isinstance(capabilities, list) and "install_location" in capabilities:
             section["capabilities"] = ["install_location"]
-        if source == "files" and isinstance(item.get("roots"), list):
-            section["roots"] = [path for value in item["roots"][:26] if (path := text(value, 235))]
-            if item.get("scope") == "drive_roots":
-                section["scope"] = "drive_roots"
-            if item.get("scope") == "wmi_directories" and isinstance(item.get("directories"), list):
-                section["scope"] = "wmi_directories"
+        if source == "files":
+            # A directory sample and its counters can arrive without a root listing.
+            if isinstance(item.get("roots"), list):
+                section["roots"] = [path for value in item["roots"][:26] if (path := text(value, 235))]
+            if item.get("scope") in ("drive_roots", "wmi_directories"):
+                section["scope"] = item["scope"]
+            if item.get("scope") == "drive_roots" and not section.get("roots") and section["status"] == "complete":
+                section["status"] = "partial"
+            if item.get("scope") == "wmi_directories":
+                directories = item.get("directories")
                 section["directories"] = [
                     {"path": directory["path"], "status": directory["status"], "records": directory["records"]}
-                    for directory in item["directories"][:2] if isinstance(directory, dict)
+                    for directory in (directories[:2] if isinstance(directories, list) else [])
+                    if isinstance(directory, dict)
                     and file_inventory.local_path(directory.get("path"))
                     and directory.get("status") in ("collected", "partial", "unavailable", "skipped")
-                    and type(directory.get("records")) is int and directory["records"] >= 0
+                    and type(directory.get("records")) is int and 0 <= directory["records"] < 2**64
                 ]
+                if section["status"] == "complete" and (
+                    len(section["directories"]) != 2 or len(directories) != 2
+                    or any(entry["status"] != "collected" for entry in section["directories"])
+                ):
+                    section["status"] = "partial"
             if item.get("all_local_disks") is True:
                 section["all_local_disks"] = True
                 for field in ("files_seen", "directories_seen", "binaries_seen", "reparse_skipped"):
                     count = item.get(field)
-                    if type(count) is int and count >= 0:
+                    if type(count) is int and 0 <= count < 2**64:
                         section[field] = count
             denied = item.get("access_denied")
             if type(denied) is int and 0 <= denied <= section.get("errors", 0):
@@ -773,7 +827,8 @@ def _modern_file_version(item):
     version, product = parts(item.get("version")), parts(item.get("product_version"))
     if (version and product and version[:2] == (6, 2) and product[:2] == (10, 0)
             and version[2] == product[2]):
-        return {**item, "version": item["product_version"], "file_version": item.get("file_version", item["version"])}
+        file_version = text(item.get("file_version"), 160) or item["version"]
+        return {**item, "version": item["product_version"], "file_version": file_version}
     return item
 
 
@@ -786,11 +841,12 @@ def windows_software(rows, with_sources, *, install_location_capability=False, m
         if modern_windows:
             item = _modern_file_version(item)
         row = {"name": name, "version": text(item.get("version"), 160), "vendor": text(item.get("vendor"))}
-        if not with_sources:
-            software.append(row)
-            continue
         source = item.get("source")
         if not isinstance(source, str) or source not in WINDOWS_SOURCES:
+            # A legacy list can mix flat rows with observations from known
+            # sources. Missing coverage must not discard the latter's evidence.
+            if not with_sources:
+                software.append(row)
             continue
         reference = text(item.get("reference"), 384)
         evidence = {"source": source, "reference": reference}
@@ -1075,10 +1131,14 @@ def _limit_software_coverage(coverage, rows, warnings, data):
     if isinstance(raw, dict):
         counts = Counter(row["source"] for row in rows)
         for source, section in coverage.items():
-            if section["status"] != "complete":
+            if section["status"] not in ("complete", "partial"):
                 continue
-            records = raw[source].get("records")
-            if type(records) is int and records != counts[source]:
+            count = counts[source]
+            if count and "records" not in raw[source] and (source == "files" or count <= MAX_SOFTWARE):
+                # An observed count describes the attached rows only. Never promote
+                # a partial source or replace even an explicit zero from a provider.
+                section.update(records=count, records_source="observed_rows")
+            elif section["records"] != count:
                 section["status"] = "partial"
     if any(flag in warnings for flag in ("software_unavailable", "software_truncated", "software_rows_invalid")):
         unavailable = not rows and "software_unavailable" in warnings
@@ -1272,8 +1332,14 @@ def supplement_wmi_registry(report, profile, candidate):
         if "software_unavailable" in registry["warnings"]:
             return
         coverage = registry["software_coverage"]["registry"]
-        records = [row for row in registry["software"] if row["kind"] == "application"
-                   and all(item["source"] == "registry" for item in row["evidence"])]
+        # Products are grouped before this merge. A product may also have MSI or
+        # per-user evidence, but only its registry observations belong here.
+        records = []
+        for row in registry["software"]:
+            if row["kind"] == "application":
+                evidence = [item for item in row["evidence"] if item["source"] == "registry"]
+                if evidence:
+                    records.append({**row, "evidence": evidence})
     except subprocess.TimeoutExpired:
         result["status"] = "timeout"
         return

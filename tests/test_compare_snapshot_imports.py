@@ -33,6 +33,207 @@ def example(version="10.0.19045", caption="Windows 10 Pro", arch="x64"):
 
 
 class CompareImports(TestCase):
+    def test_same_corruption_in_both_imports_is_checked_against_source(self):
+        def edit(section, field, value):
+            if value is None:
+                del section[field]
+            else:
+                section[field] = value
+
+        cases = (
+            ("services", "status", "collected", "source_sections_match"),
+            ("servicing", "reason", None, "source_sections_match"),
+            ("servicing", "code", None, "source_sections_match"),
+            ("servicing", "code", True, "source_sections_match"),
+            ("firewall", "reason", "timeout", "source_sections_match"),
+            ("secure_boot", "status", "not_applicable", "source_sections_match"),
+            ("registry", "records", 999, "coverage_match"),
+            ("registry", "status", "complete", "coverage_match"),
+            ("registry", "errors", False, "coverage_match"),
+            ("registry", "limited", None, "coverage_match"),
+            ("msi", "failures", [], "coverage_match"),
+            ("appx", "scope", None, "coverage_match"),
+            ("nodejs_packages", "status", "complete", "application_fields_match"),
+            ("node_identity", "dns_name", "other.invalid", "node_identity_match"),
+            ("report", "nodejs_home", None, "application_fields_match"),
+            ("report", "warnings", None, "warning_match"),
+        )
+        doc, _ = example()
+        doc["dns_name"] = "device.invalid"
+        doc["sections"].update(
+            servicing={"status": "unavailable", "reason": "dism_initialize", "code": 1},
+            firewall={"status": "unavailable", "reason": "access_denied"},
+            secure_boot={"status": "unavailable"},
+        )
+        doc["inventory"].update(
+            warnings=["updates_truncated"], nodejs_packages={"status": "partial"},
+            nodejs_home={"status": "unavailable", "native": None, "wow64": None},
+            software_coverage={
+                "registry": {"status": "partial", "records": 2, "errors": 0, "limited": True},
+                "msi": {"status": "partial", "records": 0, "failures": [
+                    {"property": "Publisher", "native_status": 5}]},
+                "appx": {"status": "complete", "records": 0, "scope": "current-user"},
+            },
+        )
+        raw = encode(doc)
+        original = tool.folder_snapshots.parse(raw, "192.0.2.1")
+        self.assertTrue(tool.compare(raw, encode({"report": original}))["exact"])
+        for key, field, value, flag in cases:
+            with self.subTest(key=key, field=field, value=value):
+                report = json.loads(encode(original))
+                if key == "report" and field == "warnings":
+                    report["warnings"].remove("updates_truncated")
+                elif key == "report":
+                    edit(report, field, value)
+                elif key in report["audit"]["sections"]:
+                    edit(report["audit"]["sections"][key], field, value)
+                elif key in report["software_coverage"]:
+                    edit(report["software_coverage"][key], field, value)
+                else:
+                    edit(report[key], field, value)
+                with mock.patch.object(tool.folder_snapshots, "parse", return_value=report):
+                    result = tool.compare(raw, encode({"report": report}))
+                self.assertEqual(result["sections"]["matched"], 17)
+                self.assertFalse(result[flag])
+                self.assertFalse(result["exact"])
+                self.assertNotIn("PRIVATE", json.dumps(result))
+                self.assertNotIn(".invalid", json.dumps(result))
+
+    def test_documented_normalization_of_coverage_and_diagnostics(self):
+        for version, caption in (("5.1.2600", "Windows XP Professional"), ("6.1.7601", "Windows 7"),
+                                 ("10.0.19045", "Windows 10 Pro")):
+            with self.subTest(version=version):
+                doc, _ = example(version, caption, "x86")
+                doc["inventory"]["software_coverage"].update(
+                    registry={"status": "complete", "records": 2, "errors": 0, "limited": False},
+                    appx={"status": "unavailable", "records": 0, "errors": 0, "limited": False},
+                    msi={"status": "complete", "records": 0, "errors": 1})
+                doc["sections"].update(
+                    secure_boot={"status": "unavailable", "reason": "firmware_type", "code": -1},
+                    processes={"status": "collected", "value": {"total": 1, "entries": [{"pid": 5}]}},
+                    hardware={"status": "collected", "value": {}},
+                )
+                raw = encode(doc)
+                report = tool.folder_snapshots.parse(raw, "192.0.2.1")
+                self.assertEqual(report["software_coverage"]["msi"]["status"], "partial")
+                self.assertEqual(report["audit"]["sections"]["processes"]["status"], "partial")
+                self.assertEqual(report["audit"]["sections"]["secure_boot"]["status"],
+                                 "unavailable" if version.startswith("10.") else "not_applicable")
+                self.assertTrue(tool.compare(raw, encode({"report": report}))["exact"])
+
+    def test_agreeing_imports_cannot_invent_a_section_or_hide_msi_contexts(self):
+        doc, _ = example()
+        doc["inventory"]["software_coverage"]["msi"] = {
+            "status": "partial", "records": 0, "contexts": {
+                "machine": {"status": "unavailable", "query_ok": 0, "query_errors": 1, "records": 0,
+                            "errors": 1, "enumerated": 0, "hresult": -2147467259, "failed_operation": "ProductsEx"},
+                "users": {"status": "complete", "query_ok": 1, "records": 0},
+            },
+        }
+        raw = encode(doc)
+        original = tool.folder_snapshots.parse(raw, "192.0.2.1")
+        correct = tool.compare(raw, encode({"report": original}))
+        self.assertTrue(correct["exact"])
+        self.assertEqual(correct["sections"]["supplied"], 2)
+        for change in ("invented", "lost_context", "altered_counter"):
+            with self.subTest(change=change):
+                report = json.loads(encode(original))
+                if change == "invented":
+                    report["audit"]["sections"]["firewall"] = {"status": "collected", "value": {}}
+                elif change == "lost_context":
+                    del report["software_coverage"]["msi"]["contexts"]
+                else:
+                    report["software_coverage"]["msi"]["contexts"]["machine"]["query_ok"] = False
+                with mock.patch.object(tool.folder_snapshots, "parse", return_value=report):
+                    result = tool.compare(raw, encode({"report": report}))
+                self.assertFalse(result["exact"])
+                self.assertFalse(result["source_sections_match" if change == "invented" else "coverage_match"])
+
+    def test_imported_counts_must_record_origin_and_preserve_explicit_zero(self):
+        for records in (None, 0, 2):
+            with self.subTest(records=records):
+                doc, _ = example()
+                source = {"status": "partial"}
+                if records is not None:
+                    source["records"] = records
+                doc["inventory"]["software_coverage"]["registry"] = source
+                raw = encode(doc)
+                report = tool.folder_snapshots.parse(raw, "192.0.2.1")
+                self.assertTrue(tool.compare(raw, encode({"report": report}))["exact"])
+                target = report["software_coverage"]["registry"]
+                self.assertEqual(target["records"], 2 if records is None else records)
+                if records is None:
+                    del target["records_source"]
+                else:
+                    target["records_source"] = "observed_rows"
+                with mock.patch.object(tool.folder_snapshots, "parse", return_value=report):
+                    result = tool.compare(raw, encode({"report": report}))
+                self.assertFalse(result["coverage_match"])
+                self.assertFalse(result["exact"])
+
+    def test_derived_defaults_do_not_mask_invented_sections_or_unreported_limits(self):
+        doc, _ = example()
+        doc["inventory"]["software_coverage"]["registry"] = {"status": "complete", "records": 2, "errors": 1}
+        raw = encode(doc)
+        original = tool.folder_snapshots.parse(raw, "192.0.2.1")
+        self.assertTrue(tool.compare(raw, encode({"report": original}))["exact"])
+        for change in ("build", "extra", "missing", "overclaim"):
+            with self.subTest(change=change):
+                report = json.loads(encode(original))
+                if change == "build":
+                    report["audit"]["sections"]["build"]["value"]["version"] = "0"
+                elif change == "extra":
+                    report["software_coverage"]["appx"] = {"status": "complete", "records": 1}
+                elif change == "missing":
+                    del report["software_coverage"]["msi"]
+                else:
+                    report["software_coverage"]["registry"]["status"] = "complete"
+                with mock.patch.object(tool.folder_snapshots, "parse", return_value=report):
+                    result = tool.compare(raw, encode({"report": report}))
+                self.assertFalse(result["source_sections_match" if change == "build" else "coverage_match"])
+                self.assertFalse(result["exact"])
+
+    def test_reported_msi_error_can_lower_an_optimistic_context_status(self):
+        doc, _ = example()
+        doc["inventory"]["software_coverage"]["msi"] = {
+            "status": "complete", "records": 0, "contexts": {"users": {"status": "complete", "query_errors": 1}}}
+        raw = encode(doc)
+        report = tool.folder_snapshots.parse(raw, "192.0.2.1")
+        self.assertEqual(report["software_coverage"]["msi"]["contexts"]["users"]["status"], "partial")
+        self.assertTrue(tool.compare(raw, encode({"report": report}))["exact"])
+
+    def test_snapshot_without_provider_counts_does_not_acquire_artificial_coverage(self):
+        doc, _ = example()
+        del doc["inventory"]["software_coverage"]
+        raw = encode(doc)
+        report = tool.folder_snapshots.parse(raw, "192.0.2.1")
+        correct = tool.compare(raw, encode({"report": report}))
+        self.assertTrue(correct["exact"])
+        self.assertEqual(correct["evidence"]["input"], 2)
+        report["software_coverage"] = {}
+        with mock.patch.object(tool.folder_snapshots, "parse", return_value=report):
+            result = tool.compare(raw, encode({"report": report}))
+        self.assertFalse(result["coverage_match"])
+        self.assertFalse(result["exact"])
+
+    def test_shared_loss_of_file_versions_is_not_hidden_by_matching_program_names(self):
+        doc, _ = example()
+        doc["inventory"]["software"] = [
+            {"name": "PRIVATE", "source": "files", "reference": "PRIVATE", "version": "1.2",
+             "file_version": "1.2.3.4", "product_version": "1.2.0.0"}]
+        raw = encode(doc)
+        original = tool.folder_snapshots.parse(raw, "192.0.2.1")
+        self.assertTrue(tool.compare(raw, encode({"report": original}))["exact"])
+        for field in ("file_version", "product_version"):
+            with self.subTest(field=field):
+                report = json.loads(encode(original))
+                del report["software"][0]["evidence"][0][field]
+                with mock.patch.object(tool.folder_snapshots, "parse", return_value=report):
+                    result = tool.compare(raw, encode({"report": report}))
+                self.assertFalse(result["software_bindings_match"])
+                self.assertFalse(result["exact"])
+                self.assertNotIn("PRIVATE", json.dumps(result))
+
     def test_legacy_sections_can_be_completed_without_inventing_collected_values(self):
         doc, _ = example("5.1.2600", "Windows XP Professional", "x86")
         omitted = {"servicing", "uac", "secure_boot", "disk_protection"}
@@ -48,6 +249,7 @@ class CompareImports(TestCase):
             result = tool.compare(raw, encode({"report": report}))
             self.assertTrue(result["exact"])
             self.assertEqual(result["sections"]["matched"], 17)
+            self.assertEqual(result["sections"]["supplied"], 13 + len(statuses))
 
     def test_shared_section_loss_cannot_be_hidden_by_normalized_placeholders(self):
         for failure in ("empty", "unknown", "unsupported", "lost", "changed", "invalid_row", "invented"):
@@ -344,6 +546,12 @@ class CompareImports(TestCase):
                         b'\xff', b'[]', b'{"report":null}', b'{' * 1100]:
             with self.subTest(invalid=invalid[:16]), self.assertRaises(ValueError):
                 tool.compare(encode(doc), invalid)
+        for invalid in (None, "PRIVATE", {}, [0], [False]):
+            doc, _ = example()
+            doc["inventory"]["warnings"] = invalid
+            with self.subTest(warning=invalid), self.assertRaisesRegex(
+                    ValueError, "^Invalid snapshot or server export$"):
+                tool.compare(encode(doc), encode(output))
         for source in (True, False):
             for invalid in (None, {}, {"reference": "PRIVATE", "source": " "}, {"source": "msi", "reference": 2}):
                 doc, output = example()
