@@ -190,6 +190,15 @@ class SnapshotUiTests(TestCase):
         self.assertEqual(len(summaries), 2)
         self.assertEqual(summaries[0], summaries[1])
 
+    def test_positive_oval_count_is_separate_from_zero_version_matches(self):
+        saved = snapshot()
+        saved["report"]["audit"].update(vulnerability_matches=[], bdu_only=[])
+        html = managed_audit_report.render_html(saved)
+        self.assertIn("Уязвимость» · условие выполнено 1", SnapshotPage(html).summary)
+        self.assertIn("Карточки уязвимостей по версиям ПО и ОС · 0", html)
+        self.assertIn("Результаты Windows OVAL показаны отдельно", html)
+        self.assertNotIn("Карточки уязвимостей · 0", html)
+
     def test_outcome_bar_is_status_proportional_and_excludes_other_classes(self):
         saved = snapshot()
         assessment = saved["report"]["windows_oval"]

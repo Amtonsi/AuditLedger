@@ -129,7 +129,7 @@
       <li><a href="#overview">Сводка рисков</a></li>
       <li><a href="#assignment">Точность присвоения</a></li>
       <li><a href="#applications">Приложения и компоненты</a></li>
-      <li><a href="#vulnerabilities">Уязвимости</a></li>
+      <li><a href="#vulnerabilities">Карточки по версиям ПО и ОС</a></li>
       <li><a href="#topology">Топология и порты</a></li>
       <li><a href="#processes">Процессы</a></li>
       <li><a href="#configuration">Конфигурация</a></li>
@@ -198,8 +198,9 @@
     </tbody></table></div>
   </details>
   <details id="vulnerabilities">
-    <summary>Карточки уязвимостей · {{ matches | length }}</summary>
+    <summary>Карточки уязвимостей по версиям ПО и ОС · {{ matches | length }}</summary>
     <div class="interior">
+      {% if report.windows_oval %}<p class="muted">Результаты Windows OVAL показаны отдельно и в число карточек не входят.</p>{% endif %}
       <p class="muted">Карточка начинается с применимого БДУ. CVE проверяется дополнительно или используется самостоятельно, когда применимого БДУ нет.</p>
       <details><summary>Указатель уязвимостей Windows по риску</summary>
         <div class="interior scroll"><table><thead><tr><th>Карточка в отчёте</th><th>Риск</th><th>Источники</th></tr></thead><tbody>

@@ -360,7 +360,7 @@ fn linux_oval(out: &mut Story, snapshot: &Value) -> Result<(), AuthError> {
 }
 
 fn overview(out: &mut Story, audit: &Value, matches: &[Value]) {
-    out.section("Сводка рисков");
+    out.section("Сводка рисков по версиям ПО и ОС");
     if audit["catalog_status"] != "evaluated" {
         out.text("Оценка по каталогу CVE не подтверждена. Доступные результаты инвентаризации приведены ниже.");
     }
@@ -396,7 +396,9 @@ fn overview(out: &mut Story, audit: &Value, matches: &[Value]) {
             }),
         );
     }
-    out.text("Точность присвоения. Совпадение по версии может зависеть от настроек узла. Предварительные совпадения требуют дополнительной проверки.");
+    if !matches.is_empty() {
+        out.text("Проверьте настройки узла. От них может зависеть применимость предварительных совпадений по версии.");
+    }
     let counts = &audit["applicability_counts"];
     if counts.is_object() {
         for (status, label) in [
@@ -1002,7 +1004,13 @@ fn findings(out: &mut Story, report: &Value, matches: &[Value], tables: &AuditTa
             out.text("Нет сохранённой оценки по CPE.");
         }
     }
-    out.section(&format!("Карточки уязвимостей · {}", matches.len()));
+    out.section(&format!(
+        "Карточки уязвимостей по версиям ПО и ОС · {}",
+        matches.len()
+    ));
+    if report["windows_oval"].is_object() {
+        out.text("Результаты Windows OVAL показаны отдельно и в число карточек не входят.");
+    }
     out.note("Системные совпадения", string(audit, "os_catalog_note"));
     for item in matches {
         let primary = &item["primary_bdu"];
@@ -1205,7 +1213,7 @@ mod tests {
         for expected in [
             "Сводка рисков",
             "Точность присвоения",
-            "Карточки уязвимостей · 1",
+            "Карточки уязвимостей по версиям ПО и ОС · 1",
             "Приложения и компоненты",
             "Топология сети и порты",
             "Процессы",
@@ -1237,6 +1245,20 @@ mod tests {
             assert!(text.contains(expected), "missing {expected}");
         }
         assert!(!text.contains("PRIVATE_"));
+    }
+
+    #[test]
+    fn zero_version_matches_do_not_cancel_a_positive_oval_result() {
+        let snapshot = json!({"platform":"windows","report":{
+            "windows_oval":{"counts":{"true":1,"unknown":1}},
+            "audit":{"catalog_status":"evaluated","vulnerability_matches":[],"bdu_only":[]}
+        }});
+        let text = story_text(&snapshot);
+        assert!(text.contains("Условие выполнено | 1"));
+        assert!(text.contains("Неизвестно | 1"));
+        assert!(text.contains("Карточки уязвимостей по версиям ПО и ОС · 0"));
+        assert!(text.contains("Результаты Windows OVAL показаны отдельно"));
+        assert!(!text.contains("Карточки уязвимостей · 0"));
     }
 
     #[test]
