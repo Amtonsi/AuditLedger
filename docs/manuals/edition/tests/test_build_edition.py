@@ -1,4 +1,4 @@
-"""Регрессионные проверки автономного руководства AuditLedger 1.0.0."""
+"""Регрессионные проверки автономного руководства AuditLedger."""
 
 import importlib.util
 import json
@@ -47,8 +47,8 @@ class IllustratedGuideTests(unittest.TestCase):
     def test_chapter_embeds_actual_captures_for_the_snapshot_walkthrough(self):
         directory = MANUALS / "edition"
         chapters = [directory / name for name in ("04-operations.md", "04-snapshots.md")]
-        required = ("endpoint-agents", "snapshot", "program-evidence", "software-coverage",
-                    "audit-coverage", "oval", "export")
+        png = ("endpoint-agents", "snapshot-current", "snapshot-history")
+        required = png + ("snapshot", "program-evidence", "software-coverage", "audit-coverage", "oval", "export")
         for key in required:
             with self.subTest(key=key):
                 tag = f"[[figure:{key}]]"
@@ -57,7 +57,7 @@ class IllustratedGuideTests(unittest.TestCase):
                     page = Path(directory_name) / "page.md"
                     page.write_text(tag, encoding="utf8")
                     rendered = EDITION.Renderer({}).blocks(page)
-                ext, mime = ("png", "image/png") if key == "endpoint-agents" else ("jpg", "image/jpeg")
+                ext, mime = ("png", "image/png") if key in png else ("jpg", "image/jpeg")
                 image = (directory / "screenshots" / f"{key}.{ext}").read_bytes()
                 self.assertIn(EDITION.data_url(image, mime), rendered)
                 self.assertIn(EDITION.CAPTURES[key], rendered)
@@ -159,15 +159,17 @@ class ContentTests(unittest.TestCase):
         self.assertIn("[[include:testing]]", chapter)
         self.assertIn("[[tests]]", chapter)
 
-    def test_project_version_is_final_1_0_0(self):
+    def test_project_version_is_final_1_1_0(self):
         """Метаданные выпуска не содержат prerelease-обозначения."""
         import tomllib
 
         version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-        self.assertEqual(version, "1.0.0")
+        self.assertEqual(version, "1.1.0")
         installation = (MANUALS / "edition" / "03-installation.md").read_text(encoding="utf-8")
         introduction = (MANUALS / "edition" / "01-introduction.md").read_text(encoding="utf-8")
-        self.assertNotIn("candidate 1.0.0", installation)
+        self.assertIn(f"AuditLedger-{version}-Windows-x64-Setup.exe", installation)
+        self.assertIn(f"AuditLedger {version}", introduction)
+        self.assertNotIn(f"candidate {version}", installation)
         self.assertNotIn("AuditLedger 0.1.2", introduction)
 
 

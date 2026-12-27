@@ -1,26 +1,36 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 620" role="img" aria-label="Монохромная композиция из архитектурных фасадов">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 560" role="img" aria-label="Три слоя снимка с отмеченными результатами сверки">
 <defs>
-  <pattern id="glass" width="48" height="42" patternUnits="userSpaceOnUse">
-    <rect width="48" height="42" fill="#484c4e"/>
-    <path d="M0 0h48v42H0zM12 0v42M36 0v42" fill="none" stroke="#111" stroke-width="2"/>
-    <path d="M1 38L43 2h5L6 42z" fill="#c2c4c4" opacity=".38"/>
+  <linearGradient id="cover-sheet" x2="0.8" y2="1">
+    <stop stop-color="#21627a"/><stop offset="1" stop-color="#0b2d41"/>
+  </linearGradient>
+  <linearGradient id="cover-edge" x2="1" y2="0">
+    <stop stop-color="#3997ac"/><stop offset=".5" stop-color="#306e86"/><stop offset=".51" stop-color="#17445e"/><stop offset="1" stop-color="#0a2538"/>
+  </linearGradient>
+  <pattern id="cover-grid" width="84" height="42" patternUnits="userSpaceOnUse">
+    <path d="M0 0l84 42m0-42L0 42" fill="none" stroke="#359bb2" stroke-width=".7" opacity=".42"/>
   </pattern>
-  <pattern id="mesh" width="26" height="37" patternUnits="userSpaceOnUse">
-    <rect width="26" height="37" fill="#979c9d"/>
-    <path d="M0 0h26v37H0zM5 0v37M20 0v37" fill="none" stroke="#2c3032" stroke-width="2"/>
-  </pattern>
+  <g id="cover-stack" stroke-linejoin="round">
+    <path d="M64 166v13L316 305 568 179v-13L316 292Z" fill="url(#cover-edge)" stroke="#63d6e9"/>
+    <path d="M64 166 316 40 568 166 316 292Z" fill="url(#cover-sheet)" stroke="#7bd9e5" stroke-width="1.8"/>
+    <path d="M88 166 316 52 544 166 316 280Z" fill="none" stroke="#3c9eb3"/>
+    <path d="m101 191 60 30" stroke="#e7fafc" stroke-width="3"/>
+    <path d="m482 215 9-4m6-3 9-4m6-3 9-4" stroke="#f4ce20" stroke-width="4"/>
+  </g>
 </defs>
-<rect width="1200" height="620" fill="#dedfdf"/>
-<path d="M0 0L452 68 609 620H0z" fill="#111"/>
-<path d="M0 18L430 83 581 620H0z" fill="url(#mesh)"/>
-<path d="M0 92L449 140M0 178L476 222M0 260L502 302M0 362L533 409M0 470L567 515" stroke="#1e2224" stroke-width="8"/>
-<path d="M0 620L258 280 454 395 534 620z" fill="#272b2d"/>
-<path d="M24 620L263 300 432 401 509 620z" fill="url(#glass)"/>
-<path d="M112 620L293 332M189 620L329 355M267 620L369 379M343 620L411 410" stroke="#b2b4b4" stroke-width="4" opacity=".7"/>
-<path d="M1200 0L773 46 582 620h618z" fill="#111"/>
-<path d="M1200 16L797 55 614 620h586z" fill="url(#glass)"/>
-<path d="M1200 62L769 137M1200 167L731 241M1200 276L692 349M1200 392L652 464M1200 511L617 568" stroke="#111" stroke-width="7"/>
-<path d="M503 620l69-254 117-55 93 309z" fill="#272b2d"/>
-<path d="M524 620l62-239 90-44 74 283z" fill="url(#mesh)"/>
-<path d="M563 620l55-255M627 620l37-277M699 620l-18-263" stroke="#232728" stroke-width="5"/>
+<path fill="url(#cover-grid)" d="M0 0H640V560H0Z"/>
+<g fill="none" stroke="#6bdaea" stroke-width="1.4">
+  <path d="m0 294 84 42v42l232 116 252-126v-42l72-36M190 0v59L0 154m450-154v61l190 95"/>
+  <path d="M64 153v235m504-235v235M316 292v231" stroke-dasharray="3 6"/>
+</g>
+<use href="#cover-stack" y="196"/>
+<use href="#cover-stack" y="104"/>
+<use href="#cover-stack" y="12"/>
+<g transform="matrix(1 .5 -1 .5 316 90)">
+  <path fill="#94eff0" d="M0 0h111v12H0Z"/>
+  <path d="M0 32h170" fill="none" stroke="#70afbc" stroke-width="2"/>
+  <path d="M0 56h14v14H0zm0 44h14v14H0zm0 44h14v14H0z" fill="#f4ce20"/>
+  <path d="M28 63h93m-93 44h72m-72 44h64" fill="none" stroke="#9bdeea" stroke-width="8"/>
+  <path d="m126 131 23 23 46-65" fill="none" stroke="#f4ce20" stroke-width="16" stroke-linejoin="round"/>
+</g>
+<g fill="#f4ce20"><circle cx="84" cy="378" r="4"/><circle cx="568" cy="368" r="4"/><circle cx="190" cy="59" r="4"/><circle cx="450" cy="61" r="4"/></g>
 </svg>

@@ -1,0 +1,123 @@
+{
+  "version": "1.1.0",
+  "date": "2026-12-27",
+  "application_commit": "f1316b73691418adc6fedca2baec30018cd84299",
+  "test_scope": "selected unit, regression, synthetic integration and packaging tests",
+  "live_target_scans": 0,
+  "server_binary_sha256": "31cd6ae540aa3a4532a46e2a1dc5281cadd1aa9d3872314de93b596577422255",
+  "migration_count": 53,
+  "migrations_sha256": "3ae06aeab777584be6b756060a00679b080413815bc21cc286adf12faee48b12",
+  "tests": {
+    "python-final-110": "342 passed, 1232 subtests passed in 15.28s",
+    "manual-public": "25 passed, 2 skipped, 57 subtests passed in 15.03s",
+    "manual-with-archive": "27 passed, 67 subtests passed in 14.22s",
+    "native-final-110": "test result: ok. 90 passed; 0 failed; 8 ignored; 0 measured; 493 filtered out; finished in 0.84s",
+    "pg-schema": "test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 589 filtered out; finished in 33.94s",
+    "pg-timeline": "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 588 filtered out; finished in 0.75s",
+    "pg-web": "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 588 filtered out; finished in 6.32s"
+  },
+  "test_web": {
+    "temporary": true,
+    "schema": 53,
+    "server_sha256": "31cd6ae540aa3a4532a46e2a1dc5281cadd1aa9d3872314de93b596577422255",
+    "protocol": "http-loopback",
+    "input": "generated",
+    "initial_login_and_password_change": true,
+    "winner_html_and_history": true,
+    "page_counts_after_update": [
+      50,
+      3
+    ],
+    "saved": 55,
+    "total_hosts": 53
+  },
+  "downloads": {
+    "json": "application/json",
+    "html": "text/html",
+    "pdf": "application/pdf"
+  },
+  "upgrade_fixture": {
+    "projects": 1,
+    "snapshots": 2,
+    "migrations": 52,
+    "backupBytes": 287132,
+    "old_ready": true,
+    "upgraded": {
+      "migrations": 53,
+      "snapshots": 2,
+      "projects": 1
+    },
+    "new_ready": true,
+    "pending_migrations": 0,
+    "old_ready_on_rollback": true,
+    "restored_and_upgraded": true,
+    "snapshots_identity_payload_and_timestamps_preserved": true,
+    "synthetic_backup_restored": true,
+    "project_identity_preserved": true
+  },
+  "agent_installers": {
+    "version": "1.1.0",
+    "checks": "static only",
+    "status": "PASS",
+    "windows": {
+      "members": 11,
+      "agent_sha256": "02e62e72475bb7c74e3bf40ae49f3cebc22cc8c166848ea8998cf0b60d3c38cb",
+      "bytes": 12639496,
+      "installer_sha256": "592bc14b05d715315c3cbcea246e78dc341e0eac9af8e62c7b8decfd7bb1ad92"
+    },
+    "linux": {
+      "members": 4,
+      "agent_sha256": "2b2788856a06a6973efc5d10a9aec07a98fb2819d9ed858776e8351b31e80807",
+      "bytes": 2229904,
+      "installer_sha256": "4abad4e3c354f9c2eb7cf6002e344137e2d402483d9a9e1d718e769b5de6df55"
+    }
+  },
+  "media": {
+    "AuditLedger-Instagram-30s.mp4": {
+      "sha256": "c416acd8c490681dba223611b9cf721bc3e3e26b0b584cb620ed3367f1c39069",
+      "width": 1080,
+      "height": 1920,
+      "fps": 60,
+      "frames": 1800,
+      "duration": 30,
+      "cue_count": 7,
+      "cue_error_ms": 0,
+      "Russian_subtitles": true,
+      "audio_hz": 48000,
+      "voice_lufs": "-14.02"
+    },
+    "AuditLedger-Instagram-59s.mp4": {
+      "sha256": "a5288b3784e7ec6d6a3a4eab5782e82225f8fd08d074a363517651cbd6f6b192",
+      "width": 1080,
+      "height": 1920,
+      "fps": 60,
+      "frames": 3540,
+      "duration": 59,
+      "cue_count": 15,
+      "cue_error_ms": 0,
+      "Russian_subtitles": true,
+      "audio_hz": 48000,
+      "voice_lufs": "-14.02"
+    },
+    "AuditLedger-Windows-Demo.mp4": {
+      "sha256": "343875ab640ce06fc3b4aa1c84930615cf751e6ad5597cf6adff8753acf4834b",
+      "width": 1920,
+      "height": 1080,
+      "fps": 30,
+      "frames": 3510,
+      "duration": 117,
+      "cue_count": 30,
+      "cue_error_ms": 0,
+      "Russian_subtitles": true,
+      "audio_hz": 48000,
+      "voice_lufs": "-14.03"
+    }
+  },
+  "independent_collection_parity_verified": false,
+  "historical_positive_disagreements": {
+    "unknown": 71,
+    "false": 13,
+    "not_evaluated": 2,
+    "total": 86
+  }
+}

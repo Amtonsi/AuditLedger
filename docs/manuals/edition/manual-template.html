@@ -7,7 +7,7 @@
 <title>AuditLedger @@VERSION@@ · Руководство</title>
 <style>
 @font-face{font-family:Inter;src:url('@@FONT@@') format('truetype');font-display:swap}
-:root{--ink:#111;--graphite:#272B2D;--paper:#fff;--gray:#F2F2F2;--yellow:#F4CE20;--line:#c8c8c8}
+:root{--ink:#111;--graphite:#102a39;--paper:#fff;--gray:#F2F2F2;--yellow:#F4CE20;--line:#c8c8c8}
 *{box-sizing:border-box}
 html{color:var(--ink);background:#dedede;font-family:Inter,Arial,sans-serif;scroll-behavior:smooth}
 body{margin:0}
@@ -23,18 +23,16 @@ input{background:#fff;padding:.52rem;min-width:10rem}
 .brand{font-size:1.05rem;font-weight:850}
 main{max-width:72rem;margin:2rem auto;padding:0 1rem}
 .cover,.contents,.chapter{background:#fff;margin-bottom:2rem}
-.cover{position:relative;isolation:isolate;overflow:hidden;min-height:650px;display:grid;grid-template-columns:minmax(0,1fr) minmax(24rem,43%) minmax(0,9%);padding:3.25rem}
-.cover::after{content:"";position:absolute;inset:2rem;border:2px solid #111;z-index:-1}
-.cover-image{position:absolute;z-index:-2;inset:17% 0 16%}
-.cover-image svg{width:100%;height:100%;display:block}
-.cover-title{grid-column:2;align-self:center;background:var(--yellow);padding:3.35rem 1.8rem;border-left:8px solid #111;margin-left:0;min-height:25rem;display:flex;flex-direction:column;justify-content:center}
-.cover h1{font-family:"Arial Narrow",Inter,Arial,sans-serif;font-size:clamp(2.9rem,6.3vw,4.6rem);line-height:.92;letter-spacing:-.09em;margin:.7rem 0 1.35rem;transform:scaleX(.86);transform-origin:left center;font-weight:880}
-.cover .subtitle{font-size:clamp(1.25rem,2.4vw,2rem);font-weight:750;line-height:1.1;max-width:12ch;letter-spacing:-.035em;margin:0 0 1.7rem}
-.cover .date{font-size:.88rem;font-weight:700}
-.cover .edition-label{font-size:.78rem;text-transform:uppercase;font-weight:700;letter-spacing:.09em}
+.cover{position:relative;isolation:isolate;overflow:hidden;min-height:590px;display:grid;grid-template-columns:51% 49%;align-items:center;background:#0a202f;color:#f8fcff;border-top:6px solid var(--yellow)}
+.cover-image svg{width:100%;display:block}
+.cover-title{padding:3rem 2.5rem}
+.cover h1{font-family:Inter,Arial,sans-serif;font-size:clamp(2.8rem,6.2vw,4.7rem);line-height:1;letter-spacing:-.025em;margin:1.1rem 0 1.4rem;font-weight:760}
+.cover .subtitle{font-size:clamp(1.15rem,2vw,1.65rem);line-height:1.3;max-width:25ch;letter-spacing:-.02em;margin:0 0 2rem}
+.cover .date{display:block;font-size:.95rem;font-weight:550;padding-top:1rem;border-top:1px solid #49778a;color:#c6e3ee}
+.cover .edition-label{color:var(--yellow);font-size:.78rem;text-transform:uppercase;font-weight:750;letter-spacing:.11em}
 .contents{background:var(--graphite);color:white;padding:2.25rem}
 .contents-inner{border:2px solid var(--yellow);padding:clamp(1.25rem,5vw,4rem)}
-.contents h2,.chapter h2{font-size:clamp(2rem,5.5vw,4.2rem);letter-spacing:-.07em;line-height:1.04;margin:.45rem 0 1.4rem;font-weight:840}
+.contents h2,.chapter h2{font-size:clamp(2rem,5.5vw,4.2rem);letter-spacing:-.022em;line-height:1.04;margin:.45rem 0 1.4rem;font-weight:760}
 .contents ol{list-style:none;padding:0;margin:2rem 0;display:grid;grid-template-columns:1fr 1fr;column-gap:3rem}
 .contents li{border-bottom:1px solid #7b7b77;display:flex}
 .contents li a{padding:1rem 0;display:flex;gap:.9rem;text-decoration:none;width:100%}
@@ -89,34 +87,40 @@ footer{max-width:72rem;margin:1rem auto 2rem;padding:0 1rem;font-size:.84rem}
 @media(max-width:700px){
  main{margin:.7rem auto;padding:0 .6rem}.top{gap:.45rem}.top nav{gap:.6rem;font-size:.85rem}
  .cover{min-height:490px;grid-template-columns:1fr;padding:1.6rem}
- .cover::after{inset:.9rem}.cover-title{grid-column:1;margin:0 0 0 auto;width:min(100%,19rem);min-height:19rem;padding:1.7rem 1.2rem}
+ .cover-title{grid-row:1;padding:1.2rem 0}.cover-image{max-width:26rem;margin:auto}
  .cover h1{font-size:clamp(2rem,10vw,3.55rem)}.contents{padding:1rem}
  .contents ol{grid-template-columns:1fr}.chapter-head{padding:1.25rem}
 }
-@page{size:A4;margin:14mm 13mm 18mm;@bottom-left{content:"AuditLedger · Руководство";font:8pt Arial;color:#333}@bottom-right{content:counter(page);font:8pt Arial;color:#333}}
+@page{size:A4;margin:14mm 13mm 18mm;@bottom-left{content:"AuditLedger @@VERSION@@ · Руководство";font:8pt Arial;color:#333}@bottom-right{content:counter(page);font:8pt Arial;color:#333}}
 @media print{
- .capture img{filter:grayscale(1)}
+ .capture img{max-height:195mm;object-fit:contain}
  html,body{background:#fff;scroll-behavior:auto}
  *{print-color-adjust:exact;-webkit-print-color-adjust:exact}
  .top,footer,.tools,.back,.skip{display:none!important}
  main{margin:0;padding:0;width:auto;max-width:none}
  .cover,.contents,.chapter{margin:0;break-before:page}
- .cover{break-before:auto;min-height:244mm;padding:17mm;grid-template-columns:1fr 50% 5%}
- .cover-title{min-height:116mm;margin:0;padding:13mm 8mm;width:auto;grid-column:2}
- .cover h1{font-size:34pt;transform:scaleX(.78)}
+ .cover{break-before:auto;height:264mm;min-height:0;display:flex;flex-direction:column-reverse;justify-content:space-between;align-items:stretch;padding:0;border-top-width:2mm}
+ .cover-image{width:100%;max-width:none;margin:0}
+ .cover-title{padding:17mm 16mm 0}
+ .cover h1{font-size:52pt;margin:6mm 0}
+ .cover .subtitle{font-size:17pt;max-width:100%;margin:0 0 8mm}
+ .cover .date{font-size:11pt;padding-top:4mm}
  .contents{padding:10mm}
- .contents-inner{padding:15mm}
+ .contents-inner{padding:11mm}
+ .contents ol{margin:4mm 0}.contents li a{padding:3mm 0}.contents h3{margin:7mm 0 2mm}
  .contents ol{grid-template-columns:1fr}
  .chapter-head{padding:9mm;border-left-width:5mm;break-after:avoid}
  .chapter h2,.contents h2{font-size:27pt}
  .body{padding:5mm 0;font-size:9.5pt;line-height:1.5}
  .body h3,.body h4,.body h5,summary,figcaption{break-after:avoid}
  .body h3{font-size:15pt}
- .body p,.body li{max-width:none;orphans:2;widows:2}
+ .body p,.body li,.body dd{max-width:none;overflow-wrap:anywhere;orphans:2;widows:2}
  .table{overflow:visible}
  thead{display:table-header-group}
  tr{break-inside:avoid}
- table{font-size:8.2pt}
+ table{font-size:8.2pt;table-layout:fixed}
+ .table:has(.instant) th:first-child{width:40%}
+ .instant{font-size:8pt;white-space:nowrap}
  th,td{padding:2mm}
  .source{overflow:visible;max-height:none}
  .source[hidden]{display:block}
@@ -138,14 +142,15 @@ footer{max-width:72rem;margin:1rem auto 2rem;padding:0 1rem;font-size:.84rem}
 <div class="cover-title">
 <span class="edition-label">Руководство по эксплуатации</span>
 <h1 id="cover-heading">AuditLedger</h1>
-<p class="subtitle">Платформа анализа защищённости</p>
+<p class="subtitle">Снимки узлов и сравнение отчётов<br>Установка и работа с сервером</p>
 <span class="date">Версия @@VERSION@@ · @@DATE@@</span>
 </div>
 </section>
 <section id="contents" class="contents" aria-labelledby="contents-title">
 <div class="contents-inner"><h2 id="contents-title">Содержание</h2>
 <nav aria-label="Главы"><ol>@@TOC@@</ol></nav>
-<div class="version">Версия @@VERSION@@ · @@DATE@@<br>Снимок исходников <code>@@COMMIT@@</code></div></div>
+<h3>Быстрый переход</h3><nav aria-label="Практические вопросы"><ol>@@TOPICS@@</ol></nav>
+<div class="version">Версия @@VERSION@@ · @@DATE@@<br>Исходники · <code>@@COMMIT@@</code></div></div>
 </section>
 @@CHAPTERS@@
 </main>

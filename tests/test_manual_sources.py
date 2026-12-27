@@ -390,6 +390,46 @@ class FinalQaPlaceholderTests(unittest.TestCase):
         self.assertTrue(registry_row["result"]["user_removed"])
         self.assertEqual(registry_row["result"]["transport_errors"], 0)
 
+    def test_guide_distinguishes_archived_comparisons_from_release_acceptance(self):
+        chapter = (MANUALS / "edition" / "05-testing.md").read_text(encoding="utf-8")
+        summary = json.loads((ROOT / "docs/acceptance/scanoval-reconciliation.json").read_bytes())
+        self.assertFalse(summary["same_state_proven"])
+        self.assertEqual(len(summary["by_profile"]), 4)
+        same = summary["total"]["same_facts"]
+        independent = summary["total"]["independent_snapshot"]
+        positive = independent["reference_true"]
+        missing = positive["rows"] - positive["true"]
+        self.assertEqual(missing, positive["false"] + positive["unknown"] + positive["not evaluated"])
+        self.assertIn(f"**{missing} строках**", chapter)
+        self.assertIn(f'{positive["false"]} ответов «нет»', chapter)
+        self.assertIn(f'{positive["unknown"]} ответ `unknown`', chapter)
+        for item in (same["definitions"], same["tests"], independent):
+            counts = f'{item["matched"]:,} из {item["rows"]:,}'.replace(",", " ")
+            self.assertIn(counts, chapter)
+        for number in (independent["different"], independent["boolean_to_unknown"],
+                       independent["unknown_by_reason"]["object_missing"]):
+            self.assertIn(f"{number:,}".replace(",", " "), chapter)
+        self.assertIn("`80343`", chapter)
+        self.assertIn("не подтверждает равенство агентского и безагентского сбора", chapter)
+        registry = json.loads((MANUALS / "edition" / "final-qa.json").read_bytes())
+        self.assertEqual(registry["release"], "1.0.0")
+        self.assertIn(f'прежнего комплекта {registry["release"]}', chapter)
+        self.assertLess(chapter.index("Что стало с 86 строками"), chapter.index("[[final-qa]]"))
+
+    def test_guide_explains_snapshot_order_and_incomplete_exports(self):
+        renderer = EDITION.Renderer({})
+        chapter = renderer.blocks(MANUALS / "edition" / "04-snapshots.md")
+        for phrase in (
+            "Время сбора и время сохранения", "100 наносекунд", "2026-01-02T10:00:00.000000100Z",
+            "2026-01-02T10:00:00.000000200Z", "Пересчёт", "Не указано", "Вернуться на первую страницу",
+            "Неполный отчёт Windows OVAL", "Заявленное число строк неизвестно",
+            "Профиль", "исходный экземпляр", "выгрузке сравнения",
+        ):
+            self.assertIn(phrase, chapter)
+        installation = (MANUALS / "edition" / "03-installation.md").read_text(encoding="utf-8")
+        self.assertIn("053_inventory_snapshot_precision.sql", installation)
+        self.assertIn("Для ранее сохранённых записей остаток равен нулю", installation)
+
     def test_readme_contains_current_parity_and_release_limitations(self):
         """README не смешивает candidate-результаты с фактическими ограничениями 1.0.0."""
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

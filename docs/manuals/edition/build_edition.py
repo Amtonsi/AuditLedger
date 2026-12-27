@@ -98,6 +98,8 @@ CAPTURES = {
     "analysis": "Ручной анализ и выбор сетевого инструмента",
     "segmentation": "Наблюдаемые связи и правила сегментации",
     "inventory": "Инвентаризация и фильтры сохранённых снимков",
+    "snapshot-current": "Текущие снимки узлов. Для office-01 выбран снимок за 12:00",
+    "snapshot-history": "История снимков. Отчёт office-01 за 10:00 сохранён последним, в 13:00",
     "snapshot": "Карточка узла и результаты Windows OVAL по сохранённым данным",
     "program-evidence": "Две записи о программе «Клиент архива» в одном снимке",
     "software-coverage": "Источники сведений о программах и ограничения Windows Installer",
@@ -226,13 +228,15 @@ class Renderer:
         self.figure_count = 0
         self.shown_figures = set()
         self.heading_count = 0
+        self.heading_ids = {}
 
     def inline(self, value, source):
         pattern = r"(`[^`]+`|\*\*[^*]+\*\*|\[[^\]]+\]\([^)]+\))"
         result = []
         for part in re.split(pattern, value):
             if part.startswith("`") and part.endswith("`"):
-                result.append(f"<code>{html.escape(part[1:-1])}</code>")
+                style = ' class="instant"' if re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{9}Z", part[1:-1]) else ""
+                result.append(f"<code{style}>{html.escape(part[1:-1])}</code>")
             elif part.startswith("**") and part.endswith("**"):
                 result.append(f"<strong>{html.escape(part[2:-2])}</strong>")
             elif link := re.fullmatch(r"\[([^\]]+)\]\(([^)]+)\)", part):
@@ -311,8 +315,9 @@ class Renderer:
                                   '1 — имя пользователя. 2 — пароль. 3 — код MFA при настроенном факторе. '
                                   '4 — подтверждение входа.</figcaption></figure>')
                 elif key in CAPTURES:
-                    filename = f"{key}.png" if key == "endpoint-agents" else f"{key}.jpg"
-                    capture = EDITION / "screenshots" / filename
+                    capture = EDITION / "screenshots" / f"{key}.png"
+                    if not capture.is_file():
+                        capture = capture.with_suffix(".jpg")
                     mime = "image/png" if capture.suffix == ".png" else "image/jpeg"
                     image = data_url(capture.read_bytes(), mime)
                     title = html.escape(CAPTURES[key])
@@ -332,6 +337,7 @@ class Renderer:
                 output.append(final_qa_sections())
             elif match := re.fullmatch(r"(#{2,5}) (.+)", line):
                 self.heading_count += 1
+                self.heading_ids.setdefault(match[2], f"section-{self.heading_count}")
                 level = min(len(match[1]) + 1, 6)
                 output.append(f'<h{level} id="section-{self.heading_count}">{self.inline(match[2], source)}</h{level}>')
             elif re.match(r"^(?:- |\d+\. )", line):
@@ -574,7 +580,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "docs/manual")
     parser.add_argument("--commit", help="Use exact source bytes from this Git commit")
-    parser.add_argument("--date", default="01 декабря 2026")
+    parser.add_argument("--date", default="27 декабря 2026")
     args = parser.parse_args()
     output = args.output
     output.mkdir(parents=True, exist_ok=True)
@@ -621,7 +627,17 @@ def main():
                       for i, (_, title) in enumerate(CHAPTERS, 1))
     version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     commit = git("rev-parse", args.commit).decode().strip() if args.commit else "Состояние рабочей копии"
-    mappings = {"VERSION": version, "DATE": html.escape(args.date), "COMMIT": html.escape(commit),
+    topics = (
+        "Что меняет миграция 053",
+        "Время сбора и время сохранения",
+        "Если список изменился между страницами",
+        "Как читать сравнение и выгрузку Windows OVAL",
+        "Что показала сверка с ScanOVAL",
+        "Что стало с 86 строками",
+    )
+    shortcuts = "".join(f'<li><a href="#{renderer.heading_ids[topic]}">{html.escape(topic)}</a></li>'
+                        for topic in topics)
+    mappings = {"TOPICS": shortcuts, "VERSION": version, "DATE": html.escape(args.date), "COMMIT": html.escape(commit),
                 "TOC": entries, "CHAPTERS": "\n".join(chapters),
                 "COVER": (EDITION / "cover.svg").read_text(encoding="utf-8"),
                 "FONT": data_url((ROOT / "auditledger/static/inter.ttf").read_bytes(), "font/ttf")}

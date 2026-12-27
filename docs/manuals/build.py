@@ -7,6 +7,7 @@ import hashlib
 import html
 import json
 import re
+import tomllib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -398,6 +399,7 @@ def main():
     navigation, chapters = build_chapters(links)
     license_bytes = (ROOT / "LICENSE").read_bytes()
     sections = {
+        "VERSION": tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"],
         "NAV": navigation,
         "ALGORITHM": diagram("pipeline"),
         "CHAPTERS": chapters,
