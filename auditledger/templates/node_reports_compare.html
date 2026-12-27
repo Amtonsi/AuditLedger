@@ -27,19 +27,21 @@
   <h2>Изменения по определениям OVAL</h2>
   <div class="actions" aria-label="Результаты сравнения">
     <a href="{{ params }}" {% if not status %}aria-current="page"{% endif %}>Все результаты</a>
-    {% for key, (style, label) in statuses.items() if counts[key] %}
+    {% for key, (style, label) in statuses.items() if counts.get(key, 0) %}
     <a class="status {{ style }}" href="{{ params }}&amp;status={{ key }}"
-       {% if status == key %}aria-current="page"{% endif %}>{{ label }} · {{ counts[key] }}</a>
+       {% if status == key %}aria-current="page"{% endif %}>{{ label }} · {{ counts.get(key, 0) }}</a>
     {% endfor %}
   </div>
   {% if rows %}
-  <div class="scroll"><table>
-    <thead><tr><th>Определение</th><th>Базовый</th><th>Сравниваемый</th><th>Итог</th></tr></thead>
+  <div class="scroll"><table class="node-comparison">
+    <thead><tr><th scope="col">Определение</th><th scope="col">Базовый</th><th scope="col">Сравниваемый</th><th scope="col">Итог</th></tr></thead>
     <tbody>
       {% for row in rows %}
       <tr>
         <td>{% if row.title %}<strong>{{ row.title }}</strong><br>{% endif %}<code>{{ row.id }}</code>
-          {% if row.instance != "1" %}<small>Экземпляр {{ row.instance }}</small>{% endif %}
+          {% if row.source_profile %}
+          <small>Профиль {{ row.source_profile }}{% if row.instance %} · исходный экземпляр {{ row.instance }}{% endif %}</small>
+          {% elif row.instance != "1" %}<small>Экземпляр {{ row.instance }}</small>{% endif %}
           {% if row.references %}<small>{{ row.references | join(", ") }}</small>{% endif %}
         </td>
         {% for side in (row.before, row.after) %}

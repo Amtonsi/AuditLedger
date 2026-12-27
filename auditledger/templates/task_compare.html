@@ -16,7 +16,7 @@
       <select name="{{ key }}" id="compare-{{ key }}" required>
         <option value="">Выберите запуск</option>
         {% for run in runs %}
-        <option value="{{ run.id }}"{% if run.id == selected %} selected{% endif %}>{{ run.name }} · {{ run.created_at.strftime("%d.%m.%Y %H:%M:%S %Z") }}</option>
+        <option value="{{ run.id }}" title="{{ run.id }}"{% if run.id == selected %} selected{% endif %}>{{ run.name }} · {{ run.created_at.strftime("%d.%m.%Y %H:%M:%S %Z") }} · {{ (run.id|string)[-8:] }}</option>
         {% endfor %}
       </select>
     </div>
@@ -49,10 +49,13 @@
     </tr>{% endfor %}</tbody>
   </table></div>
   {% if delta.node_count > 120 %}<p class="operations-note">Показаны первые 120 изменений.</p>{% endif %}
+  {% elif not delta.known[0] or not delta.known[1] or not delta.coverage_shared %}
+  <p>Нет общих адресов для сравнения статусов узлов.</p>
   {% else %}<p>В сопоставленных данных статусы узлов совпадают.</p>{% endif %}
 </section>
 <section class="panel">
   <h2>{{ "Изменения находок" if delta.managed else "Результаты OVAL" }}</h2>
+  {% if delta.windows_oval_comparison %}<p><a href="#windows-oval-title">Перейти к сверке сохранённых ответов Windows OVAL</a></p>{% endif %}
   {% if delta.paired or delta.findings %}
   <dl class="operations-metrics">
     {% for key in ("introduced", "resolved", "persistent", "inconclusive") %}
@@ -62,9 +65,14 @@
   <p class="operations-note">Сопоставлено пар отчётов · {{ delta.paired }}. Узлов в этих отчётах · {{ delta.compared_hosts }}.</p>
   {% if delta.findings %}<div class="scroll"><table>
     <thead><tr><th scope="col">Узел</th><th scope="col">Находка и версии</th><th scope="col">Результат и основание</th></tr></thead>
-    <tbody>{% for item in delta.findings[:120] %}<tr><td><code>{{ item.asset }}</code></td>
+    <tbody>{% for item in delta.findings[:120] %}<tr{% if item.source_profile %} class="operations-history"{% endif %}><td><code>{{ item.asset }}</code></td>
     <td>{{ item.title or item.id }}{% if item.references %}<br>{{ item.references | join(", ") }}{% endif %}
-      {% if item.before_version or item.after_version %}<br>{{ item.before_version or "—" }} → {{ item.after_version or "—" }}{% endif %}</td>
+      {% if item.before_version or item.after_version %}<br>{{ item.before_version or "—" }} → {{ item.after_version or "—" }}{% endif %}
+      {% if item.source_profile %}
+      {% set instance = item.source_instance or item.instance %}
+      {% if item.title and item.title != item.id %}<br><code>{{ item.id }}</code>{% endif %}
+      <small>Профиль {{ item.source_profile }}{% if instance %} · исходный экземпляр {{ instance }}{% endif %}</small>
+      {% endif %}</td>
     <td><span class="status {{ oval_labels[item.status][0] }}">{{ oval_labels[item.status][1] }}</span>
       <br>{{ item.reason }}
       {% if delta.managed and item.before_provenance %}<br><a href="/projects/{{ project.id }}/network/managed-inventory?report={{ item.before_provenance.id }}">Исходный снимок</a>{% endif %}
@@ -74,5 +82,24 @@
   {% else %}<p>В сохранённых данных нет сопоставимых пар снимков или отчётов.</p>{% endif %}
   {% if delta.skipped %}<p class="operations-note">Пар с отсутствующими или несопоставимыми данными · {{ delta.skipped }}.</p>{% endif %}
 </section>
+{% if delta.windows_oval_comparison %}
+<section class="panel" aria-labelledby="windows-oval-title">
+  <h2 id="windows-oval-title">Сверка сохранённых ответов Windows OVAL</h2>
+  <p class="operations-note">Стрелка → показывает число ответов в раннем и позднем запусках. Ответы Windows OVAL учитываются отдельно от БДУ и CVE.
+    Изменение ответа само по себе не подтверждает появление или устранение уязвимости.</p>
+  <div class="scroll" role="region" aria-labelledby="windows-oval-title" tabindex="0"><table class="coverage-table">
+    <thead><tr><th scope="col">Узел и профиль</th><th scope="col">Ответы</th><th scope="col">Сопоставлено</th>
+      <th scope="col">Изменилось</th><th scope="col">Без пары</th></tr></thead>
+    <tbody>{% for item in delta.windows_oval_comparison %}<tr>
+      <td><code>{{ item.asset }}</code><small>{{ item.profile or "Профиль не указан" }}</small></td>
+      <td>{{ item.before }} → {{ item.after }}</td>
+      <td>{{ item.matched }}<small>Иной ответ · {{ item.unresolved }}</small></td>
+      <td>{{ item.changed }}<small>true ↔ false · {{ item.opposite }}</small></td>
+      <td>{{ item.unpaired_before }} → {{ item.unpaired_after }}</td>
+    </tr>{% endfor %}</tbody>
+  </table></div>
+  <p class="operations-note">«Иной ответ» означает, что хотя бы один результат в паре отличается от true и false. Такие пары тоже могут измениться. Без пары остаются в том числе несовместимые и неоднозначные записи.</p>
+</section>
+{% endif %}
 {% endif %}
 {% endblock %}

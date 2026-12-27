@@ -27,7 +27,7 @@ fn invalid(message: impl Into<String>) -> AuthError {
 fn sha256(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
-fn profile_name(value: &str) -> bool {
+pub(crate) fn profile_name(value: &str) -> bool {
     (1..=63).contains(&value.len())
         && value
             .bytes()

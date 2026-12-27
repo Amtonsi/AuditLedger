@@ -136,6 +136,141 @@ class SummaryTests(TestCase):
                 path.write_text(json.dumps(report(system, profile)), encoding="utf-8")
         self.first = self.root / "windows7-part1.json"
 
+    def detailed_inputs(self):
+        for system in (7, 10):
+            for index in (1, 2):
+                doc = report(system, index)
+                doc["test_differences"] = {
+                    "totals": {"all_on_existing_files": 1},
+                    "examples": [{"id": "PRIVATE", "version": "1", "instance": "1", "reference": "false",
+                                  "python": "true", "rust": "true", "evidence": {"code": "all_on_existing_files"}}],
+                }
+                (self.root / f"windows{system}-part{index}.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    def test_details_reconcile_each_profile_each_direction_and_the_preceding_matrix(self):
+        self.detailed_inputs()
+        basic = summary.summarize(self.root)
+        self.assertNotIn("by_profile", basic)
+        output = self.root / "details.json"
+        summary.main(["--input", str(self.root), "--output", str(output), "--details"])
+        text = output.read_text(encoding="utf-8")
+        detail = json.loads(text)
+        self.assertNotIn("PRIVATE", text)
+        self.assertNotIn("sha256", text)
+        self.assertNotIn("b" * 64, text)
+        self.assertIs(detail["same_state_proven"], False)
+        self.assertEqual(set(detail["by_profile"]),
+                         {f"windows{system}-part{index}" for system in (7, 10) for index in (1, 2)})
+        self.assertEqual(detail["total"]["independent_snapshot"]["matrix"],
+                         basic["total"]["independent_snapshot"]["matrix"])
+        for multiplier, section in [(1, detail["by_profile"]["windows7-part1"]),
+                                    (2, detail["by_system"]["windows10"]), (4, detail["total"])]:
+            tests = section["same_facts"]["tests"]
+            self.assertEqual(tests["rows"], 9 * multiplier)
+            self.assertEqual(tests["matrix"]["false"]["true"], multiplier)
+            self.assertEqual(tests["difference_reasons"]["all_on_existing_files"], multiplier)
+            independent = section["independent_snapshot"]
+            self.assertEqual(independent["before_matrix"]["false"]["unknown"], 2 * multiplier)
+            self.assertEqual(independent["before_matrix"]["false"]["true"], 0)
+            self.assertEqual(independent["matrix"]["false"]["true"], multiplier)
+            self.assertEqual(independent["opposite_by_direction"]["true_to_false"]["inventory"], multiplier)
+            self.assertEqual(independent["opposite_by_direction"]["false_to_true"]["patch"], multiplier)
+            self.assertEqual(independent["difference_categories"]["boolean_to_unknown"], multiplier)
+            self.assertEqual(independent["difference_categories"]["opposite_boolean"], 2 * multiplier)
+            for view in (independent, tests, section["same_facts"]["definitions"]):
+                self.assertEqual(sum(view["difference_categories"].values()), view["different"])
+                self.assertEqual(sum(sum(row.values()) for row in view["matrix"].values()), view["rows"])
+        self.assertEqual(summary.summarize(self.root), basic)
+
+    def test_details_require_complete_comparisons_and_consistent_difference_samples(self):
+        self.detailed_inputs()
+        raw = json.loads(self.first.read_bytes())
+        for fault in ("missing_pair", "extra_pair", "missing_kind", "missing_reasons", "wrong_count",
+                      "unknown_reason", "wrong_direction", "duplicate_example", "missing_opposite",
+                      "missing_example", "missing_current_row", "missing_profile", "extra_profile"):
+            with self.subTest(fault=fault):
+                doc = deepcopy(raw)
+                reason = doc["test_differences"]
+                extra = self.root / "windows7-part3.json"
+                if fault == "missing_pair":
+                    del doc["comparisons"]["python_rust"]
+                elif fault == "extra_pair":
+                    doc["comparisons"]["second_copy"] = doc["comparisons"]["reference_rust"]
+                elif fault == "missing_kind":
+                    del doc["comparisons"]["reference_python"]["tests"]
+                elif fault == "missing_reasons":
+                    del reason["totals"]
+                elif fault == "wrong_count":
+                    reason["totals"]["all_on_existing_files"] = 2
+                elif fault == "unknown_reason":
+                    reason["totals"] = {"PRIVATE": 1}
+                elif fault == "wrong_direction":
+                    reason["examples"][0].update(reference="true", python="false", rust="false")
+                elif fault == "duplicate_example":
+                    reason["examples"].append(deepcopy(reason["examples"][0]))
+                elif fault == "missing_opposite":
+                    doc["independent_snapshot"]["history"]["opposite"].pop()
+                elif fault == "missing_example":
+                    reason["examples"].clear()
+                elif fault == "missing_current_row":
+                    doc["independent_snapshot"]["definitions"]["missing"] = 1
+                elif fault == "extra_profile":
+                    extra.write_text(json.dumps(raw), encoding="utf-8")
+                self.first.write_text(json.dumps(doc), encoding="utf-8")
+                if fault == "missing_profile":
+                    self.first.unlink()
+                with self.assertRaises(ValueError):
+                    summary.summarize(self.root, details=True)
+                extra.unlink(missing_ok=True)
+        with self.assertRaises(ValueError):
+            summary.summarize(self.root, unknown=True, details=True)
+
+    def test_all_result_transitions_have_one_category_without_counting_equal_states(self):
+        cells = Counter((left, right) for left in summary.RESULTS for right in summary.RESULTS)
+        self.assertEqual(summary.difference_categories(cells), {
+            "opposite_boolean": 2, "boolean_to_unknown": 2, "boolean_to_not_evaluated": 2,
+            "boolean_to_not_applicable": 2, "boolean_to_error": 2, "inconclusive_to_boolean": 8,
+            "different_inconclusive": 12,
+        })
+
+    def test_sample_identity_uses_both_version_and_instance(self):
+        self.detailed_inputs()
+        doc = json.loads(self.first.read_bytes())
+        for ref in ("reference_python", "reference_rust"):
+            doc["comparisons"][ref]["tests"] = comparison(["false"] * 2, ["true"] * 2)
+        doc["comparisons"]["python_rust"]["tests"] = comparison(["true"] * 2, ["true"] * 2)
+        doc["tests"] = 2
+        reasons = doc["test_differences"]
+        reasons["totals"]["all_on_existing_files"] = 2
+        examples = reasons["examples"]
+        examples.append(deepcopy(examples[0]))
+        with self.assertRaises(ValueError):
+            summary.part(doc, 1, "windows7", details=True)
+        for key in ("version", "instance"):
+            examples[1] = {**examples[0], key: "2"}
+            test = summary.part(doc, 1, "windows7", details=True)["same_facts"]["tests"]
+            self.assertEqual(test["different"], 2)
+
+    def test_sample_cannot_assign_the_only_eligible_transition_to_two_reasons(self):
+        self.detailed_inputs()
+        doc = json.loads(self.first.read_bytes())
+        expected = ["false"] + ["unknown"] * 25
+        actual = ["true"] * 26
+        for ref in ("reference_python", "reference_rust"):
+            doc["comparisons"][ref]["tests"] = comparison(expected, actual)
+        doc["comparisons"]["python_rust"]["tests"] = comparison(actual, actual)
+        doc["tests"] = len(expected)
+        reasons = doc["test_differences"]
+        reasons["totals"].update(unclassified=25)
+        example = reasons["examples"][0]
+        reasons["examples"] = [{**example, "instance": str(i + 1), "reference": expected[i], "evidence": None}
+                               for i in range(25)]
+        with self.assertRaises(ValueError):
+            summary.part(doc, 1, "windows7", details=True)
+        reasons["examples"][0] = example
+        data = summary.part(doc, 1, "windows7", details=True)
+        self.assertEqual(data["same_facts"]["tests"]["difference_reasons"], reasons["totals"])
+
     def test_write_public_counts_and_preserve_differences(self):
         output = self.root / "public.json"
         args = ["--input", str(self.root), "--output", str(output)]

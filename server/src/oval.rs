@@ -258,7 +258,7 @@ pub(crate) fn label(value: &str, length: usize) -> String {
         .collect()
 }
 
-fn positive(value: &str) -> bool {
+pub(crate) fn positive(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 18
         && !value.starts_with('0')

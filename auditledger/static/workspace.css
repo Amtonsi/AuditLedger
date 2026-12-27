@@ -139,6 +139,8 @@
 .operations-readonly { grid-template-columns: 1fr; }
 .operations-compare-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)) auto; gap: 12px; align-items: end; }
 .operations-compare-form label { display: block; margin-bottom: 6px; font-weight: 650; }
+.node-comparison th:last-child { min-width: 11rem; }
+.node-comparison td .status { overflow-wrap: normal; word-break: normal; }
 .operations-layout > .panel { margin: 0; }
 .operations-create { grid-column: 2; grid-row: 1 / span 2; }
 .operations-layout:has(.operations-create) { grid-template-rows: auto 1fr; }

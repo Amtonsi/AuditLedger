@@ -21,6 +21,7 @@
   thead { background: var(--report-graphite); color: #fff; }
   tbody tr:nth-child(even) { background: var(--report-stripe); }
   code { overflow-wrap: anywhere; }
+  tbody small { display: block; max-width: 44ch; overflow-wrap: anywhere; font-weight: 400; }
   .source { margin: .5rem 0; }
 </style>
 <main>
@@ -43,11 +44,17 @@
     </table></div>
   </section>{% endif %}
   <section aria-labelledby="finding-title"><h2 id="finding-title">Изменения находок</h2>
+    {% if delta.windows_oval_comparison %}<p><a href="#windows-oval-title">Перейти к сверке сохранённых ответов Windows OVAL</a></p>{% endif %}
     {% if delta.findings %}<div class="scroll" role="region" aria-labelledby="finding-title" tabindex="0"><table>
       <thead><tr><th scope="col">Узел</th><th scope="col">Находка и версии</th><th scope="col">Результат и основание</th><th scope="col">Источники</th></tr></thead>
       <tbody>{% for item in delta.findings %}<tr><td><code>{{ item.asset }}</code></td>
         <th scope="row">{{ item.references | join(', ') or item.id }}<br>{{ item.title or item.id }}<br>
-          {{ item.before_version or '—' }} → {{ item.after_version or '—' }}</th>
+          {{ item.before_version or '—' }} → {{ item.after_version or '—' }}
+          {% if item.source_profile %}
+          {% set instance = item.source_instance or item.instance %}
+          {% if item.references and item.title and item.title != item.id %}<br><code>{{ item.id }}</code>{% endif %}
+          <small>Профиль {{ item.source_profile }}{% if instance %} · исходный экземпляр {{ instance }}{% endif %}</small>
+          {% endif %}</th>
         <td><strong>{{ statuses[item.status][1] }}</strong><br>{{ item.reason }}</td>
         <td>{% for source in (item.before_provenance, item.after_provenance) %}
           {% if source %}<a href="#source-{{ source.id }}">{{ 'Ранний' if loop.first else 'Поздний' }}</a>{% else %}—{% endif %}{% if not loop.last %} → {% endif %}
@@ -55,6 +62,25 @@
     </table></div>{% else %}<p>{{ empty_findings }}</p>{% endif %}
     {% if delta.finding_count > delta.findings | length %}<p>Показано {{ delta.findings | length }} из {{ delta.finding_count }} изменений.</p>{% endif %}
   </section>
+  {% if delta.windows_oval_comparison %}
+  <section aria-labelledby="windows-oval-title">
+    <h2 id="windows-oval-title">Сверка сохранённых ответов Windows OVAL</h2>
+    <p>Стрелка → показывает число ответов в раннем и позднем запусках. Ответы Windows OVAL учитываются отдельно от БДУ и CVE.
+      Изменение ответа само по себе не подтверждает появление или устранение уязвимости.</p>
+    <div class="scroll" role="region" aria-labelledby="windows-oval-title" tabindex="0"><table>
+      <thead><tr><th scope="col">Узел и профиль</th><th scope="col">Ответы</th><th scope="col">Сопоставлено</th>
+        <th scope="col">Изменилось</th><th scope="col">Без пары</th></tr></thead>
+      <tbody>{% for item in delta.windows_oval_comparison %}<tr>
+        <th scope="row"><code>{{ item.asset }}</code><small>{{ item.profile or "Профиль не указан" }}</small></th>
+        <td>{{ item.before }} → {{ item.after }}</td>
+        <td>{{ item.matched }}<small>Иной ответ · {{ item.unresolved }}</small></td>
+        <td>{{ item.changed }}<small>true ↔ false · {{ item.opposite }}</small></td>
+        <td>{{ item.unpaired_before }} → {{ item.unpaired_after }}</td>
+      </tr>{% endfor %}</tbody>
+    </table></div>
+    <p>«Иной ответ» означает, что хотя бы один результат в паре отличается от true и false. Такие пары тоже могут измениться. Без пары остаются в том числе несовместимые и неоднозначные записи.</p>
+  </section>
+  {% endif %}
   {% if sources %}<section><h2>Происхождение данных</h2>
   {% for item in sources %}<details class="source" id="source-{{ item.id }}" open>
     <summary><code>{{ item.id }}</code>{% if item.captured_at %} · {{ item.captured_at }}{% endif %}</summary>

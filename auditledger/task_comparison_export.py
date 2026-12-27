@@ -83,7 +83,14 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
             versions = " → ".join(str(row.get(side + "_version") or "—") for side in ("before", "after"))
             ids = " → ".join((row.get(side + "_provenance") or {}).get("id", "—") for side in ("before", "after"))
             identification = ", ".join(row["references"]) or row["id"]
-            findings.append((row["asset"], f"{identification} · {row['title'] or row['id']} · {versions}",
+            finding = f"{identification} · {row['title'] or row['id']} · {versions}"
+            if profile := row.get("source_profile"):
+                if row["references"] and row["title"] and row["title"] != row["id"]:
+                    finding += f" · {row['id']}"
+                finding += f" · Профиль {profile}"
+                if instance := row.get("source_instance") or row.get("instance"):
+                    finding += f" · исходный экземпляр {instance}"
+            findings.append((row["asset"], finding,
                              f"{statuses[row['status']][1]} · {row['reason']}", ids))
         story.append(table(("Узел", "Находка и версии", "Результат и основание", "Идентификаторы источников"), findings,
                            (80, 132, 140, 144)))
@@ -91,6 +98,22 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
         story.append(paragraph(empty_findings))
     if delta["finding_count"] > len(delta["findings"]):
         story.append(paragraph(f"Показано {len(delta['findings'])} из {delta['finding_count']} изменений."))
+    if comparisons := delta.get("windows_oval_comparison"):
+        story.extend((Spacer(1, 9), paragraph("Сверка сохранённых ответов Windows OVAL"),
+                      paragraph("Стрелка → показывает число ответов в раннем и позднем запусках. "
+                                "Ответы Windows OVAL учитываются отдельно от БДУ и CVE. "
+                                "Изменение ответа само по себе не подтверждает появление или устранение уязвимости.")))
+        story.append(table(
+            ("Узел и профиль", "Ответы", "Сопоставлено", "Изменилось", "Без пары"),
+            [(f"{row['asset']} · {row['profile'] or 'Профиль не указан'}",
+              f"{row['before']} → {row['after']}",
+              f"{row['matched']} · Иной ответ · {row['unresolved']}",
+              f"{row['changed']} · true ↔ false · {row['opposite']}",
+              f"{row['unpaired_before']} → {row['unpaired_after']}") for row in comparisons],
+            (124, 82, 104, 104, 82)))
+        story.append(paragraph("«Иной ответ» означает, что хотя бы один результат в паре отличается от true и false. "
+                               "Такие пары тоже могут измениться. Без пары остаются в том числе несовместимые "
+                               "и неоднозначные записи."))
     if sources:
         story.extend((Spacer(1, 9), paragraph("Происхождение данных")))
         for item in sources:

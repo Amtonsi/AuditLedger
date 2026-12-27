@@ -1,3 +1,4 @@
+from hashlib import sha256
 from importlib import import_module
 from io import BytesIO
 from pathlib import Path
@@ -52,12 +53,75 @@ class CompareDefinitionsTests(TestCase):
         self.assertFalse(report["status_parity"])
         self.assertEqual(report["engine_definitions_missing_from_reference"], 1)
 
+    def test_full_positive_counts_include_unpaired_rows_and_non_reported_classes(self):
+        ref = results((1, "false"), (2, "true"), (3, "true"), (4, "false"), (5, "true"), (6, "error"))
+        actual = results((1, "false"), (2, "false"), (3, "true"), (4, "true"), (7, "true"), (8, "unknown"))
+        result = self.run_comparison(ref, actual)
+        self.assertEqual(result["all_positive_disagreements"], 4)
+        self.assertFalse(result["positive_parity"])
+        self.assertEqual(result["status_matches"], 2)
+        self.assertEqual(result["status_matches_boolean"], 2)
+        self.assertEqual(result["all_definition_results"], {
+            "rows": 8, "paired": 4, "different": 2, "unpaired": 4, "opposite_boolean": 2,
+            "reference_true": 3, "auditledger_true": 3, "true_overlap": 1,
+            "reference_only_true": 2, "auditledger_only_true": 2,
+            "missing_from_engine_by_result": {"true": 1, "error": 1},
+            "missing_from_reference_by_result": {"true": 1, "unknown": 1},
+        })
+        # The historical filtered counters still describe the one displayed row.
+        self.assertEqual(result["scanoval_true"], 0)
+        self.assertEqual(result["auditledger_true"], 0)
+
+    def test_distinct_versions_and_instances_are_never_paired_by_identifier(self):
+        base = results((1, "false"), (2, "true"))
+        for replacement in (b'version="2"', b'version="1" variable_instance="2"'):
+            with self.subTest(replacement=replacement):
+                other = base.replace(b'version="1" result="true"', replacement + b' result="true"')
+                report = self.run_comparison(base, other)
+                self.assertFalse(report["status_parity"])
+                self.assertEqual(report["all_positive_disagreements"], 2)
+                self.assertEqual(report["all_definition_results"]["rows"], 3)
+                self.assertEqual(report["all_definition_results"]["unpaired"], 2)
+                self.assertEqual(report["status_disagreements"], [])
+
+    def test_reference_fingerprint_describes_compared_bytes_even_if_path_is_replaced(self):
+        raw = results((1, "false")) + b"\n"
+        with TemporaryDirectory() as folder:
+            file = Path(folder) / "results.xml"
+            file.write_bytes(raw)
+
+            def replace_after_read(*args, **kwargs):
+                file.write_bytes(results((1, "true")))
+                return raw, {"results": [], "host": "fixture", "evaluation": {"facts_sha256": "1" * 64}}
+
+            with mock.patch.object(comparison.oval_evaluator, "evaluate", side_effect=replace_after_read):
+                report = comparison.compare(file, file, file)
+            self.assertEqual(report["reference_sha256"], sha256(raw).hexdigest())
+
     def test_matching_non_boolean_states_do_not_become_negative_results(self):
         raw = results((1, "false"), (2, "unknown"), (3, "not evaluated"))
         result = self.run_comparison(raw, raw)
         self.assertTrue(result["status_parity"])
         self.assertEqual(result["status_matches"], 3)
+        self.assertEqual(result["status_matches_boolean"], 1)
         self.assertEqual(result["scanoval_true"], 0)
+
+    def test_rejects_split_duplicate_or_malformed_definition_collections(self):
+        raw = results((1, "false"))
+        for xml in (raw.replace(b"</definitions>", b"</definitions><definitions/>"),
+                    raw.replace(b"</system>", b'<definitions xmlns=""><definition/></definitions></system>'),
+                    raw.replace(b"</results>", b'<system xmlns=""/></results>'),
+                    raw.replace(b"</definitions>", b'<definition xmlns=""/></definitions>'),
+                    raw.replace(b"</definitions>", b"<unexpected/></definitions>"),
+                    raw.replace(b"</results>", b"</results><results/>")):
+            with self.subTest(xml=xml):
+                with self.assertRaises(ValueError):
+                    comparison.indexed_results(BytesIO(xml))
+
+    def test_invalid_filtered_row_cannot_agree_with_an_absent_result(self):
+        raw = results((2, "false"))
+        with self.assertRaises(ValueError):
+            self.run_comparison(raw, raw, report_status=None)
 
     def test_rejects_empty_duplicate_and_malformed_results(self):
         for raw in (results(), results((1, "false"), (1, "true")), results((1, "no")),

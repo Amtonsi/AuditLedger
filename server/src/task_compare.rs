@@ -600,6 +600,7 @@ fn compare(
     Ok(json!({
         "same_scope":same_scope, "complete":complete,
         "known":[older.result["known"], newer.result["known"]], "received":[older.result["received"], newer.result["received"]],
+        "coverage_shared":left_states.keys().filter(|key| right_states.contains_key(*key)).count(),
         "node_count":nodes.len(), "nodes":nodes, "oval":counts, "findings":findings,
         "paired":paired, "compared_hosts":compared_hosts.len(), "skipped":skipped, "finding_count":finding_count,
     }))
@@ -828,7 +829,11 @@ fn windows_changes(before: Option<&Value>, after: Option<&Value>, same_scope: bo
                     || (first == "not_applicable" && second == "confirmed"))
             {
                 verdict = "inconclusive";
-                let key = if reversed { "chronology" } else { "same_snapshot" };
+                let key = if reversed {
+                    "chronology"
+                } else {
+                    "same_snapshot"
+                };
                 reason = crate::reports::comparison_reasons()[key]
                     .as_str()
                     .unwrap_or("")
@@ -997,6 +1002,39 @@ fn inventory_states(result: &Value) -> BTreeMap<String, String> {
     states
 }
 
+fn windows_oval_summary(
+    asset: &str,
+    before: Option<&Value>,
+    after: Option<&Value>,
+    same_scope: bool,
+) -> Vec<Value> {
+    fn stored(snapshot: Option<&Value>) -> Option<&Value> {
+        snapshot
+            .filter(|s| s["platform"] == "windows")
+            .and_then(|s| s["report"].get("windows_oval"))
+            .filter(|v| v.is_object())
+    }
+    let first = stored(before);
+    let second = stored(after);
+    if first.is_none() && second.is_none() {
+        return Vec::new();
+    }
+    let comparable = same_scope
+        && before.zip(after).is_some_and(|(a, b)| {
+            let id = snapshot_identity(a);
+            !id.0.is_empty()
+                && id == snapshot_identity(b)
+                && first.is_some_and(|report| crate::oval_compare::host_matches(report, &id.0))
+                && second.is_some_and(|report| crate::oval_compare::host_matches(report, &id.0))
+        });
+    crate::oval_compare::recorded_summary(
+        asset,
+        first.unwrap_or(&Value::Null),
+        second.unwrap_or(&Value::Null),
+        comparable,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn append_managed_pair(
     asset: &str,
@@ -1007,6 +1045,7 @@ fn append_managed_pair(
     right: &BTreeMap<String, String>,
     same_scope: bool,
     findings: &mut Vec<Value>,
+    recorded: &mut Vec<Value>,
     compared_hosts: &mut BTreeSet<String>,
     skipped: &mut usize,
 ) {
@@ -1017,8 +1056,14 @@ fn append_managed_pair(
     if let Some(snapshot) = b.as_mut() {
         snapshot["status"] = json!(right.get(asset));
     }
+    let comparable_scope = same_scope || same_snapshot(a.as_ref(), b.as_ref());
+    recorded.extend(windows_oval_summary(
+        asset,
+        a.as_ref(),
+        b.as_ref(),
+        comparable_scope,
+    ));
     if matches!((&a, &b), (Some(first), Some(second)) if first["platform"] == second["platform"]) {
-        let comparable_scope = same_scope || same_snapshot(a.as_ref(), b.as_ref());
         compared_hosts.insert(asset.to_string());
         if a.as_ref().unwrap()["platform"] == "windows" {
             findings.extend(windows_changes(a.as_ref(), b.as_ref(), comparable_scope));
@@ -1073,6 +1118,7 @@ fn compare_managed(
     let mut pair = BTreeMap::<String, Value>::new();
     let mut current_asset: Option<String> = None;
     let mut findings = Vec::new();
+    let mut recorded = Vec::new();
     let mut compared_hosts = BTreeSet::new();
     let mut skipped = 0usize;
     while let Some(row) = rows.next()? {
@@ -1090,6 +1136,7 @@ fn compare_managed(
                 &right,
                 same_scope,
                 &mut findings,
+                &mut recorded,
                 &mut compared_hosts,
                 &mut skipped,
             );
@@ -1124,6 +1171,7 @@ fn compare_managed(
             &right,
             same_scope,
             &mut findings,
+            &mut recorded,
             &mut compared_hosts,
             &mut skipped,
         );
@@ -1150,6 +1198,8 @@ fn compare_managed(
         "managed":true, "same_scope":same_scope, "complete":complete,
         "known":[first["discovered"], second["discovered"]], "received":[first["received"], second["received"]],
         "paired":compared_hosts.len(), "compared_hosts":compared_hosts.len(), "skipped":skipped,
+        "windows_oval_comparison":recorded,
+        "coverage_shared":left.keys().filter(|key| right.contains_key(*key)).count(),
         "node_count":nodes.len(), "nodes":nodes, "oval":counts, "finding_count":finding_count, "findings":findings,
     }))
 }
@@ -1237,6 +1287,7 @@ mod tests {
             })),
         ).unwrap();
         assert!(page.contains("01.02.2026 03:04:05 UTC"), "{page}");
+        assert!(page.contains("UTC · one</option>") && page.contains("UTC · two</option>"));
     }
 
     fn run(id: &str, task_id: &str, offset: i64, managed: bool) -> SavedRun {
@@ -1389,6 +1440,169 @@ mod tests {
         })
     }
 
+    fn recorded_snapshot(answer: &str) -> Value {
+        let mut snap = snapshot("fixture", Value::Null);
+        snap["report"]["windows_oval"] = json!({
+            "evaluation":{"mode":"windows-recorded", "parts":[
+                {"profile":"alpha","rules_sha256":"a".repeat(64)},
+                {"profile":"beta","rules_sha256":"b".repeat(64)}]},
+            "results":[{"id":"oval:fixture:def:1","source_profile":"alpha","instance":"1",
+                "version":"1","source_instance":"1","result":answer,"title":"private title"},
+                {"id":"oval:fixture:def:1","source_profile":"beta","instance":"2",
+                "version":"1","source_instance":"1","result":"unknown"}],
+            "policy_results":[{"id":"oval:fixture:def:2","source_profile":"alpha","class":"patch",
+                "instance":"1","source_instance":"1","version":"1","result":"error"}],
+        });
+        snap
+    }
+
+    #[test]
+    fn recorded_windows_summary_checks_inner_names_against_each_parent() {
+        let mut a = recorded_snapshot("true");
+        let mut b = recorded_snapshot("false");
+        for (left, right) in [
+            (json!("SYSTEM.test."), json!("other")),
+            (json!("other"), json!("other")),
+            (Value::Null, json!("system.test")),
+            (json!(""), json!("system.test")),
+            (json!(123), json!("system.test")),
+        ] {
+            a["report"]["windows_oval"]["host"] = left;
+            b["report"]["windows_oval"]["host"] = right;
+            for row in windows_oval_summary("fixture", Some(&a), Some(&b), true) {
+                assert_eq!(row["matched"], 0);
+                assert_eq!(row["opposite"], 0);
+                assert_eq!(row["unpaired_before"], row["before"]);
+                assert_eq!(row["unpaired_after"], row["after"]);
+            }
+        }
+        a["report"]["windows_oval"]["host"] = json!("SYSTEM.TEST.");
+        assert_eq!(
+            windows_oval_summary("fixture", Some(&a), Some(&b), true)[0]["opposite"],
+            1
+        );
+    }
+
+    #[test]
+    fn recorded_windows_summary_has_no_effect_on_vulnerability_counts() {
+        let asset = "192.0.2.50";
+        let a = recorded_snapshot("true");
+        let mut b = recorded_snapshot("false");
+        b["report"]["host"] = json!("SYSTEM.test.");
+        let report = &mut b["report"]["windows_oval"];
+        report["results"][0]["instance"] = json!("2");
+        report["results"][1]["instance"] = json!("1");
+        report["policy_results"][0]["result"] = json!("true");
+        let expected = vec![
+            json!({"asset":asset, "profile":"alpha", "before":2,"after":2, "matched":2,
+                   "changed":2,"opposite":1, "unresolved":1, "unpaired_before":0, "unpaired_after":0}),
+            json!({"asset":asset, "profile":"beta","before":1,"after":1, "matched":1,
+                   "changed":0,"opposite":0, "unresolved":1, "unpaired_before":0, "unpaired_after":0}),
+        ];
+        let run = |id: &str| SavedRun {
+            id: id.into(),
+            task_id: "task".into(),
+            name: String::new(),
+            created_at: Utc::now(),
+            payload: json!({}),
+            result: json!({}),
+        };
+        let pair = BTreeMap::from([("a".into(), a), ("b".into(), b)]);
+        let (mut findings, mut answers, mut compared, mut skipped) =
+            (Vec::new(), Vec::new(), BTreeSet::new(), 0);
+        append_managed_pair(
+            asset,
+            &pair,
+            &run("a"),
+            &run("b"),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            true,
+            &mut findings,
+            &mut answers,
+            &mut compared,
+            &mut skipped,
+        );
+        assert_eq!(answers, expected);
+        assert_eq!((compared.len(), skipped, findings.len()), (1, 0, 0));
+    }
+
+    #[test]
+    fn recorded_windows_summary_keeps_inconsistent_or_incomplete_rows_unpaired() {
+        let a = recorded_snapshot("true");
+        let summary = |b: &Value| windows_oval_summary("sample", Some(&a), Some(b), true);
+        for (field, value) in [
+            ("version", json!("2")),
+            ("version", json!(1)),
+            ("class", json!("inventory")),
+            ("source_instance", json!("2")),
+            ("source_instance", json!(0)),
+            ("source_profile", Value::Null),
+            ("result", json!(true)),
+            ("id", json!("?")),
+        ] {
+            let mut b = a.clone();
+            b["report"]["windows_oval"]["results"][0][field] = value;
+            let rows = summary(&b);
+            assert_eq!(
+                rows.iter()
+                    .map(|r| r["matched"].as_u64().unwrap())
+                    .sum::<u64>(),
+                2,
+                "{field}"
+            );
+        }
+        let mut b = a.clone();
+        let report = &mut b["report"]["windows_oval"];
+        let mut duplicate = report["results"][0].clone();
+        duplicate["class"] = json!("patch");
+        report["policy_results"]
+            .as_array_mut()
+            .unwrap()
+            .push(duplicate);
+        let rows = summary(&b);
+        assert_eq!(rows[0]["matched"], 1);
+        assert_eq!(rows[0]["unpaired_before"], 1);
+        assert_eq!(rows[0]["unpaired_after"], 2);
+        for value in [json!(2), json!("3"), json!(false), Value::Null] {
+            let mut b = a.clone();
+            b["report"]["windows_oval"]["total"] = value;
+            assert!(summary(&b).iter().all(|r| r["matched"] == 0));
+        }
+        let mut b = a.clone();
+        b["report"]["host"] = json!("other");
+        assert!(summary(&b).iter().all(|r| r["matched"] == 0));
+        assert!(
+            windows_oval_summary("sample", Some(&a), Some(&a), false)
+                .iter()
+                .all(|r| r["matched"] == 0)
+        );
+        assert_eq!(
+            windows_oval_summary("sample", None, Some(&a), true)[0]["unpaired_after"],
+            2
+        );
+        assert!(windows_oval_summary("sample", None, None, true).is_empty());
+    }
+
+    #[test]
+    fn recorded_windows_summary_verifies_catalogs_independently() {
+        let mut a = recorded_snapshot("true");
+        let part = &mut a["report"]["windows_oval"]["evaluation"]["parts"][0];
+        part["results_sha256"] = json!("c".repeat(64));
+        let mut b = a.clone();
+        b["report"]["windows_oval"]["results"][0]["result"] = json!("false");
+        let summary = |b: &Value| windows_oval_summary("sample", Some(&a), Some(b), true);
+        let rows = summary(&b);
+        assert_eq!(rows[0]["matched"], 1);
+        assert_eq!(rows[0]["opposite"], 0);
+        assert_eq!(rows[1]["matched"], 1);
+        b["report"]["windows_oval"]["evaluation"]["parts"][0]["rules_sha256"] =
+            json!("d".repeat(64));
+        let rows = summary(&b);
+        assert_eq!(rows[0]["matched"], 0);
+        assert_eq!(rows[1]["matched"], 1);
+    }
+
     #[test]
     fn reassessment_changes_require_an_independent_snapshot() {
         let root = "00000000-0000-0000-0000-00000000000a";
@@ -1425,7 +1639,11 @@ mod tests {
             assert_eq!(changes(&second, &original, true)[0]["status"], "introduced");
             second["origin_snapshot_id"] = json!(root.to_ascii_uppercase());
             let third = make("00000000-0000-0000-0000-00000000000c", Some(root), true);
-            for (a, b) in [(&original, &second), (&second, &original), (&second, &third)] {
+            for (a, b) in [
+                (&original, &second),
+                (&second, &original),
+                (&second, &third),
+            ] {
                 let rows = changes(a, b, true);
                 assert_eq!(rows.len(), 1);
                 assert_eq!(rows[0]["status"], "inconclusive");
@@ -1664,6 +1882,13 @@ mod tests {
                  VALUES ('task',$1::text::uuid,$2::text::uuid,$3::text::uuid,'completed',$4,$5,now()+make_interval(secs=>$6),now()) RETURNING id::text",
                 &[&project, &managed_task, &account, &payload, &result, &(offset as f64 + 2.0)]).unwrap().get(0);
             let mut report = json!({"host":"system.test", "audit":{"catalogs":{"cve":{"content_sha256":"1".repeat(64)}}}});
+            let answer = if offset == 0 { "false" } else { "true" };
+            report["windows_oval"] = recorded_snapshot(answer)["report"]["windows_oval"].take();
+            if offset == 1 {
+                let rows = &mut report["windows_oval"]["results"];
+                rows[0]["instance"] = json!("2");
+                rows[1]["instance"] = json!("1");
+            }
             if offset == 0 {
                 report["audit"]["vulnerability_matches"] = json!([finding]);
             } else {
@@ -1763,6 +1988,13 @@ mod tests {
                 body.contains("Записана исправленная версия") && body.contains("Устранено"),
                 "{body}"
             );
+            let stored_answers = |html: &str| {
+                assert!(html.contains("Сверка сохранённых ответов Windows OVAL"));
+                assert!(html.contains("true ↔ false · 1"));
+                assert!(html.contains("alpha") && html.contains("beta"));
+                assert!(!html.contains("private title"));
+            };
+            stored_answers(&body);
             for (snapshot, _) in &snapshots {
                 assert!(
                     body.contains(snapshot),
@@ -1817,6 +2049,7 @@ mod tests {
                 body.contains("192.0.2.2") && body.contains("Изменения покрытия"),
                 "{body}"
             );
+            assert!(!body.contains("windows-oval-title"));
             for format in ["html", "pdf"] {
                 let response = app
                     .clone()
@@ -1841,6 +2074,7 @@ mod tests {
                     assert!(data.starts_with(b"%PDF-"));
                 } else {
                     let html = String::from_utf8(data.to_vec()).unwrap();
+                    stored_answers(&html);
                     for (snapshot, digest) in &snapshots {
                         assert!(html.contains(snapshot) && html.contains(digest), "{html}");
                     }

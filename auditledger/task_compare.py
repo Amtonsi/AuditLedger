@@ -71,6 +71,7 @@ def compare(db, project_id, older, newer):
     a, b = node_states(first), node_states(second)
     complete = len(a) == first.get("known") and len(b) == second.get("known")
     addresses = set(a) & set(b)
+    shared = len(addresses)
     if same_scope and complete:
         addresses.update(a)
         addresses.update(b)
@@ -134,7 +135,7 @@ def compare(db, project_id, older, newer):
     findings.sort(key=lambda item: item["status"] == "inconclusive")
     return {"same_scope": same_scope, "complete": complete, "known": (first.get("known"), second.get("known")),
             "received": (first.get("received"), second.get("received")),
-            "node_count": len(nodes), "nodes": nodes, "oval": dict(counts), "findings": findings,
+            "coverage_shared": shared, "node_count": len(nodes), "nodes": nodes, "oval": dict(counts), "findings": findings,
             "paired": paired, "compared_hosts": len(compared_hosts), "skipped": skipped,
             "finding_count": sum(counts[key] for key in ("introduced", "resolved", "inconclusive"))}
 
@@ -313,12 +314,31 @@ def inventory_states(result):
     return rows
 
 
+def windows_oval_summary(asset, before, after, *, same_scope):
+    def stored(snapshot):
+        if snapshot and snapshot.get("platform") == "windows":
+            report = snapshot["report"].get("windows_oval")
+            if isinstance(report, dict):
+                return report
+        return {}
+
+    a, b = stored(before), stored(after)
+    if not a and not b:
+        return []
+    comparable = bool(a and b and same_scope and identity(before)[0] and identity(before) == identity(after))
+    if comparable:
+        host = identity(before)[0]
+        comparable = oval_compare.host_matches(a, host) and oval_compare.host_matches(b, host)
+    return [{"asset": asset, **row} for row in oval_compare.recorded_summary(a, b, comparable=comparable)]
+
+
 def compare_managed(db, project_id, older, newer):
     first, second = (run["result"]["managed_inventory"] for run in (older, newer))
     left, right = inventory_states(first), inventory_states(second)
     same_scope = scope_key(older["payload"]) is not None and scope_key(older["payload"]) == scope_key(newer["payload"])
     complete = not any(run.get("window_closed") or run.get("checked") != run.get("scheduled") for run in (first, second))
     findings, compared_hosts = [], set()
+    recorded = []
     skipped = 0
     with db.cursor(name="task_comparison_snapshots") as cursor:
         cursor.itersize = 2
@@ -334,10 +354,12 @@ def compare_managed(db, project_id, older, newer):
                 a["status"] = left.get(asset)
             if b:
                 b["status"] = right.get(asset)
+            comparable_scope = same_scope or same_snapshot(a, b)
+            recorded.extend(windows_oval_summary(asset, a, b, same_scope=comparable_scope))
             if a and b and a["platform"] == b["platform"]:
                 compared_hosts.add(asset)
                 changes = windows_changes if a["platform"] == "windows" else linux_changes
-                findings.extend(changes(a, b, same_scope=same_scope or same_snapshot(a, b)))
+                findings.extend(changes(a, b, same_scope=comparable_scope))
             else:
                 skipped += 1
                 for existing, missing_before in ((a, False), (b, True)):
@@ -355,5 +377,7 @@ def compare_managed(db, project_id, older, newer):
             "known": (first.get("discovered"), second.get("discovered")),
             "received": (first.get("received"), second.get("received")),
             "paired": len(compared_hosts), "compared_hosts": len(compared_hosts), "skipped": skipped,
+            "coverage_shared": len(left.keys() & right.keys()),
             "node_count": len(nodes), "nodes": nodes, "oval": dict(counts),
+            "windows_oval_comparison": recorded,
             "finding_count": len(findings), "findings": findings}

@@ -1,0 +1,147 @@
+"""Comparison pages and exports must identify the original OVAL instance."""
+from datetime import datetime, timezone
+from html import escape
+import unittest
+from unittest.mock import patch
+
+from jinja2 import Environment, PackageLoader, select_autoescape
+from reportlab.platypus import Paragraph
+
+from auditledger import oval, oval_compare, task_compare, task_comparison_export
+
+
+def comparison_row(profile, instance):
+    def report(display, result):
+        return {"results": [{"id": "oval:fixture:def:1", "version": "2", "instance": display,
+                             "title": "Пример", "references": ["CVE-2099-0017"], "result": result,
+                             "source_profile": profile, "source_instance": instance}],
+                "evaluation": {"parts": [{"profile": profile, "rules_sha256": "a" * 64}]}}
+
+    rows, _ = oval_compare.compare(report("41", "false"), report("73", "true"))
+    return rows[0]
+
+
+def pages(row, *, windows=None, unpaired=False, coverage=None):
+    env = Environment(loader=PackageLoader("auditledger"), autoescape=select_autoescape())
+    env.globals.update(url_for=lambda route, path: "/static" + path,
+                       report_encryption_required=lambda: False, report_encryption_available=lambda: False)
+    project = {"id": "fixture", "name": "Пример", "training": False}
+    run = {"name": "Проверка", "created_at": datetime(2026, 12, 1, tzinfo=timezone.utc),
+           "asset": "192.0.2.15", "platform": "windows", "report": {}, "source_name": "Тест", "input_sha256": "a" * 64}
+    old, new = dict(run, id="old"), dict(run, id="new")
+    node = env.get_template("node_reports_compare.html").render(
+        request={"url": {"path": "/projects/fixture/network/node-reports/compare"}}, project=project,
+        project_id=project["id"], baseline=old, current=new, rows=[row], pages=1, counts={row["status"]: 1},
+        statuses=oval_compare.LABELS, reasons=oval_compare.REASONS, result_labels=oval.RESULT_LABELS)
+    finding = dict(row, asset=run["asset"], before_version="2", after_version="2")
+    delta = {"paired": 1, "skipped": 0, "managed": False, "known": [1, 1], "received": [1, 1],
+             "same_scope": True, "complete": True, "findings": [finding], "nodes": [], "node_count": 0,
+             "compared_hosts": 1, "finding_count": 1, "oval": {row["status"]: 1}}
+    if windows is not None:
+        delta.update(managed=True, windows_oval_comparison=windows)
+    if unpaired:
+        delta.update(paired=0, compared_hosts=0, skipped=1, findings=[], finding_count=0, oval={})
+    if coverage is not None:
+        delta.update(coverage)
+    task = env.get_template("task_compare.html").render(
+        request={"url": {"path": "/projects/fixture/tasks/compare"}}, project=project, runs=[old, new],
+        baseline=old["id"], current=new["id"], delta=delta, oval_labels=oval_compare.LABELS)
+    html = task_comparison_export.render(delta, old, new, "html")
+    with patch.object(task_comparison_export, "Paragraph", wraps=Paragraph) as paragraph:
+        pdf = task_comparison_export.render(delta, old, new, "pdf")
+    return {"node": node, "task": task, "html": html,
+            "pdf_text": "\n".join(call.args[0] for call in paragraph.call_args_list)}, pdf
+
+
+class ComparisonDisplayTests(unittest.TestCase):
+    def test_coverage_needs_common_nodes_and_zero_counts_are_not_callable(self):
+        row = comparison_row("alpha", "1")
+        for same, known, common in ((True, [0, 0], 0), (False, [1, 1], 0), (True, [2, 2], 2)):
+            with self.subTest(same=same, known=known, common=common):
+                outputs, _ = pages(row, unpaired=True, coverage={
+                    "same_scope": same, "known": known, "received": [0, 0], "coverage_shared": common,
+                })
+                self.assertEqual("статусы узлов совпадают" in outputs["task"], bool(common))
+                self.assertEqual("Нет общих адресов" in outputs["task"], not common)
+                self.assertNotIn("built-in method", outputs["node"])
+                self.assertNotIn("status=clear", outputs["node"])
+        outputs, _ = pages(dict(row, status="clear"))
+        self.assertIn("status=clear", outputs["node"])
+
+    def test_run_labels_distinguish_identical_times_and_names(self):
+        outputs, _ = pages(comparison_row("alpha", "1"))
+        for run_id in ("old", "new"):
+            self.assertEqual(outputs["task"].count(f"· {run_id}</option>"), 2)
+
+    def test_windows_answers_are_separate_and_preserve_all_counts(self):
+        record = {"asset": "192.0.2.27", "profile": "test<&>", "before": 103, "after": 105,
+                  "matched": 90, "changed": 17, "opposite": 4, "unresolved": 36,
+                  "unpaired_before": 13, "unpaired_after": 15}
+        outputs, _ = pages(comparison_row("alpha", "1"), windows=[record, dict(record, profile="")])
+        for kind in ("task", "html", "pdf_text"):
+            with self.subTest(kind=kind):
+                text = outputs[kind]
+                self.assertEqual(text.count("Сверка сохранённых ответов Windows OVAL"), 1)
+                separator = " · " if kind == "pdf_text" else "<small>"
+                for value in ("192.0.2.27", "test&lt;&amp;&gt;", "Профиль не указан", "103 → 105",
+                              f"90{separator}Иной ответ · 36", f"17{separator}true ↔ false · 4", "13 → 15"):
+                    self.assertIn(value, text)
+                self.assertNotIn(record["profile"], text)
+
+    def test_empty_windows_table_is_hidden(self):
+        outputs, _ = pages(comparison_row("alpha", "1"), windows=[])
+        for text in outputs.values():
+            self.assertNotIn("Сверка сохранённых ответов Windows OVAL", text)
+
+    def test_unpaired_windows_answers_are_visible_without_any_findings(self):
+        row = comparison_row("alpha", "1")
+        before = {"platform": "windows", "report": {"windows_oval": {"results": [row["before"]]}}}
+        windows = task_compare.windows_oval_summary("192.0.2.27", before, None, same_scope=True)
+        outputs, _ = pages(row, windows=windows, unpaired=True)
+        for kind in ("task", "html", "pdf_text"):
+            with self.subTest(kind=kind):
+                text = outputs[kind]
+                self.assertIn("Сверка сохранённых ответов Windows OVAL", text)
+                self.assertIn("alpha", text)
+                self.assertEqual(text.count("1 → 0"), 2)
+                self.assertNotIn(row["id"], text)
+                if kind != "pdf_text":
+                    self.assertIn('href="#windows-oval-title"', text)
+                    self.assertEqual(text.count('id="windows-oval-title"'), 1)
+
+    def test_original_instance_including_one_is_visible_despite_display_renumbering(self):
+        profile = "p" * 63
+        for instance in ("1", "812345678901234567"):
+            row = comparison_row(profile, instance)
+            outputs, pdf = pages(row)
+            self.assertTrue(pdf.startswith(b"%PDF-"))
+            for kind, text in outputs.items():
+                with self.subTest(kind=kind, instance=instance):
+                    self.assertIn(f"Профиль {profile} · исходный экземпляр {instance}", text)
+                    self.assertIn("oval:fixture:def:1", text)
+                    self.assertNotIn("экземпляр 41", text)
+                    self.assertNotIn("экземпляр 73", text)
+
+    def test_single_report_uses_source_instance_and_escapes_text(self):
+        original = comparison_row("alpha", "7")["after"]
+        profile = "beta<&>profile"
+        row = dict(original, source_profile=profile, status="inconclusive", reason="missing")
+        outputs, _ = pages(row)
+        for kind in ("task", "html", "pdf_text"):
+            with self.subTest(kind=kind):
+                text = outputs[kind]
+                self.assertIn(f"Профиль {escape(profile)} · исходный экземпляр 7", text)
+                self.assertNotIn(profile, text)
+                self.assertNotIn("экземпляр 73", text)
+
+    def test_without_profile_preserves_legacy_node_numbering(self):
+        row = comparison_row("alpha", "1")
+        del row["source_profile"]
+        for instance in ("1", "3"):
+            outputs, _ = pages(dict(row, instance=instance))
+            self.assertEqual("Экземпляр " + instance in outputs["node"], instance != "1")
+            for kind, text in outputs.items():
+                with self.subTest(kind=kind, instance=instance):
+                    self.assertNotIn("исходный экземпляр", text)
+                    self.assertNotIn("Профиль ", text)
+                    self.assertNotIn("Сверка сохранённых ответов Windows OVAL", text)

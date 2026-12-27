@@ -99,6 +99,19 @@ fn timestamp_seconds(value: &Value) -> String {
         .unwrap_or_else(|_| crate::templates::isoformat(value, true))
 }
 
+// The shared PDF renderer wraps by character count. Long unbroken profile
+// names with wide letters can otherwise extend into the neighbouring column.
+fn pdf_profile(profile: &str) -> String {
+    let mut text = String::new();
+    for (index, letter) in profile.chars().enumerate() {
+        if index > 0 && index % 14 == 0 {
+            text.push('\n');
+        }
+        text.push(letter);
+    }
+    text
+}
+
 fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
     let delta = &context["delta"];
     let older = &context["older"];
@@ -184,24 +197,32 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
                     .filter_map(Value::as_str)
                     .collect::<Vec<_>>()
                     .join(", ");
+                let id = row["id"].as_str().unwrap_or("");
+                let title = row["title"].as_str().unwrap_or(id);
                 let identification = if references.is_empty() {
-                    row["id"].as_str().unwrap_or("")
+                    id
                 } else {
-                    &references
+                    references.as_str()
                 };
                 let versions = format!(
                     "{} → {}",
                     dash(&row["before_version"]),
                     dash(&row["after_version"])
                 );
-                let finding = format!(
-                    "{}\n{}\n{}",
-                    identification,
-                    row["title"]
-                        .as_str()
-                        .unwrap_or_else(|| row["id"].as_str().unwrap_or("")),
-                    versions
-                );
+                let mut finding = format!("{identification}\n{title}\n{versions}");
+                if let Some(profile) = row["source_profile"].as_str().filter(|s| !s.is_empty()) {
+                    if identification != id && title != id {
+                        finding.push_str(&format!("\n{id}"));
+                    }
+                    finding.push_str(&format!("\nПрофиль {}", pdf_profile(profile)));
+                    if let Some(instance) = ["source_instance", "instance"]
+                        .iter()
+                        .filter_map(|key| row[*key].as_str())
+                        .find(|s| !s.is_empty())
+                    {
+                        finding.push_str(&format!("\nИсходный экземпляр {instance}"));
+                    }
+                }
                 let result = format!(
                     "{}\n{}",
                     context["statuses"][row["status"].as_str().unwrap_or("")][1]
@@ -246,6 +267,50 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
             findings.len(),
             delta["finding_count"].as_u64().unwrap_or(0)
         )));
+    }
+    if let Some(comparisons) = delta["windows_oval_comparison"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+    {
+        items.push(TextPdfItem::Section(
+            "Сверка сохранённых ответов Windows OVAL".into(),
+        ));
+        items.push(TextPdfItem::Text(
+            "Стрелка → показывает число ответов в раннем и позднем запусках. Ответы Windows OVAL учитываются отдельно от БДУ и CVE. Изменение ответа само по себе не подтверждает появление или устранение уязвимости.".into(),
+        ));
+        items.push(TextPdfItem::Table {
+            columns: [
+                "Узел и профиль",
+                "Ответы",
+                "Сопоставлено",
+                "Изменилось",
+                "Без пары",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            rows: comparisons
+                .iter()
+                .map(|row| {
+                    let profile = row["profile"]
+                        .as_str()
+                        .filter(|name| !name.is_empty())
+                        .map(pdf_profile)
+                        .unwrap_or_else(|| "Профиль не указан".to_owned());
+                    vec![
+                        format!("{}\n{profile}", dash(&row["asset"])),
+                        format!("{} → {}", row["before"], row["after"]),
+                        format!("{}\nИной ответ · {}", row["matched"], row["unresolved"]),
+                        format!("{}\ntrue ↔ false · {}", row["changed"], row["opposite"]),
+                        format!("{} → {}", row["unpaired_before"], row["unpaired_after"]),
+                    ]
+                })
+                .collect(),
+            widths: vec![124.0, 82.0, 104.0, 104.0, 82.0],
+        });
+        items.push(TextPdfItem::Text(
+            "«Иной ответ» означает, что хотя бы один результат в паре отличается от true и false. Такие пары тоже могут измениться. Без пары остаются в том числе несовместимые и неоднозначные записи.".into(),
+        ));
     }
     let sources = context["sources"].as_array().cloned().unwrap_or_default();
     if !sources.is_empty() {
@@ -307,6 +372,60 @@ mod tests {
     }
 
     #[test]
+    fn saved_oval_origins_and_windows_answers_are_distinct_from_findings() {
+        let old = run("old", "Ранний");
+        let new = run("new", "Поздний");
+        let profile = "w".repeat(63);
+        let delta = json!({
+            "managed":true, "same_scope":true, "complete":true, "paired":1, "skipped":0,
+            "finding_count":2, "oval":{"introduced":1, "inconclusive":1}, "nodes":[],
+            "findings":[
+                {"asset":"192.0.2.10", "id":"oval:fixture:def:1", "references":["CVE-2099-0001"], "title":"Пример",
+                 "status":"introduced", "source_profile":"alpha", "instance":"1"},
+                {"asset":"192.0.2.10", "id":"oval:fixture:def:2", "references":[],
+                 "status":"inconclusive", "source_profile":"<beta>", "instance":"73", "source_instance":"7"}
+            ],
+            "windows_oval_comparison":[
+                {"asset":"192.0.2.10", "profile":profile, "before":103, "after":105, "matched":90,
+                 "changed":17, "opposite":4, "unresolved":36, "unpaired_before":13, "unpaired_after":15},
+                {"asset":"192.0.2.11", "profile":"", "before":0, "after":1, "matched":0,
+                 "changed":0, "opposite":0, "unresolved":0, "unpaired_before":0, "unpaired_after":1}
+            ]
+        });
+        let html = String::from_utf8(render(&delta, &old, &new, "html").unwrap().0).unwrap();
+        assert!(html.contains("Профиль alpha · исходный экземпляр 1"));
+        assert!(html.contains("oval:fixture:def:1"));
+        assert!(html.contains("Профиль &lt;beta&gt; · исходный экземпляр 7"));
+        assert!(html.contains("Сверка сохранённых ответов Windows OVAL"));
+        assert!(html.contains("true ↔ false · 4"));
+        assert!(!html.contains("экземпляр 73"));
+        let data = context(&delta, &old, &new).unwrap();
+        let items = pdf_items(&data);
+        let tables = items
+            .iter()
+            .filter_map(|item| match item {
+                TextPdfItem::Table { rows, .. } => Some(rows),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tables.len(), 2);
+        assert!(tables[0][0][1].contains("oval:fixture:def:1"));
+        assert!(tables[0][0][1].contains("Профиль alpha\nИсходный экземпляр 1"));
+        assert!(tables[0][1][1].contains("Профиль <beta>\nИсходный экземпляр 7"));
+        assert!(!tables[0][1][1].contains("экземпляр 73"));
+        assert_eq!(
+            tables[1][0][0].replace('\n', ""),
+            format!("192.0.2.10{profile}")
+        );
+        assert_eq!(tables[1][0][1], "103 → 105");
+        assert_eq!(tables[1][0][2], "90\nИной ответ · 36");
+        assert_eq!(tables[1][0][3], "17\ntrue ↔ false · 4");
+        assert_eq!(tables[1][0][4], "13 → 15");
+        assert_eq!(tables[1][1][0], "192.0.2.11\nПрофиль не указан");
+        assert!(render_pdf(&data).unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[test]
     fn pdf_uses_seconds_tables_unknown_statuses_and_provenance() {
         let older = run("old", "Ранний");
         let newer = run("new", "Поздний");
@@ -354,6 +473,7 @@ mod tests {
             ]
         );
         assert!(tables[1].1[0][1].contains("1.1 → 1.2"));
+        assert!(!tables[1].1[0][1].contains("Профиль"));
         assert!(tables[1].1[0][2].contains("Записана исправленная версия"));
         assert_eq!(tables[1].1[0][3], "snapshot-old → snapshot-new");
         let pdf = render_pdf(&context).unwrap();

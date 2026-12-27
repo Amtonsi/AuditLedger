@@ -4,6 +4,8 @@ Input files use windows{7,10}-part{1,2}.json. The matrix is indexed first by
 archive status and then by agent status. A successful export verifies count
 consistency only. Differences from the archive are retained, including those
 on individual tests. The files do not establish simultaneous collection.
+Use --details to retain the profile boundaries, directions and prior matrix
+without disclosing example identifiers, timestamps or file fingerprints.
 """
 import argparse
 from collections import Counter
@@ -75,7 +77,55 @@ def marginal(cells, index):
     return {label: sum(n for pair, n in cells.items() if pair[index] == label) for label in RESULTS}
 
 
-def same_facts(doc, kind):
+def matrix(cells):
+    return {ref: {result: cells[ref, result] for result in RESULTS} for ref in RESULTS}
+
+
+def difference_categories(cells):
+    """Partition every off-diagonal cell once, even when neither answer is Boolean."""
+    boolean = ("true", "false")
+    categories = dict.fromkeys(("opposite_boolean", "boolean_to_unknown", "boolean_to_not_evaluated",
+                                "boolean_to_error", "boolean_to_not_applicable",
+                                "inconclusive_to_boolean", "different_inconclusive"), 0)
+    for (ref, now), n in cells.items():
+        if ref == now:
+            continue
+        if ref in boolean:
+            key = "opposite_boolean" if now in boolean else "boolean_to_" + now.replace(" ", "_")
+        else:
+            key = "inconclusive_to_boolean" if now in boolean else "different_inconclusive"
+        categories[key] += n
+    return categories
+
+
+def difference_reasons(source, different, cells):
+    """Check the bounded sample but publish only allowlisted aggregate counts."""
+    reasons = histogram(source["totals"], ("all_on_existing_files", "unclassified"))
+    require(sum(reasons.values()) == different and reasons["all_on_existing_files"] <= cells["false", "true"],
+            "test reasons")
+    examples = source["examples"]
+    require(isinstance(examples, list) and len(examples) == min(25, different), "test examples")
+    seen, pairs, codes = set(), Counter(), Counter()
+    for row in examples:
+        key = tuple(row[k] for k in ("id", "version", "instance"))
+        require(all(isinstance(value, str) and value for value in key) and key not in seen,
+                "duplicate or incomplete test example")
+        seen.add(key)
+        ref, now = row["reference"], row["python"]
+        require(ref != now == row["rust"] and cells[ref, now] > 0, "example transition")
+        pairs[ref, now] += 1
+        code = "unclassified" if row["evidence"] is None else row["evidence"]["code"]
+        require(code != "all_on_existing_files" or (ref, now) == ("false", "true"), "test example reason")
+        codes[code] += 1
+    # Beyond the 25 displayed examples, only remaining false -> true rows
+    # can still account for any unrepresented all_on_existing_files cases.
+    require(pairs <= cells and codes <= Counter(reasons)
+            and reasons["all_on_existing_files"] - codes["all_on_existing_files"]
+            <= cells["false", "true"] - pairs["false", "true"], "example totals")
+    return reasons
+
+
+def same_facts(doc, kind, *, details=False):
     # Only publish a single common figure when both engines agree on every input row.
     size = count(doc[kind])
     counts, cells = comparison(doc["comparisons"]["reference_rust"][kind], size)
@@ -83,6 +133,10 @@ def same_facts(doc, kind):
     engines, _ = comparison(doc["comparisons"]["python_rust"][kind], size)
     require(engines["matched"] == size and engines["matched_by_result"] == marginal(cells, 1), "engine agreement")
     require(doc["exact"][kind] is (counts["different"] == 0), "exact")
+    if details:
+        counts.update(matrix=matrix(cells), difference_categories=difference_categories(cells))
+        if kind == "tests":
+            counts["difference_reasons"] = difference_reasons(doc["test_differences"], counts["different"], cells)
     return counts, marginal(cells, 0)
 
 
@@ -108,13 +162,16 @@ def collection_errors(source, data):
     return errors
 
 
-def history(source, data, cells):
+def history(source, data, cells, *, details=False):
     stats = select(source, "rows", "before_different", "after_different", "fixed", "regressed")
     changed = Counter()
+    before = cells.copy()
     fixed = regressed = 0
     for (ref, old, new), n in groups(source["changes"], "reference", "before", "current"):
         require(old in RESULTS and old != new, "history status")
         changed[ref, new] += n
+        before[ref, new] -= n
+        before[ref, old] += n
         if new == ref:
             fixed += n
         if old == ref:
@@ -124,13 +181,18 @@ def history(source, data, cells):
             and stats["before_different"] == data["different"] + fixed - regressed, "history")
     opposite = Counter()
     classes = dict.fromkeys(CLASSES, 0)
+    directions = {name: dict.fromkeys(CLASSES, 0) for name in ("true_to_false", "false_to_true")}
     for (ref, new, unchanged, kind), n in groups(source["opposite"], "reference", "current", "unchanged", "class"):
         require({ref, new} == {"true", "false"} and type(unchanged) is bool and kind in classes, "opposite group")
         opposite[ref, new, unchanged] += n
         classes[kind] += n
+        directions[f"{ref}_to_{new}"][kind] += n
     for ref, new in (("true", "false"), ("false", "true")):
         require(opposite[ref, new, False] == changed[ref, new]
                 and opposite[ref, new, True] == cells[ref, new] - changed[ref, new], "opposite count")
+    if details:
+        stats.update(before_matrix=matrix(before), opposite_by_direction=directions,
+                     difference_categories=difference_categories(cells))
     return {**stats, "opposite": opposite.total(), "opposite_by_class": classes,
             "unchanged_opposite": sum(n for (_, _, same), n in opposite.items() if same)}
 
@@ -162,7 +224,7 @@ def registry(source, base):
     return {**data, "counts": counts}
 
 
-def part(doc, index, system):
+def part(doc, index, system, *, details=False):
     require(doc["schema"] == "auditledger.oval-replay/1" and doc["same_rule_content"] is True
             and doc["same_fact_content"] is True and doc["report_round_trip"]["python"] is True
             and doc["report_round_trip"]["rust"] is True, "same inputs and XML round trips")
@@ -171,14 +233,18 @@ def part(doc, index, system):
         require(source["summary_system"] == system and source["host_version_architecture_match"] is True
                 and source["same_state_proven"] is False, "system")
     require(count(saved["history"]["profile_index"]) == index, "profile order")
-    definitions, reference = same_facts(doc, "definitions")
-    tests, _ = same_facts(doc, "tests")
+    if details:
+        require(doc["comparisons"].keys() == {"reference_python", "reference_rust", "python_rust"}
+                and all(pair.keys() == {"definitions", "tests"} for pair in doc["comparisons"].values()),
+                "comparison groups")
+    definitions, reference = same_facts(doc, "definitions", details=details)
+    tests, _ = same_facts(doc, "tests", details=details)
     base = coverage(doc["coverage"])
     agent, cells = comparison(saved["definitions"], doc["definitions"])
     require(reference == marginal(cells, 0) and histogram(saved["counts"], RESULTS) == marginal(cells, 1)
             and saved["equal_outcomes"] is (agent["different"] == 0), "independent results")
-    agent.update(history(saved["history"], agent, cells))
-    agent["matrix"] = {ref: {result: cells[ref, result] for result in RESULTS} for ref in RESULTS}
+    agent.update(history(saved["history"], agent, cells, details=details))
+    agent["matrix"] = matrix(cells)
     agent["coverage"] = coverage(saved["coverage"])
     records = registry(fresh, base)
     require(agent["coverage"]["objects"] == base["objects"]
@@ -330,8 +396,13 @@ def unknown_summary(profiles, *, later_registry=False):
             "total": reduce_rows([g for profile in profiles.values() for g in profile.values()])}
 
 
-def summarize(folder, *, unknown=False, later_registry=False):
+def summarize(folder, *, unknown=False, later_registry=False, details=False):
     require(not later_registry or unknown, "later registry requires unknown outcomes")
+    require(not (details and unknown), "choose one summary mode")
+    if details:
+        names = {f"windows{system}-part{index}.json" for system in (7, 10) for index in (1, 2)}
+        require({p.name for p in folder.iterdir()
+                 if re.fullmatch(r"windows(?:7|10)-part[0-9]+\.json", p.name, re.I)} == names, "profile set")
     systems, profiles = {}, {}
     archives, rules, facts, references = set(), {}, {}, set()
     snapshots, inventories, registry_inputs = set(), set(), set()
@@ -341,7 +412,9 @@ def summarize(folder, *, unknown=False, later_registry=False):
             name = f"{system}-part{index}.json"
             try:
                 doc = json.loads((folder / name).read_bytes(), object_pairs_hook=unique)
-                item = part(doc, index, system)
+                item = part(doc, index, system, details=details)
+                if details:
+                    profiles[name[:-5]] = item
                 saved, fresh = doc["independent_snapshot"], doc["registry_comparison"]
                 if unknown:
                     groups = validated_unknown(saved["unknown_evidence"], item["independent_snapshot"]["matrix"])
@@ -376,6 +449,9 @@ def summarize(folder, *, unknown=False, later_registry=False):
     require(len(snapshots | registry_inputs) == 4 and len(inventories) == 2, "reused snapshots")
     if unknown:
         return unknown_summary(profiles, later_registry=later_registry)
+    if details:
+        return {"schema": "auditledger.replay-details/1", "same_state_proven": False,
+                "by_profile": profiles, "by_system": systems, "total": add(*systems.values())}
     return {"schema": "auditledger.replay-summary/1", "same_state_proven": False,
             "by_system": systems, "total": add(*systems.values())}
 
@@ -384,14 +460,17 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", required=True, type=Path, help="Directory of four complete replay JSON reports")
     parser.add_argument("--output", required=True, type=Path, help="New public summary file")
-    parser.add_argument("--unknown", action="store_true",
-                        help="Summarize evidence behind unknown outcomes using the full test index")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--unknown", action="store_true",
+                      help="Summarize evidence behind unknown outcomes using the full test index")
+    mode.add_argument("--details", action="store_true",
+                      help="Keep all four profile matrices, change directions and previous counts")
     parser.add_argument("--with-later-registry", action="store_true",
                         help="With --unknown, add coverage of unresolved tests by later registry observations")
     args = parser.parse_args(argv)
     if args.with_later_registry and not args.unknown:
         parser.error("--with-later-registry requires --unknown")
-    data = summarize(args.input, unknown=args.unknown, later_registry=args.with_later_registry)
+    data = summarize(args.input, unknown=args.unknown, later_registry=args.with_later_registry, details=args.details)
     with args.output.open("x", encoding="utf-8") as stream:
         json.dump(data, stream, indent=2)
         stream.write("\n")
