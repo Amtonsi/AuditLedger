@@ -1,4 +1,4 @@
-use std::{fmt::Write as _, fs::File, io::BufWriter, path::PathBuf};
+use std::{fmt::Write as _, fs::File, path::PathBuf};
 
 use printpdf::{Color, Line, Mm, PdfDocument, PdfLayerIndex, PdfPageIndex, Point, Rgb};
 use serde_json::{Value, json};
@@ -919,10 +919,38 @@ fn render_pdf_blocks(title: &str, blocks: Vec<PdfBlock>) -> Result<Vec<u8>, Auth
         }
     }
     pdf_footer(&doc, page, layer, &font, page_number);
-    let mut output = Vec::new();
-    doc.save(&mut BufWriter::new(&mut output))
+    let output = doc.save_to_bytes().map_err(|_| AuthError::Unavailable)?;
+    pdf_with_title(output, title)
+}
+
+fn pdf_with_title(mut bytes: Vec<u8>, title: &str) -> Result<Vec<u8>, AuthError> {
+    use printpdf::lopdf::{Document, Object, StringFormat};
+
+    // printpdf 0.7 writes raw UTF-8 into the Info dictionary. PDF 1.3
+    // readers treat a text string without a BOM as PDFDocEncoding.
+    if title.is_ascii() {
+        return Ok(bytes);
+    }
+    // Edit only our own newly rendered document. Let the PDF writer rebuild
+    // object offsets so that embedded fonts and page streams stay intact.
+    let mut doc = Document::load_mem(&bytes).map_err(|_| AuthError::Unavailable)?;
+    let info = doc
+        .trailer
+        .get(b"Info")
+        .and_then(Object::as_reference)
         .map_err(|_| AuthError::Unavailable)?;
-    Ok(output)
+    let metadata = doc
+        .get_object_mut(info)
+        .and_then(Object::as_dict_mut)
+        .map_err(|_| AuthError::Unavailable)?;
+    let encoded = std::iter::once(0xfeffu16)
+        .chain(title.encode_utf16())
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    metadata.set("Title", Object::String(encoded, StringFormat::Hexadecimal));
+    bytes.clear();
+    doc.save_to(&mut bytes).map_err(|_| AuthError::Unavailable)?;
+    Ok(bytes)
 }
 
 fn render_pdf_story(title: &str, story: Vec<(PdfStyle, String)>) -> Result<Vec<u8>, AuthError> {
@@ -1088,6 +1116,44 @@ mod tests {
         }
     }
 
+    fn title_from_reader(bytes: &[u8]) -> String {
+        let doc = printpdf::lopdf::Document::load_mem(bytes).unwrap();
+        let info = doc.trailer.get(b"Info").unwrap().as_reference().unwrap();
+        let title = doc
+            .get_object(info)
+            .unwrap()
+            .as_dict()
+            .unwrap()
+            .get(b"Title")
+            .unwrap()
+            .as_str()
+            .unwrap();
+        if let Some(bytes) = title.strip_prefix(&[0xfe, 0xff]) {
+            assert_eq!(bytes.len() % 2, 0);
+            let units = bytes
+                .chunks_exact(2)
+                .map(|unit| u16::from_be_bytes([unit[0], unit[1]]))
+                .collect::<Vec<_>>();
+            String::from_utf16(&units).unwrap()
+        } else {
+            assert!(title.is_ascii(), "non-ASCII title is missing UTF-16BE BOM");
+            String::from_utf8(title.to_owned()).unwrap()
+        }
+    }
+
+    #[test]
+    fn pdf_document_title_round_trips_in_readers_independently_of_page_fonts() {
+        for title in ["Аудит защищённости узла", "Проверка (№ 1) · 𐐀", "AuditLedger (test)"] {
+            let bytes = render_text_pdf(title, &["Fixture".into()]).unwrap();
+            assert_eq!(title_from_reader(&bytes), title);
+        }
+        let bytes = crate::managed_audit_report::render_pdf(
+            &crate::managed_audit_report::rich_snapshot(),
+        )
+        .unwrap();
+        assert_eq!(title_from_reader(&bytes), "Аудит защищённости узла");
+    }
+
     #[test]
     fn exports_normalized_html_xml_and_unicode_pdf() {
         let context = report_context(&saved()).unwrap();
@@ -1101,5 +1167,6 @@ mod tests {
         let pdf = render_pdf(&context).unwrap();
         assert!(pdf.starts_with(b"%PDF-"));
         assert!(pdf.len() > 10_000);
+        assert_eq!(title_from_reader(&pdf), context["title"].as_str().unwrap());
     }
 }
