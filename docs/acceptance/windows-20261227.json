@@ -1,0 +1,765 @@
+{
+  "date": "2026-12-27",
+  "build": "1.0.0-QA32",
+  "release_status": "candidate",
+  "source": "c5f12a0131398b07b9960f84550f913728c47c5f",
+  "package": {
+    "commit": "3761bb7f703dffa0a0e781909a1f518e91c1aa20",
+    "payload_sha256": "fb9724ee8b831572be5952766c09677ba47d728fb43423f22e1b1f022327e678",
+    "setup_bytes": 1002145074,
+    "setup_sha256": "15fdb5e42e3c3d52f894bf67c66a3bc626fdd2a303685df9ff8ecf8b4e417a7a",
+    "server_sha256": "2afa690d61b26c51c326f99ebbe19d63cc5675e048c54386f613d650d3dfbb43",
+    "agent_sha256": "0343a5bf3279cce00e246bc26b570dbafb3881a2fdd2176f76b109819a754700",
+    "linux_sha256": "32dd8296609e5c9670822c73f3c127cdf9c2fa3918fa12a9e5097f8b54a6a34c",
+    "guide_sha256": "1c0d8905866037f87250de143d18fd1b777b866a0de4bf3a18300aaf65b6314f",
+    "files_verified": 1582,
+    "extras_verified": 7,
+    "bootstrap_rollback_checked": true,
+    "installer_name": "AuditLedger-1.0.0-QA32-20261227-Windows-x64-Setup.exe",
+    "windows_agent_authenticode": "not_signed",
+    "xp_collector_code_identical_to_qa24": true,
+    "xp_collector_js_sha256": "8806fffe533b03d2b858cc46b51ed27667f0468309db24038bed08711e181b42",
+    "xp_collector_zip_sha256": "839ac451659cdb5983faa5686b1e1df53da921b19f3d990603fd844392a4f2ea",
+    "payload_delta_after_tests": [
+      "AuditLedger-Guide.html"
+    ]
+  },
+  "guide": {
+    "verified": true,
+    "version": "1.0.0",
+    "commit": "3761bb7f703dffa0a0e781909a1f518e91c1aa20",
+    "files": 625,
+    "listings": 579,
+    "lines": 201740,
+    "routes": 119,
+    "commands": 42,
+    "tested": 18,
+    "figures": 49,
+    "internal_targets": 5512,
+    "embedded_images": 31
+  },
+  "agent_packages_sha256": {
+    "AuditLedger-Agent-1.0.0-Windows-Setup.exe": "4fd959fd2082a946459d93669db275003befa8028bf1ee2698a7fd245f2c03e9",
+    "AuditLedger-Agent-1.0.0-Linux-Setup.run": "75d8cd058fc1763465948be19504770ba296b20ef3c7a52b1252cc8bae237047",
+    "AuditLedger-Agent-Guide.md": "9e39896b38bd6bf69017d7d99f1ced7235ea91bc5d87f99d08c621ccd51bbecc"
+  },
+  "build_path_hits": 0,
+  "isolated_windows_install": {
+    "extracted_payload": true,
+    "interactive_wizard_on_this_build": false,
+    "windows_reboot_on_this_build": false,
+    "sha256": "2afa690d61b26c51c326f99ebbe19d63cc5675e048c54386f613d650d3dfbb43",
+    "steps": {
+      "prepare": 0,
+      "initialize": 0,
+      "shutdown": 0
+    },
+    "ready": true,
+    "passed": true,
+    "cleaned": true,
+    "catalogs": {
+      "bdu": 104703,
+      "bda": 2933,
+      "cve": 449615
+    },
+    "oval_profiles": [
+      "windows-smb-signing"
+    ],
+    "fstec_oval": {
+      "sha256": "d743e02c0fbfae5866abb1b660253047ef604fb380ced64715a114cde4a74c6b",
+      "published_date": "2026-12-15",
+      "records": 48089,
+      "parts": 2
+    },
+    "listeners": true,
+    "migrations": 52,
+    "empty_lease": true,
+    "first_login_and_password_change": true,
+    "catalog_files_unchanged": true,
+    "restart": {
+      "steps": {
+        "shutdown": 0
+      },
+      "ready": true,
+      "listeners": true,
+      "migrations": 52,
+      "empty_lease": true,
+      "account_preserved": true,
+      "catalog_files_unchanged": true
+    },
+    "elapsed_seconds": 774.69
+  },
+  "tests": {
+    "python": {
+      "passed": 678,
+      "subtests_passed": 1328,
+      "warnings": 3,
+      "failed": 0
+    },
+    "manual_source_check_after_edit": {
+      "passed": 12,
+      "subtests_passed": 38
+    },
+    "server_unit_before_template_change": {
+      "passed": 456,
+      "ignored_for_environment": 74,
+      "failed": 0
+    },
+    "server_postgres_before_template_change": {
+      "passed": 75,
+      "failed": 0,
+      "ignored": 0,
+      "temporary_instance_removed": true,
+      "test_binary_sha256": "5e22b1d31528eae3b7cfe0981cf6c8fd786b4dc86a9f6de4cef08d979cc26b89"
+    },
+    "server_installer_tests": {
+      "passed": 9,
+      "failed": 0
+    },
+    "isolated_installer_postgres_before_template_change": {
+      "passed": 1,
+      "failed": 0
+    },
+    "windows_agent": {
+      "passed": 205,
+      "failed": 0,
+      "additional_synthetic_benchmark": {
+        "allowlisted_files": 256,
+        "directories": 290,
+        "entry_tasks": {
+          "workers_1": 1312,
+          "workers_2": 1312,
+          "workers_4": 1312
+        },
+        "files": 1024,
+        "median_ms": {
+          "workers_1": 285.2012,
+          "workers_2": 190.62560000000002,
+          "workers_4": 218.635
+        },
+        "repetitions": 5,
+        "roots": 2,
+        "speedup": {
+          "workers_2": 1.4961327334838552,
+          "workers_4": 1.3044626889564799
+        }
+      }
+    },
+    "linux_agent": {
+      "passed": 31,
+      "failed": 0,
+      "ignored": 0,
+      "synthetic_collector_only": true,
+      "guest": "6.1.0-50-cloud-amd64",
+      "linux_test_programs": 7,
+      "network_interfaces": [
+        "lo"
+      ],
+      "attached_disks": 0
+    },
+    "javascript_previous_unchanged_sources": {
+      "passed": 33,
+      "failed": 0
+    },
+    "archived_evidence_packages_queue_repeat": {
+      "passed": 140,
+      "subtests_passed": 431,
+      "overlaps_full_suite": true
+    }
+  },
+  "ui_http": {
+    "unique_scenarios": 15,
+    "requests": 30,
+    "cleaned": true,
+    "runs": [
+      {
+        "client_timeout_s": 105,
+        "requests_checked": 15,
+        "http_200": 12,
+        "expected_rejections": {
+          "unsupported": 422,
+          "xml_template": 422,
+          "missing": 404
+        },
+        "encrypted_task_pdf_ms": 1499,
+        "max_request_ms": 1829
+      },
+      {
+        "client_timeout_s": 30,
+        "requests_checked": 15,
+        "http_200": 12,
+        "expected_rejections": {
+          "unsupported": 422,
+          "xml_template": 422,
+          "missing": 404
+        },
+        "encrypted_task_pdf_ms": 1185,
+        "max_request_ms": 1185
+      }
+    ]
+  },
+  "previous_ui": {
+    "build": "QA31",
+    "source": "c042dc9e8c44662de0457a0bf4cddf58a45ba1bb",
+    "elements": 181,
+    "counts": {
+      "offline_form": 61,
+      "mouse_summary": 92,
+      "browser_button": 27,
+      "disabled_verified": 1
+    },
+    "unexpected_http": 0,
+    "unexpected_console": 0,
+    "all_states_proven": false
+  },
+  "snapshots": {
+    "archived_inputs": true,
+    "systems": [
+      {
+        "os": "Windows XP",
+        "sections": 17,
+        "partial_sections": 2,
+        "software_rows": 2553,
+        "evidence_pairs": 4404,
+        "updates": 1,
+        "registry_observations": 0,
+        "missing_process_paths": 7
+      },
+      {
+        "os": "Windows 7",
+        "sections": 17,
+        "partial_sections": 4,
+        "software_rows": 184,
+        "evidence_pairs": 206,
+        "updates": 53,
+        "registry_observations": 1048,
+        "missing_process_paths": 1
+      },
+      {
+        "os": "Windows 10",
+        "sections": 17,
+        "partial_sections": 3,
+        "software_rows": 370,
+        "evidence_pairs": 378,
+        "updates": 12,
+        "registry_observations": 1048,
+        "missing_process_paths": 17
+      },
+      {
+        "os": "Windows 11",
+        "sections": 17,
+        "partial_sections": 4,
+        "software_rows": 741,
+        "evidence_pairs": 909,
+        "updates": 5,
+        "registry_observations": 1048,
+        "missing_process_paths": 217
+      }
+    ],
+    "total": {
+      "sections": 68,
+      "partial_sections": 13,
+      "software_rows": 3848,
+      "evidence_pairs": 5897,
+      "updates": 71,
+      "registry_observations": 3144,
+      "missing_process_paths": 242
+    },
+    "missing_pairs": 0,
+    "extra_pairs": 0,
+    "encrypted_at_rest": true,
+    "http_status": 200,
+    "independent_import_match": true,
+    "temporary_instance_removed": true
+  },
+  "oval": {
+    "scope": "archived_reports",
+    "same_state_proven": false,
+    "same_facts": {
+      "definitions": {
+        "rows": 96178,
+        "matched": 96178,
+        "matched_boolean": 96011,
+        "different": 0,
+        "matched_by_result": {
+          "false": 94668,
+          "true": 1343,
+          "unknown": 167,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 0
+        }
+      },
+      "tests": {
+        "rows": 91554,
+        "matched": 91553,
+        "matched_boolean": 48735,
+        "different": 1,
+        "matched_by_result": {
+          "false": 38825,
+          "true": 9910,
+          "unknown": 123,
+          "not evaluated": 0,
+          "not applicable": 0,
+          "error": 42695
+        }
+      }
+    },
+    "independent": {
+      "rows": 96178,
+      "matched": 57557,
+      "different": 38621,
+      "fixed": 18245,
+      "regressed": 0,
+      "opposite": 19
+    },
+    "unknown_rows": 38108,
+    "unknown_traced": 38108,
+    "unknown_causes": {
+      "comparison": 14,
+      "object_missing": 38094
+    }
+  },
+  "desktop_downloads": {
+    "source": "c5f12a0131398b07b9960f84550f913728c47c5f",
+    "server_sha256": "2afa690d61b26c51c326f99ebbe19d63cc5675e048c54386f613d650d3dfbb43",
+    "result_heading": {
+      "width": 1440,
+      "top": 164,
+      "bottom": 192,
+      "bar_bottom": 65,
+      "viewport": 1000,
+      "visible": true,
+      "gap": 99,
+      "overflow": -15
+    },
+    "network": {
+      "outside_attempted": 3,
+      "outside_blocked_security_scripts": 3,
+      "outside_unexplained": 0,
+      "http_errors": 0,
+      "verified_expected_http": 0,
+      "unexpected_http": 0,
+      "network_logs_security_scripts": 3,
+      "network_logs_expected_http": 0,
+      "unexplained_error_logs": 0,
+      "all_error_logs": 3
+    },
+    "temporary_instance_removed": true,
+    "files": {
+      "pdf": {
+        "size": 1083042,
+        "requests": 1,
+        "trusted_mouse": true,
+        "matched_name": true,
+        "status_if_reported": [
+          200
+        ]
+      },
+      "xml": {
+        "size": 742,
+        "requests": 1,
+        "trusted_mouse": true,
+        "matched_name": true,
+        "status_if_reported": [
+          200
+        ]
+      },
+      "html": {
+        "size": 2198,
+        "requests": 1,
+        "trusted_mouse": true,
+        "matched_name": true,
+        "status_if_reported": [
+          200
+        ]
+      },
+      "pdf.age": {
+        "size": 1084957,
+        "requests": 1,
+        "trusted_mouse": true,
+        "matched_name": true,
+        "status_if_reported": [
+          200
+        ]
+      }
+    },
+    "decrypted_pdf_bytes": 1083042
+  },
+  "desktop": {
+    "cleaned_phases": [
+      "cards",
+      "dynamic",
+      "history",
+      "upload",
+      "run",
+      "run_final",
+      "five",
+      "desktop"
+    ],
+    "desktop_only": true,
+    "full_state_space_proven": false,
+    "widths": [
+      1280,
+      1366,
+      1440,
+      1920
+    ],
+    "cards": {
+      "checks": 3888,
+      "trusted_clicks": 228,
+      "view_count": 48
+    },
+    "history": {
+      "checks": 5628,
+      "trusted_clicks": 84
+    },
+    "upload": {
+      "trusted_clicks": 32,
+      "empty_submissions": 0,
+      "previous_inconclusive_runs": 2,
+      "first_miss_cause_proven": false,
+      "diagnostic": {
+        "width": 1366,
+        "trials": 8,
+        "clicks": 8,
+        "empty_posts": 0,
+        "first_hit": 7,
+        "after_transition": 1,
+        "miss_at_ms": 52.56,
+        "hit_at_ms": 94.87,
+        "cleaned": true,
+        "evidence_sha256": "245302d94d3ea3ce91d31f7b6e03ff9901028a0cf29805b2c961eb3a3b2d785a",
+        "blocked_external_scripts": 24
+      }
+    },
+    "visible_control_scenarios": 179,
+    "source_inventory": 181,
+    "outside_desktop_scope": [
+      "control-179",
+      "control-180"
+    ],
+    "all_states_proven": false,
+    "offline_forms_retested": true,
+    "desktop_pages": 50,
+    "max_overflow_1440": 0,
+    "network": {
+      "outside_attempted": 441,
+      "outside_blocked_security_scripts": 441,
+      "outside_unexplained": 0,
+      "http_errors": 2,
+      "verified_expected_http": 2,
+      "unexpected_http": 0,
+      "network_logs_security_scripts": 441,
+      "network_logs_expected_http": 2,
+      "unexplained_error_logs": 0,
+      "all_error_logs": 443
+    },
+    "evidence_sha256": "1ef2bf90e21416611dd2eac3bd48363968b7473b4afcd8f48e68e2429e6974b8",
+    "session_retry": {
+      "original_attempts_with_stale_preview": 2,
+      "status_before_refresh": 403,
+      "preview_requested_again_after_login": true,
+      "two_toggles": true,
+      "source_preserved": true,
+      "evidence_sha256": "1f123eee0b7e83d9d3f52a3819d8a42c4e16dd2b111e0fde47e91ac941efa595"
+    },
+    "scenarios": {
+      "run": {
+        "passed": 99,
+        "failed": 0
+      },
+      "run_final": {
+        "passed": 29,
+        "failed": 0
+      }
+    },
+    "offline_supplement": {
+      "suites": 7,
+      "form_fragments": 58,
+      "button_count": 61,
+      "templates": 26,
+      "methods": {
+        "post": 44,
+        "get": 17
+      },
+      "dimensions": [
+        1280,
+        1366,
+        1440,
+        1920
+      ],
+      "matrix_rows": 328,
+      "all_trusted_inputs": 953,
+      "stopped_at_submit": 758,
+      "blocked_by_validation": 195,
+      "js_errors": 0,
+      "http_submissions": 0,
+      "external_requests": 0,
+      "source_summary_sha256": "68dae8d997634bb7f5191b38c888028d6273760393495aa2db47eecf6364b656",
+      "evidence_manifest_sha256": "0de08414d560f4eaa77b4c45f4064d00d54c121fddb7cda6453ab55c31d1d1d7"
+    }
+  },
+  "demo": {
+    "AuditLedger-Windows-Demo.mp4": {
+      "bytes": 28410935,
+      "sha256": "25d7191ad51f60cb05c47bf6f7412baf6b8f2f4448b58cf0bbdcb67795b108b6",
+      "duration": 117,
+      "frames": 3510,
+      "width": 1920,
+      "height": 1080,
+      "subtitles": 32,
+      "audio": "ru",
+      "vtt_sha256": "88ed787250853bafa8dfec01129361f675d201d63650f0cc0825ac7f786a3e87"
+    },
+    "AuditLedger-Instagram-30s.mp4": {
+      "bytes": 9056704,
+      "sha256": "ccb4872eda057938e9bc4ec3b04b8154db468bb070582d9587f6fe4a1fc29c98",
+      "duration": 30,
+      "frames": 1800,
+      "width": 1080,
+      "height": 1920,
+      "subtitles": 7,
+      "audio": "ru",
+      "vtt_sha256": "261959335f0aa81c04b71125a4f73ea7d01ff740f19a8253e79a0f928ff32d41"
+    }
+  },
+  "windows_publisher_signature": "not_signed",
+  "git_media_commit": "5933aa6d295595cd7a4db1cbdb92db8b5d0eadab",
+  "test_environment": {
+    "workstation": "Windows 11",
+    "live_installed_server_sha256": "6d0ce5b8a87afa248b0e9469613064ab601beed5f4c77949e0f61dff796dc8d2",
+    "live_instance_health": {
+      "readyz": 200,
+      "healthz": 200
+    },
+    "existing_installation_replaced": false,
+    "targets": "signed archive imports; synthetic UI and load data",
+    "same_state_scans_executed": false,
+    "mobile_in_scope": false
+  },
+  "checksums_verified_by": {
+    "kit_synthetic_tests": 10,
+    "powershell_51_positive": true,
+    "powershell_51_modified_file_rejected": true,
+    "powershell_verifier_sha256": "367c1b412c18a1497e9d8055ea7a990603e7b38fc918b72840d86949e36c5e13"
+  },
+  "previous_load": {
+    "zero_us": 54749,
+    "longest_gap_us": 5386,
+    "gaps": 21,
+    "one_us": 8518677,
+    "two_or_more_us": 1791426574,
+    "peak": 2,
+    "seconds_with_overlap": 1800
+  },
+  "manual_source_fix": {
+    "commit": "9aef9ea427e2b40d25e96a1e9c4741ede4cc4495",
+    "tests": 89,
+    "subtests": 265,
+    "verified": true
+  },
+  "load": {
+    "verdict": "PASS",
+    "sha256": "2afa690d61b26c51c326f99ebbe19d63cc5675e048c54386f613d650d3dfbb43",
+    "cleaned": true,
+    "sources_per_operation": 64,
+    "checks_per_source": 48,
+    "queue_depth": 8,
+    "track_postgres_tree": true,
+    "initial_running": 2,
+    "healthy_samples": 181,
+    "elapsed_seconds": 1800.0002918999817,
+    "samples": 181,
+    "completed": 5659,
+    "min_active": 6,
+    "both_at_sample": 181,
+    "first_result_checked": true,
+    "max_sample_gap": 10.001700000000028,
+    "memory": {
+      "web": {
+        "private": {
+          "first": 3203072,
+          "last": 3231744,
+          "peak": 3252224,
+          "delta": 28672,
+          "slope_per_second": 35.71,
+          "growth": false
+        },
+        "rss": {
+          "first": 11051008,
+          "last": 11251712,
+          "peak": 11276288,
+          "delta": 200704,
+          "slope_per_second": 57.744,
+          "growth": false
+        },
+        "handles": {
+          "first": 124,
+          "last": 124,
+          "peak": 130,
+          "delta": 0,
+          "slope_per_second": 0.0,
+          "growth": false
+        }
+      },
+      "worker": {
+        "private": {
+          "first": 1187840,
+          "last": 1196032,
+          "peak": 1196032,
+          "delta": 8192,
+          "slope_per_second": -3.495,
+          "growth": false
+        },
+        "rss": {
+          "first": 7684096,
+          "last": 7708672,
+          "peak": 7708672,
+          "delta": 24576,
+          "slope_per_second": 4.1,
+          "growth": false
+        },
+        "handles": {
+          "first": 74,
+          "last": 74,
+          "peak": 74,
+          "delta": 0,
+          "slope_per_second": -0.0,
+          "growth": false
+        }
+      },
+      "scheduler": {
+        "private": {
+          "first": 18825216,
+          "last": 21925888,
+          "peak": 21970944,
+          "delta": 3100672,
+          "slope_per_second": 1896.998,
+          "growth": false
+        },
+        "rss": {
+          "first": 28688384,
+          "last": 31223808,
+          "peak": 31735808,
+          "delta": 2535424,
+          "slope_per_second": 1772.997,
+          "growth": false
+        },
+        "handles": {
+          "first": 103,
+          "last": 103,
+          "peak": 108,
+          "delta": 0,
+          "slope_per_second": -0.0,
+          "growth": false
+        }
+      },
+      "postgres": {
+        "private": {
+          "first": 37044224,
+          "last": 37445632,
+          "peak": 37445632,
+          "delta": 401408,
+          "slope_per_second": 356.488,
+          "growth": false
+        },
+        "rss": {
+          "first": 28774400,
+          "last": 28966912,
+          "peak": 28971008,
+          "delta": 192512,
+          "slope_per_second": 187.318,
+          "growth": false
+        },
+        "handles": {
+          "first": 512,
+          "last": 512,
+          "peak": 526,
+          "delta": 0,
+          "slope_per_second": 0.004,
+          "growth": false
+        }
+      }
+    },
+    "postgres_tree": {
+      "samples": 181,
+      "min_processes": 13,
+      "max_processes": 19,
+      "exited": 3,
+      "private": {
+        "first": 541450240,
+        "last": 499159040,
+        "peak": 729088000,
+        "delta": -42291200,
+        "slope_per_second": 32975.35,
+        "growth": false
+      },
+      "handles": {
+        "first": 7042,
+        "last": 6506,
+        "peak": 9513,
+        "delta": -536,
+        "slope_per_second": 0.48,
+        "growth": false
+      }
+    },
+    "latency_ms": {
+      "/readyz": {
+        "median": 9.894,
+        "max": 33.062
+      },
+      "/healthz": {
+        "median": 1.323,
+        "max": 22.543
+      }
+    },
+    "active_queue": {
+      "seconds_with_overlap": 1800,
+      "dual_busy_seconds": 1800.0,
+      "idle_seconds": 0.0,
+      "longest_idle_seconds": 0.0,
+      "min_simultaneous": 6,
+      "max_simultaneous": 8,
+      "min_dual_busy_per_10s": 10.0
+    },
+    "seconds_with_overlap": 1800,
+    "dual_busy_seconds": 1779.0105,
+    "idle_seconds": 0.0,
+    "longest_idle_seconds": 0.0,
+    "min_simultaneous": 1,
+    "max_simultaneous": 2,
+    "min_dual_busy_per_10s": 9.8344,
+    "bad_operations": 0,
+    "verified_reports": 362176,
+    "same_binary": true,
+    "issues": [],
+    "queue_issues": [],
+    "queue_verdict": "PASS",
+    "independent_timing": {
+      "running": {
+        "zero_us": 0,
+        "longest_gap_us": 0,
+        "gaps": 0,
+        "one_us": 20989504,
+        "two_or_more_us": 1779010496,
+        "peak": 2,
+        "seconds_with_overlap": 1800
+      },
+      "in_queue_or_running": {
+        "zero_us": 0,
+        "longest_gap_us": 0,
+        "gaps": 0,
+        "one_us": 0,
+        "two_or_more_us": 1800000000,
+        "peak": 8,
+        "seconds_with_overlap": 1800
+      }
+    },
+    "last_sample_completed": 5651,
+    "time_series_in_local_kit": {
+      "load-samples.csv": "6b41ebfd5c06a737ce6a28a85627e61c8fb7a94647d23a1be85afd106d400480",
+      "load-intervals.csv": "09ba6bc23b727bdb3872a816a1f50856c818699b285820615249171e384ac154"
+    }
+  }
+}
