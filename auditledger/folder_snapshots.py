@@ -8,6 +8,7 @@ from psycopg.errors import LockNotAvailable, QueryCanceled
 
 from . import bdu_assessment, managed_inventory, node_identity, windows_audit, windows_legacy, windows_platform
 from .model import canonical
+from .snapshot_time import capture_time
 from .sources.base import CatalogError, json_document
 
 
@@ -18,22 +19,6 @@ MAX_BATCH = 32
 
 
 _LEGACY_SYSTEM_FILES = [r"System32\netapi32.dll", r"System32\drivers\mrxsmb.sys"]
-
-
-def _capture_time(timestamp):
-    captured = datetime.fromisoformat(timestamp)
-    if captured.tzinfo is None:
-        raise ValueError("Timezone required")
-    # Windows can emit 100 ns ticks. datetime validates the date and offset, but
-    # silently truncates the fractional seconds at six decimal places.
-    stamp = captured.isoformat(timespec="seconds")
-    precision = re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt ][0-9]{2}:[0-9]{2}:[0-9]{2}"
-                             r"\.([0-9]{7,})(?:Z|[+-][0-9]{2}:[0-9]{2})", timestamp)
-    if precision:
-        fraction = precision[1].rstrip("0")
-        if len(fraction) > 6:
-            return stamp[:19] + "." + fraction.ljust(9, "0") + stamp[19:]
-    return captured.isoformat()
 
 
 def _sample_with_missing(section, value, expected, missing):
@@ -173,24 +158,32 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
             raise CatalogError("Снимок не содержит согласованных сведений о версии Windows.")
         role = profile.role
         report["collector"] = COLLECTOR
-        if (timestamp := doc.get("captured_at")) is not None:
-            try:
-                report["facts_captured_at"] = _capture_time(timestamp)
-            except (TypeError, ValueError) as exc:
-                raise CatalogError("Дата сбора в снимке Windows указана неверно.") from exc
     else:
         raise CatalogError("Версия формата снимка Windows не поддерживается.")
+    if (timestamp := doc.get("captured_at")) is not None:
+        try:
+            report["facts_captured_at"] = capture_time(timestamp)
+        except (TypeError, ValueError) as exc:
+            raise CatalogError("Дата сбора в снимке Windows указана неверно.") from exc
     host = report["host"]
     identity = managed_inventory.windows_node_identity(doc, host, doc.get("inventory"))
     if not host:
         raise CatalogError("Имя Windows в снимке не соответствует источнику.")
     if expected_hostname:
+        # Preserve the envelope's display alias, but do not use contradictory
+        # explicit names as proof of a short-name registration.
+        registered = node_identity.netbios_name(expected_hostname)
+        inventory = doc.get("inventory")
+        if registered and isinstance(inventory, dict):
+            nested = node_identity.netbios_name(inventory.get("netbios_name"))
+            if nested and nested != identity["netbios_name"]:
+                raise CatalogError("Имя Windows в снимке не соответствует источнику.")
         observed = {node_identity.dns_name(value) or value.rstrip(".").casefold()
                     for value in (host, identity["dns_name"], identity["netbios_name"]) if value}
         expected = node_identity.dns_name(expected_hostname) or expected_hostname.rstrip(".").casefold()
         # A registered short name can match the first label of a validated DNS name.
         dns = identity["dns_name"]
-        short_match = (node_identity.netbios_name(expected_hostname) and "." in dns
+        short_match = (registered and "." in dns
                        and node_identity.dns_name(expected_hostname) == dns.split(".", 1)[0])
         if expected not in observed and not short_match:
             raise CatalogError("Имя Windows в снимке не соответствует источнику.")

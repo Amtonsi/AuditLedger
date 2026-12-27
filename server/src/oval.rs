@@ -455,20 +455,45 @@ pub(crate) fn parse(data: &[u8], definitions: Option<&[u8]>) -> Result<Value, Au
             return Err(invalid("Ожидается OVAL Definitions 5."));
         }
     }
-    let systems = root
-        .path(&[(RESULTS_NS, "results")])
-        .map(|node| node.children(RESULTS_NS, "system").collect::<Vec<_>>())
-        .unwrap_or_default();
-    if systems.len() != 1 {
+    // Count by local name first so a second container in a different
+    // namespace cannot disappear before the uniqueness check.
+    fn result_container<'a>(parent: &'a XmlNode, name: &str) -> Option<&'a XmlNode> {
+        let mut nodes = parent.children.iter().filter(|node| node.name == name);
+        let node = nodes.next()?;
+        (node.namespace == RESULTS_NS && nodes.next().is_none()).then_some(node)
+    }
+    // The XML reader already limits depth. Walk extensions as well, since a
+    // second results section or row can otherwise be hidden inside one.
+    fn misplaced_results(parent: &XmlNode) -> bool {
+        parent.children.iter().any(|node| {
+            let misplaced = node.namespace == RESULTS_NS
+                && match node.name.as_str() {
+                    "oval_results" => true,
+                    "results" => !parent.is(RESULTS_NS, "oval_results"),
+                    "system" => !parent.is(RESULTS_NS, "results"),
+                    "definitions" => !parent.is(RESULTS_NS, "system"),
+                    "definition" => !parent.is(RESULTS_NS, "definitions"),
+                    _ => false,
+                };
+            misplaced || misplaced_results(node)
+        })
+    }
+    if misplaced_results(&root) {
+        return Err(invalid("Нарушена структура разделов отчёта OVAL Results."));
+    }
+    let Some(system) =
+        result_container(&root, "results").and_then(|results| result_container(results, "system"))
+    else {
         return Err(invalid(
             "Для привязки к проекту отчёт OVAL должен описывать один узел.",
         ));
-    }
-    let system = systems[0];
-    let items = system
-        .path(&[(RESULTS_NS, "definitions")])
-        .map(|node| node.children(RESULTS_NS, "definition").collect::<Vec<_>>())
-        .unwrap_or_default();
+    };
+    let Some(definitions) = result_container(system, "definitions") else {
+        return Err(invalid(
+            "В отчёте OVAL требуется один раздел definitions в пространстве имён Results.",
+        ));
+    };
+    let items = &definitions.children;
     if items.is_empty() || items.len() > MAX_DEFINITIONS {
         return Err(invalid(
             "В отчёте должно быть от 1 до 80 000 результатов OVAL.",
@@ -485,10 +510,26 @@ pub(crate) fn parse(data: &[u8], definitions: Option<&[u8]>) -> Result<Value, Au
     let mut counts = BTreeMap::<String, u64>::new();
     let mut seen = BTreeSet::new();
     for item in items {
+        if !item.is(RESULTS_NS, "definition")
+            || item.attributes.keys().any(|key| {
+                key.rsplit_once(':').is_some_and(|(prefix, field)| {
+                    prefix != "xmlns"
+                        && matches!(
+                            field,
+                            "definition_id" | "version" | "variable_instance" | "result" | "class"
+                        )
+                })
+            })
+        {
+            return Err(invalid("Некорректная строка отчёта OVAL Results."));
+        }
         let identifier = item.attribute("definition_id");
         let version = item.attribute("version");
-        let instance = item.attribute("variable_instance");
-        let instance = if instance.is_empty() { "1" } else { instance };
+        let instance = item
+            .attributes
+            .get("variable_instance")
+            .map(String::as_str)
+            .unwrap_or("1");
         let result = item.attribute("result");
         if !valid_id(identifier, "def")
             || !positive(version)
@@ -757,6 +798,93 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(report["results"][0]["tests"], json!(expected));
+    }
+
+    const SAVED_INVENTORY: &str = r#"<r:oval_results
+        xmlns:r="http://oval.mitre.org/XMLSchema/oval-results-5"
+        xmlns:d="http://oval.mitre.org/XMLSchema/oval-definitions-5"
+        xmlns:x="urn:example:extension">
+        <d:oval_definitions><d:definitions/></d:oval_definitions>
+        <r:results><r:system><r:definitions>
+            <r:definition definition_id="oval:example:def:1" version="1" class="inventory" result="true"/>
+        </r:definitions></r:system></r:results>
+    </r:oval_results>"#;
+
+    #[test]
+    fn saved_xml_rejects_duplicate_or_foreign_containers() {
+        for name in ["results", "system", "definitions"] {
+            let close = format!("</r:{name}>");
+            for prefix in ["r", "x", "d"] {
+                let extra = format!("{close}<{prefix}:{name}/>");
+                let data = SAVED_INVENTORY.replace(&close, &extra);
+                assert!(super::parse(data.as_bytes(), None).is_err(), "{extra}");
+            }
+        }
+    }
+
+    #[test]
+    fn saved_xml_rejects_foreign_and_hidden_rows() {
+        for row in [
+            r#"<x:definition definition_id="oval:example:def:2" version="1" class="inventory" result="true"/>"#,
+            "<d:definition/>",
+            "<x:wrapper><r:definition/></x:wrapper>",
+            "<x:wrapper/>",
+        ] {
+            let data =
+                SAVED_INVENTORY.replace("</r:definitions>", &format!("{row}</r:definitions>"));
+            assert!(super::parse(data.as_bytes(), None).is_err(), "{row}");
+        }
+    }
+
+    #[test]
+    fn saved_xml_rejects_extra_result_nodes_under_extensions_or_rows() {
+        for name in [
+            "oval_results",
+            "results",
+            "system",
+            "definitions",
+            "definition",
+        ] {
+            let hidden = format!("<x:extension><r:{name}/></x:extension></r:oval_results>");
+            let data = SAVED_INVENTORY.replace("</r:oval_results>", &hidden);
+            assert!(super::parse(data.as_bytes(), None).is_err(), "{name}");
+        }
+        let nested = SAVED_INVENTORY.replace(
+            r#"result="true"/>"#,
+            r#"result="true"><r:criteria><r:definition/></r:criteria></r:definition>"#,
+        );
+        assert!(super::parse(nested.as_bytes(), None).is_err());
+    }
+
+    #[test]
+    fn saved_xml_rejects_namespaced_row_attributes_and_empty_instance() {
+        for attr in [
+            r#"x:definition_id="oval:example:def:2""#,
+            r#"x:version="2""#,
+            r#"x:variable_instance="7""#,
+            r#"x:result="true""#,
+            r#"x:class="inventory""#,
+            r#"variable_instance="""#,
+        ] {
+            let data = SAVED_INVENTORY.replace("<r:definition ", &format!("<r:definition {attr} "));
+            assert!(super::parse(data.as_bytes(), None).is_err(), "{attr}");
+        }
+    }
+
+    #[test]
+    fn saved_xml_keeps_extensions_declarations_and_distinct_instances() {
+        let data = SAVED_INVENTORY.replace(
+            "<r:definition ",
+            r#"<r:definition xmlns:version="urn:example" x:note="ok" definition_id="oval:example:def:1"
+                version="1" class="inventory" result="true"><x:note><x:definition/></x:note></r:definition>
+                <r:definition variable_instance="2" "#,
+        );
+        let report = super::parse(data.as_bytes(), None).unwrap();
+        assert_eq!(report["total"], 2);
+        assert_eq!(report["results"][0]["instance"], "1");
+        assert_eq!(report["results"][1]["instance"], "2");
+        let duplicate = data.replace(r#"variable_instance="2""#, r#"variable_instance="1""#);
+        assert!(super::parse(duplicate.as_bytes(), None).is_err());
     }
 
     #[test]

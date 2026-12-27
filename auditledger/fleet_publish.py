@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import applicability, export_signature, folder_snapshots, node_sources, oval, oval_evaluator
+from .snapshot_time import in_window, instant_key
 from .sources.base import CatalogError
 
 
@@ -81,9 +82,9 @@ def publish(file, directory, platform, kind, scope=None, address=None, *, signin
         if expected_hostname is not None:
             from .snapshot_supplement import MAX_AGE
 
-            value = report.get("facts_captured_at")
+            captured = instant_key(report.get("facts_captured_at"))
             now = datetime.now(timezone.utc)
-            if not value or not now - MAX_AGE <= datetime.fromisoformat(value) <= now:
+            if not in_window(captured, instant_key((now - MAX_AGE).isoformat()), instant_key(now.isoformat())):
                 raise CatalogError("Публикация по расписанию требует свежей даты сбора с часовым поясом.")
             hardware = report["audit"]["sections"]["hardware"].get("value", {})
             addresses = set()

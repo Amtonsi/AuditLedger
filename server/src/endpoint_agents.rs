@@ -603,13 +603,9 @@ fn accept_staged(
             report["facts_captured_at"] = document["captured_at"].clone();
             report
         } else {
-            let delta = serde_json::from_slice::<Value>(&raw)
-                .ok()
-                .filter(|document| {
-                    document.get("format").and_then(Value::as_str)
-                        == Some("auditledger-windows-delta/1")
-                });
-            let report = if let Some(document) = delta {
+            // Decode once, before dispatch, so duplicate fields cannot change the format.
+            let document = windows_snapshots::decode_document(&raw)?;
+            let report = if document["format"] == "auditledger-windows-delta/1" {
                 let base_digest = document
                     .pointer("/base/sha256")
                     .and_then(Value::as_str)
@@ -677,8 +673,8 @@ fn accept_staged(
                 }
                 report
             } else {
-                windows_snapshots::parse(
-                    &raw,
+                windows_snapshots::parse_document(
+                    &document,
                     &asset,
                     Some(&expected_hostname),
                     Some(&operation),

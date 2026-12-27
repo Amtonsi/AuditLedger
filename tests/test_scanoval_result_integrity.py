@@ -4,6 +4,8 @@ from importlib import import_module
 from io import BytesIO
 from unittest import TestCase
 
+from scripts.acceptance import replay_scanoval as archive
+
 
 comparison = import_module("scripts.acceptance.compare-scanoval")
 DEFINITION = '<definition definition_id="oval:demo:def:7" version="1" result="true"/>'
@@ -18,7 +20,40 @@ def read_results(definitions=DEFINITION, tests=""):
     return comparison.indexed_results(BytesIO(xml.encode()))
 
 
+def read_archive(definitions, tests):
+    ns = archive.oval.NS
+    xml = (f'<oval_results xmlns="{ns["r"]}" xmlns:x="urn:fixture">'
+           f'<oval_definitions xmlns="{ns["d"]}"><definitions/></oval_definitions>'
+           f"<results><system><definitions>{definitions}</definitions><tests>{tests}</tests>"
+           f'<oval_system_characteristics xmlns="{ns["s"]}"><system_info/><collected_objects/>'
+           "<system_data/></oval_system_characteristics></system></results></oval_results>")
+    return archive.reference(BytesIO(xml.encode()))["definitions"]
+
+
 class ResultIntegrityTests(TestCase):
+    def test_both_readers_reject_foreign_row_fields_and_misplaced_items(self):
+        valid = TEST.format(ITEM)
+        for definition, test in (
+            (DEFINITION.replace("/>", ' x:variable_instance="2"/>'), valid),
+            (DEFINITION.replace("/>", ' x:class="inventory"/>'), valid),
+            (DEFINITION.replace("/>", ' class="patch" x:class="inventory"/>'), valid),
+            (DEFINITION, valid.replace("version=", 'x:variable_instance="2" version=')),
+            (DEFINITION, valid.replace("result=", 'x:result="false" result=', 1)),
+            (DEFINITION, valid.replace("item_id=", 'x:item_id="42" item_id=')),
+            (DEFINITION, valid.replace("tested_item", "x:tested_item")),
+            (DEFINITION, TEST.format(f"<extra>{ITEM}</extra>")),
+            (DEFINITION, TEST.format(ITEM.replace('"41"', '" 41 "'))),
+        ):
+            for reader in (read_results, read_archive):
+                with self.subTest(reader=reader.__name__, definition=definition, test=test), self.assertRaises(ValueError):
+                    reader(definition, test)
+
+    def test_both_readers_allow_explicit_classes_and_extension_attributes(self):
+        definition = DEFINITION.replace("/>", ' class="inventory" x:note="ok" variable_instance="2"/>')
+        for reader in (read_results, read_archive):
+            with self.subTest(reader=reader.__name__):
+                self.assertEqual(reader(definition, TEST.format(ITEM)), {("oval:demo:def:7", "1", "2"): "true"})
+
     def test_qualified_instance_must_not_fall_back_to_the_first_instance(self):
         ambiguous = DEFINITION.replace('version="1"', 'version="1" x:variable_instance="2"')
         with self.assertRaises(ValueError):

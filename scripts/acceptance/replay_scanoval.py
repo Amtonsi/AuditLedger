@@ -23,7 +23,13 @@ BASE = (R + "oval_results", R + "results", R + "system")
 RESULT_SECTIONS = {path[-1]: path for path in (
     BASE[:1], BASE[:2], BASE, (*BASE, R + "definitions"), (*BASE, R + "tests"),
 )}
-RESULT_ROWS = {R + "definitions": R + "definition", R + "tests": R + "test"}
+DEFINITION, TEST, TESTED_ITEM = R + "definition", R + "test", R + "tested_item"
+RESULT_ROWS = {R + "definitions": DEFINITION, R + "tests": TEST}
+RESULT_FIELDS = {
+    DEFINITION: {"definition_id", "version", "variable_instance", "class", "result"},
+    TEST: {"test_id", "version", "variable_instance", "result"},
+    TESTED_ITEM: {"item_id", "result"},
+}
 RESULT_PATHS = {**RESULT_SECTIONS, **{row: (*RESULT_SECTIONS[section], row)
                                     for section, row in RESULT_ROWS.items()}}
 # The archive embeds a complete rule set as well as the recorded outcomes.
@@ -121,25 +127,40 @@ def source_facts(document):
 def read_result(element, index, kind):
     attr = "definition_id" if kind == "definitions" else "test_id"
     key = index_key(kind, element.get(attr), element.get("version"), element.get("variable_instance", "1"))
-    outcome = element.get("result")
-    if outcome not in oval.RESULT_LABELS:
-        raise ValueError("Unknown OVAL outcome")
-    insert(index[kind], key, outcome)
+    insert(index[kind], key, element.get("result"))
     if kind == "tests":
         tested = {}
-        for item in element.findall(R + "tested_item"):
-            item_id, result = item.get("item_id"), item.get("result")
-            if not item_id or result not in oval.RESULT_LABELS:
-                raise ValueError("Invalid tested item")
-            insert(tested, item_id, result)
+        for item in element.findall(TESTED_ITEM):
+            insert(tested, item.get("item_id"), item.get("result"))
         index["items"][key] = tested
         index["checks"][key] = (element.get("check_existence", "at_least_one_exists"), element.get("check"))
+
+
+def validate_row_fields(element, parent):
+    if element.tag == TESTED_ITEM and parent != TEST:
+        raise ValueError("Misplaced OVAL tested item")
+    if parent == TEST and element.tag != TESTED_ITEM and element.tag.rsplit("}", 1)[-1] == "tested_item":
+        raise ValueError("Inconsistent OVAL tested item namespace")
+    fields = RESULT_FIELDS.get(element.tag)
+    if fields is None:
+        return
+    # OVAL row attributes are unqualified. In particular, a qualified
+    # variable_instance must never silently turn into the default instance 1.
+    if any(name.startswith("{") and name.rsplit("}", 1)[-1] in fields for name in element.attrib):
+        raise ValueError("Ambiguous OVAL result attributes")
+    if element.get("result") not in oval.RESULT_LABELS:
+        raise ValueError("Unknown OVAL outcome")
+    if element.tag == TESTED_ITEM:
+        item_id = element.get("item_id")
+        if not item_id or item_id.strip() != item_id:
+            raise ValueError("Invalid OVAL tested item identifier")
 
 
 def validate_result_position(stack, seen):
     """Reject hidden or split result rows before discarding or retaining XML subtrees."""
     if len(stack) > 64:
         raise ValueError("Excessive depth in OVAL results")
+    validate_row_fields(stack[-1], stack[-2].tag if len(stack) > 1 else None)
     tag = stack[-1].tag
     if len(stack) > 1:
         row = RESULT_ROWS.get(stack[-2].tag)

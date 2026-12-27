@@ -131,19 +131,43 @@ def parse(data, definitions_root=None):
         root = fromstring(data, forbid_dtd=True, forbid_entities=True, forbid_external=True)
     except (ParseError, DefusedXmlException, ValueError, LookupError) as exc:
         raise CatalogError("Не удалось прочитать безопасный XML отчёта OVAL Results.") from exc
-    if root.tag != f"{{{NS['r']}}}oval_results":
+    result_ns = f"{{{NS['r']}}}"
+    if root.tag != result_ns + "oval_results":
         raise CatalogError("Ожидается XML отчёта OVAL Results 5.")
-    systems = root.findall("r:results/r:system", NS)
-    if len(systems) != 1:
-        raise CatalogError("Для привязки к проекту отчёт OVAL должен описывать один узел.")
-    system = systems[0]
-    definitions = system.findall("r:definitions/r:definition", NS)
+
+    def container(parent, name):
+        # A namespace-filtered path would silently skip an empty or foreign sibling.
+        matches = [child for child in parent if child.tag.rpartition("}")[2] == name]
+        if len(matches) != 1 or matches[0].tag != result_ns + name:
+            if name == "system":
+                raise CatalogError("Для привязки к проекту отчёт OVAL должен описывать один узел.")
+            raise CatalogError(f"В отчёте OVAL требуется один раздел {name} в пространстве имён Results.")
+        return matches[0]
+
+    collection = container(root, "results")
+    system = container(collection, "system")
+    definitions = container(system, "definitions")
     if not 1 <= len(definitions) <= MAX_DEFINITIONS:
         raise CatalogError("В отчёте должно быть от 1 до 80 000 результатов OVAL.")
+    # Only Results elements belong to this path. Embedded Definitions metadata
+    # may legitimately contain the same local names in its own namespace.
+    containers = {node.tag: node for node in (root, collection, system, definitions)}
+    row_tag = result_ns + "definition"
+    row_count = 0
+    for node in root.iter():
+        if node.tag in containers and node is not containers[node.tag]:
+            raise CatalogError("В отчёте OVAL обнаружен дополнительный раздел результатов.")
+        if node.tag == row_tag:
+            row_count += 1
+    if row_count != len(definitions) or any(item.tag != row_tag for item in definitions):
+        raise CatalogError("В отчёте OVAL есть посторонняя или скрытая строка результата.")
     metadata = definition_metadata(root, definitions_root)
     info = system.find("s:oval_system_characteristics/s:system_info", NS)
     results, policies, counts, seen = [], [], Counter(), set()
+    result_fields = {"definition_id", "version", "variable_instance", "result", "class"}
     for item in definitions:
+        if any(key.startswith("{") and key.rpartition("}")[2] in result_fields for key in item.attrib):
+            raise CatalogError("Неоднозначные атрибуты результата OVAL.")
         identifier, version = item.get("definition_id", ""), item.get("version", "")
         instance, result = item.get("variable_instance", "1"), item.get("result", "")
         if (not DEFINITION_ID.fullmatch(identifier) or not POSITIVE.fullmatch(version)

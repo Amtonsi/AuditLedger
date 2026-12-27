@@ -257,6 +257,38 @@ fn expected_name(expected: &str, host: &str, identity: &Value) -> bool {
         })
 }
 
+// Keep the same precision as the offline importer, including 100 ns Windows ticks.
+// Reject excess nonzero digits instead of silently making two captures identical.
+fn capture_time(value: &Value) -> Result<String, AuthError> {
+    static FORMAT: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
+        fancy_regex::Regex::new(concat!(
+            r"\A([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8})[Tt ]",
+            r"([0-9]{2}:[0-9]{2}:[0-5][0-9]|[0-9]{4}[0-5][0-9])",
+            r"(?:[.,]([0-9]{1,9})0*)?([Zz]|[+-][0-9]{2}:?[0-5][0-9])\z"
+        ))
+        .expect("static snapshot timestamp format")
+    });
+    let bad_date = || invalid("Дата сбора в снимке Windows указана неверно.");
+    let stamp = value.as_str().ok_or_else(bad_date)?;
+    let parts = FORMAT.captures(stamp).ok().flatten().ok_or_else(bad_date)?;
+    let date = parts[1].replace('-', "");
+    if date.starts_with("0000") {
+        return Err(bad_date());
+    }
+    let time = parts[2].replace(':', "");
+    let fraction = parts.get(3).map_or("0", |part| part.as_str());
+    let offset = match &parts[4] {
+        "Z" | "z" => "+0000",
+        zone => zone,
+    };
+    DateTime::parse_from_str(
+        &format!("{date}T{time}.{fraction}{offset}"),
+        "%Y%m%dT%H%M%S%.f%z",
+    )
+    .map(|captured| captured.to_rfc3339())
+    .map_err(|_| bad_date())
+}
+
 fn modern(
     document: &Value,
     file_walk_scope: Option<&str>,
@@ -362,14 +394,6 @@ fn modern(
     let platform = windows_platform::from_report(&report)
         .ok_or_else(|| invalid("Снимок не содержит согласованных сведений о версии Windows."))?;
     report["collector"] = json!("auditledger-windows-offline/1");
-    if let Some(timestamp) = document.get("captured_at").filter(|value| !value.is_null()) {
-        let timestamp = timestamp
-            .as_str()
-            .ok_or_else(|| invalid("Дата сбора в снимке Windows указана неверно."))?;
-        let captured = DateTime::parse_from_rfc3339(timestamp)
-            .map_err(|_| invalid("Дата сбора в снимке Windows указана неверно."))?;
-        report["facts_captured_at"] = json!(captured.to_rfc3339());
-    }
     report["_platform_role"] = json!(platform.role);
     report["_sections"] = normalize_offline_sections(sections, platform.major < 6);
     Ok(report)
@@ -839,6 +863,14 @@ pub(crate) fn parse_rpc(
     Ok(report)
 }
 
+pub(crate) fn decode_document(raw: &[u8]) -> Result<Value, AuthError> {
+    // Signature verification operates on the original bytes. Only decode the BOM here.
+    let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
+    serde_json::from_slice::<crate::applicability::StrictJson>(raw)
+        .map(|parsed| parsed.0)
+        .map_err(|_| invalid("Ожидается JSON-снимок Windows без повторяющихся полей."))
+}
+
 pub(crate) fn parse(
     raw: &[u8],
     asset: &str,
@@ -846,23 +878,48 @@ pub(crate) fn parse(
     file_walk_scope: Option<&str>,
     file_walk_previous: Option<&Value>,
 ) -> Result<Value, AuthError> {
-    let document: Value = serde_json::from_slice(raw)
-        .map_err(|_| invalid("Ожидается JSON-снимок сборщика Windows."))?;
+    parse_document(
+        &decode_document(raw)?,
+        asset,
+        expected_hostname,
+        file_walk_scope,
+        file_walk_previous,
+    )
+}
+
+pub(crate) fn parse_document(
+    document: &Value,
+    asset: &str,
+    expected_hostname: Option<&str>,
+    file_walk_scope: Option<&str>,
+    file_walk_previous: Option<&Value>,
+) -> Result<Value, AuthError> {
     if document.get("platform").and_then(Value::as_str) != Some("windows") {
         return Err(invalid("Ожидается JSON-снимок сборщика Windows."));
     }
     let mut report = match document.get("format").and_then(Value::as_str) {
         Some("auditledger-windows-offline/1") => {
-            modern(&document, file_walk_scope, file_walk_previous)?
+            modern(document, file_walk_scope, file_walk_previous)?
         }
-        Some("auditledger-windows-legacy/1") => legacy(&document)?,
+        Some("auditledger-windows-legacy/1") => legacy(document)?,
         _ => return Err(invalid("Версия формата снимка Windows не поддерживается.")),
     };
+    if let Some(stamp) = document.get("captured_at").filter(|value| !value.is_null()) {
+        report["facts_captured_at"] = Value::String(capture_time(stamp)?);
+    }
     let host = report["host"].as_str().unwrap_or("");
     if host.is_empty() {
         return Err(invalid("Имя Windows в снимке не соответствует источнику."));
     }
-    let identity = identity(&document, host)?;
+    let identity = identity(document, host)?;
+    // A display alias can win on an unbound import, but conflicting explicit
+    // names cannot serve as proof of a short-name registration.
+    if !netbios_name(expected_hostname).is_empty() {
+        let nested = netbios_name(document["inventory"]["netbios_name"].as_str());
+        if !nested.is_empty() && identity["netbios_name"] != nested {
+            return Err(invalid("Имя Windows в снимке не соответствует источнику."));
+        }
+    }
     if expected_hostname.is_some_and(|expected| !expected_name(expected, host, &identity)) {
         return Err(invalid("Имя Windows в снимке не соответствует источнику."));
     }
@@ -946,6 +1003,81 @@ mod tests {
             "coverage": {"updates": "collected", "services": "unavailable", "local_accounts": "collected", "registry32": "collected"},
             "software_coverage": {}
         })
+    }
+
+    fn parse_fixture(raw: &[u8]) -> Result<Value, crate::auth::AuthError> {
+        super::parse(raw, "192.0.2.13", None, None, None)
+    }
+
+    #[test]
+    fn offline_contract_capture_time_round_trips_on_both_formats() {
+        let cases: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/snapshot-time.json")).unwrap();
+        for mut document in [xp(), modern()] {
+            for pair in cases["valid"].as_array().unwrap() {
+                document["captured_at"] = pair[0].clone();
+                let report = parse_fixture(&serde_json::to_vec(&document).unwrap()).unwrap();
+                assert_eq!(report["facts_captured_at"], pair[1], "{}", pair[0]);
+            }
+            for stamp in cases["invalid"].as_array().unwrap() {
+                document["captured_at"] = stamp.clone();
+                assert!(
+                    parse_fixture(&serde_json::to_vec(&document).unwrap()).is_err(),
+                    "{stamp}"
+                );
+            }
+            document["captured_at"] = Value::Null;
+            let report = parse_fixture(&serde_json::to_vec(&document).unwrap()).unwrap();
+            assert!(report.get("facts_captured_at").is_none());
+            document.as_object_mut().unwrap().remove("captured_at");
+            let report = parse_fixture(&serde_json::to_vec(&document).unwrap()).unwrap();
+            assert!(report.get("facts_captured_at").is_none());
+        }
+    }
+
+    #[test]
+    fn offline_contract_conflicting_aliases_cannot_prove_short_name_registration() {
+        let mut document = modern();
+        document["netbios_name"] = json!("EXAMPLE-B");
+        document["inventory"]["netbios_name"] = json!("CONTROL-10");
+        let raw = serde_json::to_vec(&document).unwrap();
+        for name in [Some("CONTROL-10"), Some("EXAMPLE-B")] {
+            assert!(super::parse(&raw, "192.0.2.13", name, None, None).is_err());
+        }
+        for name in [None, Some("control-10.lab.test")] {
+            let report = super::parse(&raw, "192.0.2.13", name, None, None).unwrap();
+            assert_eq!(report["node_identity"]["netbios_name"], "EXAMPLE-B");
+        }
+        document["netbios_name"] = json!(" control-10 ");
+        let report = parse_fixture(&serde_json::to_vec(&document).unwrap()).unwrap();
+        assert_eq!(report["node_identity"]["netbios_name"], "CONTROL-10");
+    }
+
+    #[test]
+    fn offline_contract_rejects_duplicate_metadata_at_any_depth() {
+        let raw = modern().to_string();
+        for (key, extra) in [
+            (r#""captured_at":"#, r#""captured_at":null,"#),
+            (r#""host":"#, r#""h\u006fst":"OTHER-HOST","#),
+        ] {
+            let duplicate = raw.replacen(key, &format!("{extra}{key}"), 1);
+            assert_ne!(raw, duplicate);
+            assert!(parse_fixture(duplicate.as_bytes()).is_err(), "{key}");
+        }
+    }
+
+    #[test]
+    fn offline_contract_accepts_one_utf8_bom_after_verification() {
+        for document in [modern(), xp()] {
+            let raw = serde_json::to_vec(&document).unwrap();
+            let with_bom = [b"\xef\xbb\xbf".as_slice(), &raw].concat();
+            let twice = [b"\xef\xbb\xbf".as_slice(), &with_bom].concat();
+            assert_eq!(
+                parse_fixture(&raw).unwrap(),
+                parse_fixture(&with_bom).unwrap()
+            );
+            assert!(parse_fixture(&twice).is_err());
+        }
     }
 
     #[test]

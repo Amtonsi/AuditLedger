@@ -34,7 +34,7 @@ def require(valid):
 
 def document(data, limit):
     require(isinstance(data, bytes) and 0 < len(data) <= limit)
-    doc = json_document(data.decode("utf-8"))  # Reject duplicate keys and non-finite numbers.
+    doc = json_document(data.decode("utf-8-sig"))  # Reject duplicate keys and non-finite numbers.
     require(isinstance(doc, dict))
     if b"\\u" in data:
         # A lone surrogate can pass json.loads but is not a Unicode scalar.
@@ -43,10 +43,12 @@ def document(data, limit):
 
 
 def instant(value):
-    # Keep sub-microsecond digits that datetime.fromisoformat would silently drop.
-    m = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:[0-5]\d)", value, re.ASCII)
+    # Independently check the original offset and all digits, including Windows
+    # ticks that datetime.fromisoformat would silently discard.
+    m = re.fullmatch(r"(\d{4}(?:-\d\d-\d\d|\d{4})[Tt ]\d\d(?::\d\d:\d\d|\d{4}))"
+                     r"(?:[.,](\d+))?([Zz]|[+-]\d\d:?[0-5]\d)", value, re.ASCII)
     require(m)
-    return datetime.fromisoformat(m[1] + m[3]), (m[2] or "").rstrip("0")
+    return datetime.fromisoformat(m[1] + m[3].upper()), (m[2] or "").rstrip("0")
 
 
 def typed(value):

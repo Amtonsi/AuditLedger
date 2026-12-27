@@ -4,6 +4,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 from . import managed_inventory, node_identity, snapshot_storage, windows_audit, windows_platform
+from .snapshot_time import in_window, instant_key
 from .sources.base import CatalogError
 
 
@@ -45,12 +46,24 @@ def same_host(live, snapshot, observed_name):
         if left is not None and right is not None and left != right:
             return False
     host = live.get("host")
-    identity = snapshot["node_identity"]
+    saved = snapshot.get("node_identity")
+    observed = live.get("node_identity", {})
+    if not isinstance(saved, dict) or not isinstance(observed, dict):
+        return False
+    identity = node_identity.snapshot_names(saved, "")
+    # A shared short name cannot outweigh an explicit domain conflict, even
+    # when one of the reports has no full name of its own.
+    names = (host, observed_name, observed.get("dns_name"), snapshot.get("host"), identity["dns_name"])
+    if len({dns for name in names if "." in (dns := node_identity.dns_name(name))}) > 1:
+        return False
+    short = node_identity.netbios_name(observed.get("netbios_name"))
+    if short and identity["netbios_name"] and short != identity["netbios_name"]:
+        return False
     if not (node_identity.dns_name(host) or node_identity.netbios_name(host)):
         return False
-    if not node_identity.matches([host], identity):
-        return False
-    return not node_identity.dns_name(observed_name) or node_identity.matches([observed_name], identity)
+    # Match each name independently. A list passed to matches() allows any
+    # single short name to win, masking contradictory recorded hostnames.
+    return all(node_identity.matches([name], identity) for name in (host, observed_name, snapshot.get("host")))
 
 
 def fill(report, outcome, observed_name, sources, *, read_warning=False, now=None):
@@ -58,6 +71,7 @@ def fill(report, outcome, observed_name, sources, *, read_warning=False, now=Non
     if not missing:
         return
     now = now or datetime.now(timezone.utc)
+    earliest, latest = instant_key((now - MAX_AGE).isoformat()), instant_key(now.isoformat())
     rejected = Counter()
     candidate = None
     conflict = False
@@ -70,13 +84,12 @@ def fill(report, outcome, observed_name, sources, *, read_warning=False, now=Non
             if proof is None:
                 rejected["invalid"] += 1
                 continue
-            value = snapshot.get("facts_captured_at")
-            captured = datetime.fromisoformat(value) if value else None
-            signed = datetime.fromisoformat(proof["signed_at"])
+            captured = instant_key(snapshot.get("facts_captured_at"))
+            signed = instant_key(proof["signed_at"])
         except (CatalogError, KeyError, AttributeError, TypeError, ValueError):
             rejected["invalid"] += 1
             continue
-        if captured is None or not now - MAX_AGE <= captured <= now or captured > signed:
+        if not in_window(captured, earliest, latest) or signed is None or captured > signed:
             rejected["time"] += 1
         elif not same_host(report, snapshot, observed_name):
             rejected["identity"] += 1
@@ -96,13 +109,13 @@ def fill(report, outcome, observed_name, sources, *, read_warning=False, now=Non
     if conflict:
         supplementary["rejected"]["conflict"] = 1
         return
-    newest, proof, snapshot = candidate
+    _, proof, snapshot = candidate
     original = receipt["sections"].copy()
     audit = report["audit"]
     sections = snapshot["audit"]["sections"]
     adopted = [key for key in windows_audit.SECTIONS if key in missing and
                sections[key]["status"] in ("collected", "partial")]
-    supplementary.update(captured_at=newest.isoformat(), signature=proof, adopted=adopted,
+    supplementary.update(captured_at=snapshot["facts_captured_at"], signature=proof, adopted=adopted,
                          sections={key: section["status"] for key, section in sections.items()},
                          original=original, original_reasons={
                              key: section["reason"] for key, section in audit["sections"].items()
@@ -118,8 +131,12 @@ def fill(report, outcome, observed_name, sources, *, read_warning=False, now=Non
             {**offline_ports, "smb": audit["sections"].get("smb", {})}, outcome["asset"], probe=False))
     # Сохранять базовый транспорт, добавляя покрытие и происхождение для объединённого результата.
     receipt["sections"].update({key: sections[key]["status"] for key in adopted})
-    if not missing_sections(report) and all(section["status"] != "partial" for section in audit["sections"].values()):
+    # Build cannot be adopted, but a missing build still makes the audit incomplete.
+    if (windows_audit.SECTIONS.keys() <= audit["sections"].keys()
+            and all(row.get("status") in ("collected", "not_applicable") for row in audit["sections"].values())):
         report["warnings"] = [item for item in report["warnings"] if item != "windows_audit_incomplete"]
+    elif "windows_audit_incomplete" not in report["warnings"]:
+        report["warnings"].append("windows_audit_incomplete")
     outcome["status"] = "partial" if report["warnings"] else "complete"
 
 

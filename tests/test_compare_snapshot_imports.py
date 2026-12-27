@@ -560,6 +560,16 @@ class CompareImports(TestCase):
                 result = tool.compare(encode(doc), encode(export))
                 self.assertIs(result["exact"], fraction != "1234568")
 
+    def test_raw_utf8_bom_and_compact_zone_do_not_hide_a_tick_difference(self):
+        doc, export = example()
+        for stamp in ("2026-01-01T01:00:00.1234567+0100", "20260101t010000,1234567+0100"):
+            doc["captured_at"] = stamp
+            for fraction in ("123456700", "123456800"):
+                with self.subTest(stamp=stamp, fraction=fraction):
+                    export["report"]["facts_captured_at"] = f"2026-01-01T00:00:00.{fraction}Z"
+                    raw = b"\xef\xbb\xbf" + encode(doc)
+                    self.assertIs(tool.compare(raw, encode(export))["exact"], fraction == "123456700")
+
     def test_no_pairs_or_identical_loss_by_both_importers_is_not_success(self):
         doc, output = example()
         rows = doc["inventory"]["software"]
