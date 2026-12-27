@@ -8,7 +8,7 @@ AuditLedger проверяет, какие уязвимости применим
 
 Как работает агент, что доступно серверу в режиме «Аудит» и где найти исходные данные проверки. На учебном примере Windows 11 сверяем версию приложения по двум источникам и разбираем два результата из раздела «Применимость». У одной программы версия вне диапазона из правила, для другой сведений пока недостаточно.
 
-**[Обзор для Instagram · 59 с](https://github.com/Amtonsi/AuditLedger/raw/refs/heads/main/docs/media/AuditLedger-Instagram-59s.mp4)** · [Русские субтитры](docs/media/AuditLedger-Instagram-59s.vtt)
+**[Обзор для Instagram · 59 с](https://github.com/Amtonsi/AuditLedger/raw/refs/heads/main/docs/media/AuditLedger-Instagram-59s.mp4)** · [Русские субтитры](docs/media/AuditLedger-Instagram-59s.vtt) · [12 сцен с кадрами и текстом озвучки](docs/media/AuditLedger-Instagram-59s.ru.md)
 
 Программа установлена. Значит ли это, что компьютер уязвим? За минуту покажем, чем отличаются снимки с агентом и без него, как прочитать результаты OVAL и где проверить, помогло ли обновление.
 
