@@ -112,6 +112,14 @@ def process_evidence_complete(value):
                  or typed(value["executable_path_not_applicable"]) == typed(checked["executable_path_not_applicable"])))
 
 
+def service_evidence_complete(entries):
+    # Service names identify rows. Display names can repeat, and older
+    # snapshots may omit state, PID and other optional columns.
+    names = [row.get("name") for row in entries]
+    return (all(isinstance(name, str) and name.strip() for name in names)
+            and len({name.casefold() for name in names}) == len(names))
+
+
 def section_status(name, sections, platform, inventory):
     if name not in sections:
         return "missing", False
@@ -149,6 +157,7 @@ def section_status(name, sections, platform, inventory):
                 and bool(value) and all(field in value for field in tables)
                 and reason not in windows_audit.SECTION_REASON and reason not in ("partial", "unavailable", "error")
                 and (name != "processes" or process_evidence_complete(value))
+                and (name != "services" or service_evidence_complete(value["entries"]))
                 and value.get("status") not in ("partial", "unavailable", "not_applicable", "error")
                 and not value.get("partial")
                 and not value.get("missing") and not value.get("unavailable"))

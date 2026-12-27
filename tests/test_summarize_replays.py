@@ -142,7 +142,7 @@ class SummaryTests(TestCase):
                 doc = report(system, index)
                 doc["test_differences"] = {
                     "totals": {"all_on_existing_files": 1},
-                    "examples": [{"id": "PRIVATE", "version": "1", "instance": "1", "reference": "false",
+                    "examples": [{"id": "oval:PRIVATE:tst:1", "version": "1", "instance": "1", "reference": "false",
                                   "python": "true", "rust": "true", "evidence": {"code": "all_on_existing_files"}}],
                 }
                 (self.root / f"windows{system}-part{index}.json").write_text(json.dumps(doc), encoding="utf-8")
@@ -250,6 +250,20 @@ class SummaryTests(TestCase):
             examples[1] = {**examples[0], key: "2"}
             test = summary.part(doc, 1, "windows7", details=True)["same_facts"]["tests"]
             self.assertEqual(test["different"], 2)
+
+    def test_reason_example_keys_cannot_hide_duplicates_or_invalid_numeric_fields(self):
+        self.detailed_inputs()
+        reasons = json.loads(self.first.read_bytes())["test_differences"]
+        row = reasons["examples"][0]
+        cells = Counter({("false", "true"): 2})
+        for field, invalid in (("id", "  "), ("id", row["id"] + " "), ("id", "oval:demo:def:1"),
+                               ("version", "01"), ("version", "0"), ("version", 1),
+                               ("instance", " "), ("instance", "-1"), ("instance", "１")):
+            with self.subTest(field=field, invalid=invalid):
+                altered = {**row, field: invalid}
+                source = {"totals": {"all_on_existing_files": 2}, "examples": [row, altered]}
+                with self.assertRaises(ValueError):
+                    summary.difference_reasons(source, 2, cells)
 
     def test_sample_cannot_assign_the_only_eligible_transition_to_two_reasons(self):
         self.detailed_inputs()

@@ -33,6 +33,38 @@ def example(version="10.0.19045", caption="Windows 10 Pro", arch="x64"):
 
 
 class CompareImports(TestCase):
+    def test_warning_counts_survive_import_comparison_but_raw_duplicates_may_be_folded(self):
+        for code in (tool.WARNING, tool.MSI_WARNING, "updates_truncated", "software_rows_invalid"):
+            raw, _ = example()
+            raw["inventory"]["warnings"] = [code, code]
+            local = tool.folder_snapshots.parse(encode(raw), "192.0.2.1")
+            self.assertEqual(local["warnings"].count(code), 1)
+            for left, right in ((1, 1), (1, 2), (2, 1), (2, 2)):
+                with self.subTest(code=code, left=left, right=right):
+                    parsed = json.loads(encode(local))
+                    exported = json.loads(encode(local))
+                    parsed["warnings"] += [code] * (left - 1)
+                    exported["warnings"] += [code] * (right - 1) + ["PRIVATE", "PRIVATE"]
+                    exported["warnings"].reverse()
+                    with mock.patch.object(tool.folder_snapshots, "parse", return_value=parsed):
+                        result = tool.compare(encode(raw), encode({"report": exported}))
+                    self.assertEqual(result["warning_match"], left == right)
+                    self.assertEqual(result["updates_match"], code not in tool.UPDATE_WARNINGS or left == right)
+                    self.assertEqual(result["exact"], left == right)
+                    self.assertNotIn("PRIVATE", json.dumps(result))
+
+    def test_blank_or_padded_warning_code_is_invalid_before_or_after_import(self):
+        for source in ("raw", "python", "server"):
+            for blank in ("", " \t\u00a0", " updates_unavailable", "msi_ex_unavailable\t"):
+                with self.subTest(source=source, blank=blank):
+                    raw, export = example()
+                    local = json.loads(encode(export["report"]))
+                    target = {"raw": raw["inventory"], "python": local, "server": export["report"]}[source]
+                    target.setdefault("warnings", []).append(blank)
+                    with mock.patch.object(tool.folder_snapshots, "parse", return_value=local):
+                        with self.assertRaisesRegex(ValueError, "^Invalid snapshot or server export$"):
+                            tool.compare(encode(raw), encode(export))
+
     def test_same_corruption_in_both_imports_is_checked_against_source(self):
         def edit(section, field, value):
             if value is None:

@@ -15,7 +15,7 @@ from pathlib import Path
 from defusedxml.ElementTree import iterparse
 
 from auditledger import oval, oval_evaluator
-from scripts.acceptance.replay_scanoval import CheckedStream, MAX_ARCHIVE
+from scripts.acceptance.replay_scanoval import CheckedStream, MAX_ARCHIVE, validate_result_position
 
 
 RESULTS = f"{{{oval.NS['r']}}}"
@@ -32,23 +32,12 @@ def definition_key(identifier, version, instance, result):
 def indexed_results(source):
     """Сохраняет версию определения и экземпляр переменной в ключе сравнения."""
     stack, found, sections = [], {}, set()
-    expected = [RESULTS + name for name in ("oval_results", "results", "system", "definitions")]
     for event, element in iterparse(source, events=("start", "end"), forbid_dtd=True):
         if event == "start":
             stack.append(element)
-            if len(stack) <= 4 and [node.tag for node in stack[:-1]] == expected[:len(stack) - 1]:
-                wanted = expected[len(stack) - 1]
-                if element.tag != wanted:
-                    if element.tag.rsplit("}", 1)[-1] == wanted.rsplit("}", 1)[-1]:
-                        raise ValueError("Inconsistent OVAL results namespace")
-                    continue
-                if element.tag in sections:
-                    raise ValueError("Expected one OVAL results, system and definitions section")
-                sections.add(element.tag)
+            validate_result_position(stack, sections)
             continue
-        if len(stack) == 5 and [n.tag for n in stack[:-1]] == expected:
-            if element.tag != RESULTS + "definition":
-                raise ValueError("Unexpected entry in OVAL definition results")
+        if element.tag == RESULTS + "definition":
             key = definition_key(element.get("definition_id"), element.get("version"),
                                  element.get("variable_instance", "1"), element.get("result"))
             if key in found:

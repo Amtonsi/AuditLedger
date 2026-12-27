@@ -22,6 +22,7 @@ MSI_WARNING = "msi_ex_unavailable"
 SOFTWARE_WARNINGS = {"software_unavailable", "software_truncated", "software_rows_invalid",
                      "windows_software_incomplete"}
 UPDATE_WARNINGS = {"updates_unavailable", "updates_truncated", "updates_rows_invalid"}
+IMPORT_WARNINGS = {WARNING, MSI_WARNING} | SOFTWARE_WARNINGS | UPDATE_WARNINGS
 APPLICATION_FIELDS = ("program_files", "java_home", "thunderbird_home", "firefox_home",
                       "nodejs_home", "nodejs_packages")
 
@@ -233,13 +234,23 @@ def updates_match(source, local, server):
             and expected == Counter(map(typed, local["updates"])) == Counter(map(typed, server["updates"])))
 
 
+def warning_counts(warnings):
+    require(isinstance(warnings, list))
+    counts = Counter()
+    for item in warnings:
+        require(isinstance(item, str) and item.strip())
+        # A stray space must not turn a tracked code into an ignored advisory.
+        # Free-text server advisories remain outside this comparison.
+        if item.strip() in IMPORT_WARNINGS:
+            require(item == item.strip())
+            counts[item] += 1
+    return counts
+
+
 def audit(report):
-    sections, warnings = report["audit"]["sections"], report["warnings"]
-    require(isinstance(sections, dict) and isinstance(warnings, list)
-            and all(isinstance(item, str) for item in warnings))
-    # Importers preserve these availability flags. Server-only advisories
-    # added by later catalog/OVAL assessment are outside this comparison.
-    return sections, set(warnings) & ({WARNING, MSI_WARNING} | SOFTWARE_WARNINGS | UPDATE_WARNINGS)
+    sections = report["audit"]["sections"]
+    require(isinstance(sections, dict))
+    return sections, warning_counts(report["warnings"])
 
 
 def registry(report):
@@ -311,8 +322,7 @@ def _compare(raw, exported):
     require(platform is not None)
     left, local_warnings = audit(local)
     right, server_warnings = audit(server)
-    incoming_warnings = source.get("warnings", [])
-    require(isinstance(incoming_warnings, list) and all(isinstance(w, str) for w in incoming_warnings))
+    incoming_warnings = warning_counts(source.get("warnings", []))
     msi_fallback = MSI_WARNING in incoming_warnings
     expected = windows_audit.SECTIONS.keys()
     require(left.keys() == expected)
@@ -330,7 +340,9 @@ def _compare(raw, exported):
 
     supplied = supplied_applications(source)
     source_identity = managed_inventory.windows_node_identity(doc, text(source["host"]), source)
-    source_warnings = set(incoming_warnings) & (SOFTWARE_WARNINGS | UPDATE_WARNINGS)
+    # Raw codes may be deduplicated on import. The two imported documents
+    # must still agree on the multiplicity of each tracked warning.
+    source_warnings = incoming_warnings.keys() & (SOFTWARE_WARNINGS | UPDATE_WARNINGS)
     flags = {
         "source_sections_match": all(sections_preserved(doc["sections"], saved, platform=platform, inventory=source)
                                      for saved in (left, right)),
@@ -343,7 +355,7 @@ def _compare(raw, exported):
         "application_paths_match": application_paths(source) == application_paths(local) == application_paths(server),
         "updates_match": (updates_match(source, local, server)
                           and source.get("update_scope") == local.get("update_scope") == server.get("update_scope")
-                          and (local_warnings & UPDATE_WARNINGS) == (server_warnings & UPDATE_WARNINGS)),
+                          and all(local_warnings[code] == server_warnings[code] for code in UPDATE_WARNINGS)),
         "host_match": text(source["host"]) == text(local["host"]) == text(server["host"]),
         # Both importers trim the WMI caption. Exported fields must already have their final form.
         "os_match": (text(source["os"]).strip(" ") == text(local["os"]) == text(server["os"])
@@ -351,7 +363,7 @@ def _compare(raw, exported):
                              for key in ("release", "build", "architecture"))),
         "timestamp_match": (instant(doc["captured_at"]) == instant(local["facts_captured_at"])
                             == instant(server["facts_captured_at"]) and server.get("facts_time_source") != "received"),
-        "warning_match": (local_warnings == server_warnings and source_warnings <= local_warnings
+        "warning_match": (local_warnings == server_warnings and source_warnings <= local_warnings.keys()
                           and msi_fallback == (MSI_WARNING in local_warnings)),
         "registry_match": registry(source) == registry(local) == registry(server),
         "software_match": software(local["software"]) == software(server["software"]),

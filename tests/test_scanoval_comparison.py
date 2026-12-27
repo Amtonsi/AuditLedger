@@ -118,6 +118,27 @@ class CompareDefinitionsTests(TestCase):
                 with self.assertRaises(ValueError):
                     comparison.indexed_results(BytesIO(xml))
 
+    def test_rejects_results_hidden_outside_their_collection(self):
+        raw = results((1, "true"))
+        shadow = b'<definition definition_id="oval:demo:def:1" version="1" result="false"/>'
+        for xml in (raw.replace(b'/>', b'>' + shadow + b'</definition>', 1),
+                    raw.replace(b'</system>', shadow + b'</system>'),
+                    raw.replace(b'</system>', b'<other>' + shadow + b'</other></system>'),
+                    raw.replace(b'</system>', b'<other><definitions/></other></system>')):
+            with self.subTest(xml=xml), self.assertRaises(ValueError):
+                comparison.indexed_results(BytesIO(xml))
+
+    def test_foreign_rule_definition_is_not_an_outcome_and_deep_markup_is_rejected(self):
+        raw = results((1, "true"))
+        embedded = (f'<oval_definitions xmlns="{comparison.oval.NS["d"]}"><definitions>'
+                    '<definition id="oval:demo:def:1" version="1"/></definitions></oval_definitions>').encode()
+        decorated = raw.replace(b'<results>', embedded + b'<results>')
+        self.assertEqual(comparison.indexed_results(BytesIO(decorated)),
+                         {("oval:demo:def:1", "1", "1"): "true"})
+        nested = b'<extra>' * 64 + b'</extra>' * 64
+        with self.assertRaises(ValueError):
+            comparison.indexed_results(BytesIO(raw.replace(b'</system>', nested + b'</system>')))
+
     def test_invalid_filtered_row_cannot_agree_with_an_absent_result(self):
         raw = results((2, "false"))
         with self.assertRaises(ValueError):

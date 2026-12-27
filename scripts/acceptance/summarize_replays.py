@@ -98,6 +98,12 @@ def difference_categories(cells):
     return categories
 
 
+# Keep the public count-only verifier usable with Python's standard library.
+# Match the archive reader's test ID and positive version/instance formats.
+TEST_ID = re.compile(r"oval:[a-zA-Z0-9._-]{1,110}:tst:[1-9][0-9]{0,17}")
+POSITIVE = re.compile(r"[1-9][0-9]{0,17}")
+
+
 def difference_reasons(source, different, cells):
     """Check the bounded sample but publish only allowlisted aggregate counts."""
     reasons = histogram(source["totals"], ("all_on_existing_files", "unclassified"))
@@ -107,9 +113,11 @@ def difference_reasons(source, different, cells):
     require(isinstance(examples, list) and len(examples) == min(25, different), "test examples")
     seen, pairs, codes = set(), Counter(), Counter()
     for row in examples:
-        key = tuple(row[k] for k in ("id", "version", "instance"))
-        require(all(isinstance(value, str) and value for value in key) and key not in seen,
-                "duplicate or incomplete test example")
+        require(isinstance(row, dict), "test example")
+        key = tuple(row.get(k) for k in ("id", "version", "instance"))
+        require(all(isinstance(value, str) for value in key) and TEST_ID.fullmatch(key[0])
+                and POSITIVE.fullmatch(key[1]) and POSITIVE.fullmatch(key[2]) and key not in seen,
+                "duplicate or invalid test example")
         seen.add(key)
         ref, now = row["reference"], row["python"]
         require(ref != now == row["rust"] and cells[ref, now] > 0, "example transition")

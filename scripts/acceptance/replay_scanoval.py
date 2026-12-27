@@ -20,6 +20,12 @@ from auditledger import oval, oval_altex, oval_evaluator, windows_platform
 R, D, S, C = (f"{{{oval.NS[prefix]}}}" for prefix in "rdsc")
 SECTIONS = {D + name for name in ("definitions", "tests", "objects", "states", "variables")}
 BASE = (R + "oval_results", R + "results", R + "system")
+RESULT_SECTIONS = {path[-1]: path for path in (
+    BASE[:1], BASE[:2], BASE, (*BASE, R + "definitions"), (*BASE, R + "tests"),
+)}
+RESULT_ROWS = {R + "definitions": R + "definition", R + "tests": R + "test"}
+RESULT_PATHS = {**RESULT_SECTIONS, **{row: (*RESULT_SECTIONS[section], row)
+                                    for section, row in RESULT_ROWS.items()}}
 # The archive embeds a complete rule set as well as the recorded outcomes.
 # This is a streaming-only offline limit, separate from the web upload limit.
 MAX_ARCHIVE = 384 * 1024 * 1024
@@ -130,24 +136,50 @@ def read_result(element, index, kind):
         index["checks"][key] = (element.get("check_existence", "at_least_one_exists"), element.get("check"))
 
 
+def validate_result_position(stack, seen):
+    """Reject hidden or split result rows before discarding or retaining XML subtrees."""
+    if len(stack) > 64:
+        raise ValueError("Excessive depth in OVAL results")
+    tag = stack[-1].tag
+    if len(stack) > 1:
+        row = RESULT_ROWS.get(stack[-2].tag)
+        if row is not None and row != tag:
+            raise ValueError("Unexpected entry in OVAL result section")
+    # The archive also embeds definitions in the rules namespace. The same
+    # local names there are legal, but cannot stand in for a result section.
+    expected = RESULT_PATHS.get(tag)
+    if expected is None:
+        if len(stack) <= 4:
+            similar = RESULT_SECTIONS.get(R + tag.rsplit("}", 1)[-1])
+            if similar and tuple(n.tag for n in stack[:-1]) == similar[:-1]:
+                raise ValueError("Inconsistent OVAL results namespace")
+        return
+    if len(stack) != len(expected) or tuple(n.tag for n in stack) != expected:
+        raise ValueError("Misplaced OVAL result row or section")
+    if tag in RESULT_SECTIONS:
+        if tag in seen:
+            raise ValueError("Duplicate OVAL result section")
+        seen.add(tag)
+
+
 def reference(stream):
     """Retain a single rule or result at a time, plus the embedded characteristics."""
     index = {"definitions": {}, "tests": {}, "items": {}, "checks": {}, "rules": {}}
     stack = []
     systems = rules = sections = nodes = 0
-    seen = set()
+    seen, result_sections = set(), set()
     selected = None
     for event, node in iterparse(stream, ("start", "end"), forbid_dtd=True):
         if event == "start":
             nodes += 1
             stack.append(node)
-            if len(stack) > 64 or nodes > 8_000_000:
-                raise ValueError("Excessive depth or node count")
+            if nodes > 8_000_000:
+                raise ValueError("Excessive node count")
+            validate_result_position(stack, result_sections)
             if selected is not None:
                 continue
             path = tuple(n.tag for n in stack)
-            if ((path[:-1] == (BASE[0], D + "oval_definitions") and path[-1] in SECTIONS)
-                    or (path[:-1] == BASE and path[-1] in {R + "definitions", R + "tests"})):
+            if path[:-1] == (BASE[0], D + "oval_definitions") and path[-1] in SECTIONS:
                 if path in seen:
                     raise ValueError("Duplicate archive section")
                 seen.add(path)

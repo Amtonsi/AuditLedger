@@ -36,6 +36,47 @@ def pair():
 
 
 class SoftwareParityTests(unittest.TestCase):
+    def test_matching_services_need_distinct_nonblank_names_to_prove_completeness(self):
+        top, direct = pair()
+        agent = top["inventory"]
+        platform = tool.windows_platform.from_report(agent)
+        for entries, expected in (
+            ([], True),
+            ([{"name": "Example"}], True),
+            ([{"name": "Example", "display": "Shared", "state": "Running", "startup": "Auto",
+               "identity": "PRIVATE", "binary": None, "unquoted_path": False},
+              {"name": "Other", "display": "Shared", "state": None, "pid": 0}], True),
+            ([{}], False),
+            ([{"display": "Example"}], False),
+            ([{"name": None}], False),
+            ([{"name": 1}], False),
+            ([{"name": " \t"}], False),
+            ([{"name": "Example"}, {"name": "Example"}], False),
+            ([{"name": "Example", "state": "Running"}, {"name": "EXAMPLE", "state": "Stopped"}], False),
+        ):
+            with self.subTest(entries=entries):
+                section = {"services": {"status": "collected", "value": {"entries": entries}}}
+                summary = tool.compare_sections(section, copy.deepcopy(section), platform, agent, direct)
+                result = summary["by_section"]["services"]
+                self.assertTrue(result["entry_equal"])
+                self.assertTrue(result["value_equal"])
+                self.assertEqual(summary["equal"], 1)
+                self.assertIs(result["complete"], expected)
+                self.assertEqual(summary["complete"], int(expected))
+                self.assertNotIn("PRIVATE", json.dumps(summary))
+
+    def test_service_name_validation_does_not_normalize_the_compared_rows(self):
+        top, direct = pair()
+        agent = top["inventory"]
+        platform = tool.windows_platform.from_report(agent)
+        left = {"services": {"status": "collected", "value": {"entries": [{"name": "Example"}]}}}
+        right = {"services": {"status": "collected", "value": {"entries": [{"name": "EXAMPLE"}]}}}
+        summary = tool.compare_sections(left, right, platform, agent, direct)
+        self.assertEqual(summary["different"], 1)
+        self.assertEqual(summary["complete"], 0)
+        self.assertFalse(summary["by_section"]["services"]["entry_equal"])
+        self.assertFalse(summary["by_section"]["services"]["value_equal"])
+
     def test_equal_partial_rows_do_not_hide_different_collection_counts(self):
         for key, field in (("msi", "failures_dropped"), ("files", "files_seen"),
                            ("files", "directories_seen"), ("files", "binaries_seen"),

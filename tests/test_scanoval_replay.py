@@ -166,6 +166,17 @@ class ArchiveReplayTests(TestCase):
             with self.subTest(field=field), self.assertRaisesRegex(ValueError, "do not match"):
                 self.run_replay(**{field: source})
 
+    def test_rejects_misplaced_or_unexpected_archive_outcomes(self):
+        self.assertEqual(len(replay.reference(BytesIO(ARCHIVE_XML.encode()))["definitions"]), 1)
+        shadow = '<definition definition_id="oval:demo:def:1" version="1" result="false"/>'
+        for xml in (ARCHIVE_XML.replace('</test>', shadow + '</test>'),
+                    ARCHIVE_XML.replace('</test>', '<test test_id="oval:demo:tst:7" version="2" result="true"/></test>'),
+                    ARCHIVE_XML.replace('</tests>', '<extra/></tests>'),
+                    ARCHIVE_XML.replace('</results>', '</results><results/>'),
+                    ARCHIVE_XML.replace('</system>', '<other>' + shadow + '</other></system>')):
+            with self.subTest(xml=xml), self.assertRaises(ValueError):
+                replay.reference(BytesIO(xml.encode()))
+
     def test_rejects_missing_duplicate_and_multi_system_data(self):
         for xml in (
             ARCHIVE_XML.replace("oval_system_characteristics", "other"),
