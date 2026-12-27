@@ -1,10 +1,10 @@
 {
   "version": "1.1.0",
   "date": "2026-12-27",
-  "application_commit": "f1316b73691418adc6fedca2baec30018cd84299",
+  "application_commit": "5704c24c998db3bbdad0d4a6d01d3fc64b7693ef",
   "test_scope": "selected unit, regression, synthetic integration and packaging tests",
   "live_target_scans": 0,
-  "server_binary_sha256": "31cd6ae540aa3a4532a46e2a1dc5281cadd1aa9d3872314de93b596577422255",
+  "server_binary_sha256": "219e4619c08ed12dbe346e2ca62581e1944230ad775363586601cb43f07f6d10",
   "migration_count": 53,
   "migrations_sha256": "3ae06aeab777584be6b756060a00679b080413815bc21cc286adf12faee48b12",
   "tests": {
@@ -119,5 +119,25 @@
     "false": 13,
     "not_evaluated": 2,
     "total": 86
-  }
+  },
+  "comparison_build": {
+    "application_commit": "f1316b73691418adc6fedca2baec30018cd84299",
+    "sha256": "31cd6ae540aa3a4532a46e2a1dc5281cadd1aa9d3872314de93b596577422255",
+    "scope": [
+      "tests",
+      "test_web",
+      "downloads",
+      "upgrade_fixture"
+    ]
+  },
+  "final_packaging": {
+    "smoke": "Native payload: 53 migrations, 46 templates, 37 static assets.",
+    "actual_setup_and_first_launch": "see release evidence provided with installer",
+    "agent_executables_unchanged": true
+  },
+  "report_fixes": [
+    "Count BDU-only records separately from CVE",
+    "Identify NVD in stored Linux reports",
+    "Link to available catalog evidence in snapshot view"
+  ]
 }
