@@ -10,6 +10,12 @@ use serde_json::{Map, Value, json};
 
 use crate::{auth::AuthError, windows_catalog};
 
+mod pdf;
+
+pub(crate) fn render_pdf(snapshot: &Value) -> Result<Vec<u8>, AuthError> {
+    pdf::render(snapshot)
+}
+
 const WINDOWS_PRODUCT: &str = "Windows 10 Version 22H2";
 const SEVERITIES: [(&str, &str); 5] = [
     ("critical", "Критический"),
@@ -401,16 +407,21 @@ fn audit_tables(
     assessment: &InventoryAssessment,
 ) -> AuditTables {
     let mut entries = Vec::new();
-    for row in rows(report.get("software")) {
-        if string(&row, "kind") == "file" && !rows(row.get("evidence")).is_empty() {
-            for evidence in rows(row.get("evidence")) {
-                let mut expanded = row.clone();
-                expanded["evidence"] = json!([evidence]);
-                entries.push(expanded);
+    for mut row in rows(report.get("software")) {
+        if string(&row, "kind") == "file" {
+            // Split one product into its observed files without copying the
+            // entire evidence list for each printed row.
+            let observations = row.get_mut("evidence").and_then(Value::as_array_mut);
+            if let Some(items) = observations.filter(|items| !items.is_empty()) {
+                for evidence in std::mem::take(items) {
+                    let mut expanded = row.clone();
+                    expanded["evidence"] = Value::Array(vec![evidence]);
+                    entries.push(expanded);
+                }
+                continue;
             }
-        } else {
-            entries.push(row);
         }
+        entries.push(row);
     }
     let mut software: Vec<Value> = entries
         .into_iter()
@@ -771,8 +782,11 @@ fn process_labels_value(row: &Value) -> String {
 }
 
 fn version_evidence_labels_value(item: &Value) -> Vec<String> {
-    rows(item.get("version_evidence"))
-        .iter()
+    version_observations(&item["version_evidence"])
+}
+
+fn version_observations(entries: &Value) -> Vec<String> {
+    entries.as_array().into_iter().flatten()
         .map(|record| {
             let source = string(record, "source");
             let source = match source {
@@ -936,12 +950,13 @@ pub(crate) fn version_evidence_labels(item: TemplateValue) -> Result<Vec<String>
 }
 
 pub(crate) fn review_criteria(item: TemplateValue) -> Result<Vec<String>, TemplateError> {
-    let item = template_json(&item)?;
-    let criteria = rows(item.get("criteria"));
-    Ok(criteria
-        .iter()
+    Ok(review_criteria_value(&template_json(&item)?))
+}
+
+fn review_criteria_value(item: &Value) -> Vec<String> {
+    item["criteria"].as_array().into_iter().flatten()
         .map(|criterion| {
-            if string(&item, "source") == "bdu" {
+            if string(item, "source") == "bdu" {
                 [string(criterion, "version"), string(criterion, "platform")]
                     .into_iter()
                     .filter(|part| !part.is_empty())
@@ -951,7 +966,7 @@ pub(crate) fn review_criteria(item: TemplateValue) -> Result<Vec<String>, Templa
                 affected_range_labels_value(criterion).join(" · ")
             }
         })
-        .collect())
+        .collect()
 }
 
 pub(crate) fn anchor(item: TemplateValue) -> Result<String, TemplateError> {
@@ -1247,17 +1262,21 @@ fn product_risks(matches: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+fn linux_context(snapshot: &Value, result: &Value) -> Result<Value, AuthError> {
+    let saved = json!({
+        "id": snapshot["id"], "asset": snapshot["asset"], "platform": "linux",
+        "source_name": "Управляемая инвентаризация", "created_at": snapshot["captured_at"],
+        "input_sha256": result["results_sha256"], "report": result,
+    });
+    let mut context = crate::oval_export::report_context(&saved)?;
+    context["packages"] = snapshot["report"].get("software").cloned().unwrap_or_else(|| json!([]));
+    Ok(context)
+}
+
 pub(crate) fn render_html(snapshot: &Value) -> Result<Vec<u8>, AuthError> {
     let report = snapshot.get("report").cloned().unwrap_or_else(|| json!({}));
     if let Some(result) = report.get("linux_oval") {
-        let saved = json!({
-            "id": snapshot["id"], "asset": snapshot["asset"], "platform": "linux",
-            "source_name": "Управляемая инвентаризация", "created_at": snapshot["captured_at"],
-            "input_sha256": result["results_sha256"], "report": result,
-        });
-        let mut context = crate::oval_export::report_context(&saved)?;
-        context["packages"] = report.get("software").cloned().unwrap_or_else(|| json!([]));
-        return crate::oval_export::render_html(&context);
+        return crate::oval_export::render_html(&linux_context(snapshot, result)?);
     }
     let audit = report.get("audit").cloned().unwrap_or_else(|| json!({}));
     let order = FindingOrder::new(&audit);

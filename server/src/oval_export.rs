@@ -1,6 +1,6 @@
 use std::{fmt::Write as _, fs::File, io::BufWriter, path::PathBuf};
 
-use printpdf::{Mm, PdfDocument, PdfLayerIndex, PdfPageIndex};
+use printpdf::{Color, Line, Mm, PdfDocument, PdfLayerIndex, PdfPageIndex, Point, Rgb};
 use serde_json::{Value, json};
 
 use crate::auth::AuthError;
@@ -695,6 +695,27 @@ fn pdf_font_path() -> Option<PathBuf> {
     .find(|path| path.is_file())
 }
 
+fn ink(red: u8, green: u8, blue: u8) -> Color {
+    Color::Rgb(Rgb::new(
+        f32::from(red) / 255.0,
+        f32::from(green) / 255.0,
+        f32::from(blue) / 255.0,
+        None,
+    ))
+}
+
+fn divider(layer: &printpdf::PdfLayerReference, y: f32) {
+    layer.set_outline_color(ink(156, 181, 193));
+    layer.set_outline_thickness(0.5);
+    layer.add_line(Line {
+        points: vec![
+            (Point::new(Mm(16.0), Mm(y)), false),
+            (Point::new(Mm(194.0), Mm(y)), false),
+        ],
+        is_closed: false,
+    });
+}
+
 fn pdf_footer(
     doc: &printpdf::PdfDocumentReference,
     page: PdfPageIndex,
@@ -702,7 +723,10 @@ fn pdf_footer(
     font: &printpdf::IndirectFontRef,
     number: usize,
 ) {
-    doc.get_page(page).get_layer(layer).use_text(
+    let layer = doc.get_page(page).get_layer(layer);
+    divider(&layer, 15.5);
+    layer.set_fill_color(ink(60, 84, 99));
+    layer.use_text(
         format!("AuditLedger · Страница {number}"),
         8.0,
         Mm(16.0),
@@ -767,37 +791,58 @@ fn render_pdf_table(
         .map(|width| width * 178.0 / total)
         .collect::<Vec<_>>();
     let header = pdf_table_cells(&columns, &widths);
-    let mut table_rows = Vec::with_capacity(rows.len() + 1);
-    table_rows.push(header.clone());
-    for row in rows {
-        table_rows.push(pdf_table_cells(&row, &widths));
+    let height = |cells: &[Vec<String>]| cells.iter().map(Vec::len).max().unwrap_or(1);
+    let header_height = height(&header) as f32 * 4.2 + 1.5;
+    let page_capacity = 280.0 - 20.0 - header_height;
+    if page_capacity < 0.0 {
+        return Err(AuthError::Unavailable);
     }
-    for (index, cells) in table_rows.iter().enumerate() {
-        let height = cells.iter().map(Vec::len).max().unwrap_or(1);
-        for line in 0..height {
+    let draw_header = |page, layer, y: &mut f32| {
+        let band = doc.get_page(page).get_layer(layer);
+        band.set_fill_color(ink(13, 82, 103));
+        for line in 0..height(&header) {
+            draw_pdf_table_line(doc, page, layer, font, &header, &widths, line, *y);
+            *y -= 4.2;
+        }
+        divider(&band, *y + 2.6);
+        band.set_fill_color(ink(26, 39, 48));
+        *y -= 1.5;
+    };
+    let new_page = |page, layer, page_number: &mut usize, y: &mut f32| {
+        pdf_footer(doc, page, layer, font, *page_number);
+        *page_number += 1;
+        *y = 280.0;
+        doc.add_page(Mm(210.0), Mm(297.0), "Report")
+    };
+    if rows.is_empty() {
+        if *y < 20.0 + header_height {
+            (page, layer) = new_page(page, layer, page_number, y);
+        }
+        draw_header(page, layer, y);
+        return Ok((page, layer));
+    }
+    let mut first = true;
+    for row in rows {
+        let cells = pdf_table_cells(&row, &widths);
+        let lines = height(&cells);
+        let span = (lines.saturating_sub(1)) as f32 * 4.2;
+        // Keep ordinary rows together. Exceptionally tall rows can span pages.
+        let minimum = if span <= page_capacity { span } else { 0.0 };
+        let needed = minimum + if first { header_height } else { 0.0 };
+        if *y < 20.0 + needed {
+            (page, layer) = new_page(page, layer, page_number, y);
+            first = true;
+        }
+        if first {
+            draw_header(page, layer, y);
+            first = false;
+        }
+        for line in 0..lines {
             if *y < 20.0 {
-                pdf_footer(doc, page, layer, font, *page_number);
-                (page, layer) = doc.add_page(Mm(210.0), Mm(297.0), "Report");
-                *page_number += 1;
-                *y = 280.0;
-                if index > 0 {
-                    for header_line in 0..header.iter().map(Vec::len).max().unwrap_or(1) {
-                        draw_pdf_table_line(
-                            doc,
-                            page,
-                            layer,
-                            font,
-                            &header,
-                            &widths,
-                            header_line,
-                            *y,
-                        );
-                        *y -= 4.2;
-                    }
-                    *y -= 1.5;
-                }
+                (page, layer) = new_page(page, layer, page_number, y);
+                draw_header(page, layer, y);
             }
-            draw_pdf_table_line(doc, page, layer, font, cells, &widths, line, *y);
+            draw_pdf_table_line(doc, page, layer, font, &cells, &widths, line, *y);
             *y -= 4.2;
         }
         *y -= 1.5;
@@ -823,24 +868,35 @@ fn render_pdf_blocks(title: &str, blocks: Vec<PdfBlock>) -> Result<Vec<u8>, Auth
                     PdfStyle::Body => (10.0, 16.0, 4.8, 102),
                     PdfStyle::Detail => (9.0, 20.0, 4.5, 112),
                 };
-                for line in wrap_pdf(&value, limit) {
-                    if y < 20.0 {
+                let heading = matches!(style, PdfStyle::Title | PdfStyle::Section);
+                let lines = wrap_pdf(&value, limit);
+                if matches!(style, PdfStyle::Section) && y < 280.0 {
+                    y -= 3.0;
+                }
+                for (i, line) in lines.iter().enumerate() {
+                    // Reserve a normal header and at least the start of its content.
+                    let reserve = if heading && i == 0 {
+                        (lines.len() as f32 * leading + 10.0).min(260.0)
+                    } else {
+                        0.0
+                    };
+                    if y < 20.0 + reserve && y < 280.0 {
                         pdf_footer(&doc, page, layer, &font, page_number);
                         (page, layer) = doc.add_page(Mm(210.0), Mm(297.0), "Report");
                         page_number += 1;
                         y = 280.0;
                     }
-                    doc.get_page(page).get_layer(layer).use_text(
-                        line,
-                        size,
-                        Mm(indent),
-                        Mm(y),
-                        &font,
-                    );
+                    let current = doc.get_page(page).get_layer(layer);
+                    current.set_fill_color(match style {
+                        PdfStyle::Title => ink(21, 48, 68),
+                        PdfStyle::Section => ink(13, 82, 103),
+                        _ => ink(26, 39, 48),
+                    });
+                    current.use_text(line.as_str(), size, Mm(indent), Mm(y), &font);
                     y -= leading;
                 }
-                if matches!(style, PdfStyle::Title | PdfStyle::Section) {
-                    y -= 2.0;
+                if matches!(style, PdfStyle::Title) {
+                    y -= 1.5;
                 }
             }
             PdfBlock::Table {

@@ -2767,9 +2767,14 @@ fn managed_inventory_download_response(
             "text/html",
             "html",
         ),
+        "pdf" => (
+            crate::managed_audit_report::render_pdf(&saved)?,
+            "application/pdf",
+            "pdf",
+        ),
         _ => {
             return Err(AuthError::InvalidInput(
-                "Выберите формат JSON или HTML.".into(),
+                "Выберите формат JSON, PDF или HTML.".into(),
             ));
         }
     };
@@ -4450,6 +4455,42 @@ mod tests {
             response.headers()[axum::http::header::CONTENT_TYPE],
             "text/html"
         );
+    }
+
+    #[test]
+    fn inventory_download_accepts_pdf_and_preserves_attachment_type() {
+        let _guard = crate::test_env::ENVIRONMENT.lock().unwrap();
+        let mut restore = crate::test_env::EnvRestore::new();
+        restore.set(crate::protected_files::EXPORT_REQUIRED, "0");
+        let uri = "/download?format=pdf&encrypted=true".parse().unwrap();
+        let query = axum::extract::Query::<super::ManagedInventoryDownloadQuery>::try_from_uri(&uri)
+            .unwrap();
+        assert!(query.0.encrypted);
+        assert_eq!(query.0.output_format, "pdf");
+        let response = super::managed_inventory_download_response(
+            crate::managed_audit_report::rich_snapshot(),
+            "pdf",
+            "snapshot-1",
+            false,
+            false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_TYPE],
+            "application/pdf"
+        );
+        assert_eq!(
+            response.headers()[axum::http::header::CONTENT_DISPOSITION],
+            r#"attachment; filename="inventory-snapshot-1.pdf""#
+        );
+        assert!(matches!(
+            super::managed_inventory_download_response(
+                serde_json::json!({}), "zip", "snapshot-1", false, false, true
+            ),
+            Err(crate::auth::AuthError::InvalidInput(_))
+        ));
     }
 
     #[test]

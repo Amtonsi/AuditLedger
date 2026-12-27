@@ -448,9 +448,11 @@ fn provisions_runtime_role_and_persists_project_access() {
     assert!(inventory_html.contains("workspace-rail-desktop"));
     assert!(inventory_html.contains("node-reports\" aria-current=\"page\""));
     assert!(inventory_html.contains("lab-current.example"));
-    assert!(inventory_html.contains(&format!(
-        "managed-inventory&#x2f;{current_snapshot}&#x2f;download"
-    )));
+    for format in ["json", "pdf", "html"] {
+        assert!(inventory_html.contains(&format!(
+            "managed-inventory&#x2f;{current_snapshot}&#x2f;download?format={format}"
+        )));
+    }
     assert!(!inventory_html.contains("lab-reassessment.example"));
 
     let first_xml = br#"<oval_results xmlns="http://oval.mitre.org/XMLSchema/oval-results-5" xmlns:s="http://oval.mitre.org/XMLSchema/oval-system-characteristics-5"><results><system><definitions><definition definition_id="oval:test:def:1" version="1" class="vulnerability" result="false"/></definitions><s:oval_system_characteristics><s:system_info><s:os_name>Linux</s:os_name><s:primary_host_name>db-host.example</s:primary_host_name></s:system_info></s:oval_system_characteristics></system></results></oval_results>"#;

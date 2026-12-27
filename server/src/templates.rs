@@ -557,7 +557,7 @@ mod tests {
             request => serde_json::json!({"url":{"path":"/projects/p/network/managed-inventory"}}),
             project => serde_json::json!({"id":"p"}), user => false, rows => Vec::<Value>::new(),
             selected => selected, can_reassess => false, can_manage_agents => false,
-            managed_native_exports => false, reassessments => Vec::<Value>::new(),
+            reassessments => Vec::<Value>::new(),
             snapshot_filter_error => Value::from(()), snapshot_query => "", snapshot_subnet => "",
             snapshot_sort => "recent", snapshot_filters => "", snapshot_history => false,
             snapshot_view_filters => "history=1", next_page => Value::from(()),
@@ -565,7 +565,7 @@ mod tests {
         )).unwrap();
         assert!(page.contains("download?format=json") && page.contains("Скачать JSON"));
         assert!(page.contains("download?format=html") && page.contains("Скачать HTML"));
-        assert!(!page.contains("download?format=pdf"));
+        assert!(page.contains("download?format=pdf") && page.contains("Скачать PDF"));
         for label in ["Windows OVAL · данные снимка", "Другие классы OVAL · 3",
                       "исправления и конфигурация · 1", "fixture-profile", "Доступно 47", "неполных 4", "нет в снимке 2",
                       "расчёт Windows OVAL", "недостаточно данных", "2025-11-30T00:00:00Z",
@@ -617,7 +617,7 @@ mod tests {
             request => serde_json::json!({"url":{"path":"/projects/p/network/managed-inventory"}}),
             project => serde_json::json!({"id":"p"}), user => false, rows => Vec::<Value>::new(),
             selected => Value::from(()), can_reassess => false, can_manage_agents => false,
-            managed_native_exports => false, reassessments => Vec::<Value>::new(),
+            reassessments => Vec::<Value>::new(),
             snapshot_filter_error => "Укажите подсеть в формате CIDR.",
             snapshot_query => "Тест & QA", snapshot_subnet => "192.0.2.0/99",
             snapshot_sort => "subnet_asc", snapshot_filters => "history=1", snapshot_history => true,

@@ -55,13 +55,13 @@ def snapshot():
     }
 
 
-def card(saved, *, native=True, encrypted=False, rows=(), **options):
+def card(saved, *, encrypted=False, rows=(), **options):
     env = Environment(loader=PackageLoader("auditledger"), autoescape=select_autoescape(("html",)))
     return env.get_template("managed_inventory.html").render(
         project={"id": "example"}, request={"url": {"path": "/projects/example/network/managed-inventory"}},
         user=False, url_for=lambda name, path: "/static" + path, selected=saved, rows=rows, snapshot_sort="recent",
         report_encryption_required=lambda: encrypted, report_encryption_available=lambda: True,
-        managed_native_exports=not native, can_reassess=False, can_manage_agents=False,
+        can_reassess=False, can_manage_agents=False,
         software_sources=managed_inventory.WINDOWS_SOURCES, software_groups=managed_inventory.WINDOWS_SOFTWARE_GROUPS,
         software_coverage_labels=managed_inventory.SOFTWARE_COVERAGE_LABELS,
         audit_coverage_rows=snapshot_supplement.coverage_rows(saved["report"], saved["transport"]) if saved else [],
@@ -139,7 +139,9 @@ class SnapshotUiTests(TestCase):
                 self.assertIn(root + current + "#saved-snapshots", page.navigation)
                 self.assertIn(root + "before=s1&" + filters + "#saved-snapshots", page.navigation)
                 self.assertEqual(page.sections, int(bool(selected)))
-                self.assertEqual(len(page.downloads), 2 if selected else 0)
+                download = "/projects/example/network/managed-inventory/s1/download?format="
+                formats = ("json", "pdf", "html", "pdf&encrypted=true") if selected else ()
+                self.assertEqual(page.downloads, [download + name for name in formats])
 
     def test_project_mark_keeps_its_layers_without_the_full_portal_bitmap(self):
         html = card(snapshot())
@@ -153,11 +155,13 @@ class SnapshotUiTests(TestCase):
         for encrypted in (False, True):
             with self.subTest(encrypted=encrypted):
                 page = card(snapshot(), encrypted=encrypted)
-                self.assertEqual(SnapshotPage(page).downloads, [base + "json", base + "html"])
-                for label in ("JSON", "HTML"):
-                    self.assertIn("Скачать " + label + (".age" if encrypted else "") + "</a>", page)
-        self.assertEqual(SnapshotPage(card(snapshot(), native=False)).downloads,
-                         [base + name for name in ("json", "pdf", "html", "pdf&encrypted=1")])
+                formats = ["json", "pdf", "html"]
+                expected = [base + name for name in formats]
+                if not encrypted:
+                    expected.append(base + "pdf&encrypted=true")
+                self.assertEqual(SnapshotPage(page).downloads, expected)
+                for name in formats:
+                    self.assertIn("Скачать " + name.upper() + (".age" if encrypted else "") + "</a>", page)
 
     def test_card_and_html_keep_the_same_visible_counts_without_raw_values(self):
         saved = snapshot()

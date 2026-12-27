@@ -21,7 +21,7 @@
           <th scope="row"><a href="{{ network_root }}/managed-inventory?report={{ report.id }}">{{ report.hostname or report.address }}</a><br><code>{{ report.address }}</code></th>
           <td>{{ platforms[report.platform] }}</td><td>Инвентаризация и аудит</td>
           <td><time datetime="{{ report.captured_at.isoformat() }}">{{ report.captured_at.strftime('%d.%m.%Y %H:%M %Z') }}</time></td>
-          <td><div class="operations-actions">{% for format in ("pdf", "html", "json") %}<a href="{{ export }}?format={{ format }}">{{ format | upper }}</a>{% endfor %}</div></td>
+          <td><div class="operations-actions">{% for format in ("pdf", "html", "json") %}<a href="{{ export }}?format={{ format }}">{{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}</div></td>
         </tr>
       {% endfor %}
       {% for report in reports %}
@@ -30,7 +30,7 @@
           <th scope="row"><a href="?report_id={{ report.id }}">{{ report.asset }}</a></th>
           <td>{{ platforms[report.platform] }}</td><td>OVAL · {{ report.source_name }}</td>
           <td><time datetime="{{ report.created_at.isoformat() }}">{{ report.created_at.strftime('%d.%m.%Y %H:%M %Z') }}</time></td>
-          <td><div class="operations-actions">{% for format in ("pdf", "xml", "html") %}<a href="{{ export }}?format={{ format }}">{{ format | upper }}</a>{% endfor %}</div></td>
+          <td><div class="operations-actions">{% for format in ("pdf", "xml", "html") %}<a href="{{ export }}?format={{ format }}">{{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}</div></td>
         </tr>
       {% endfor %}
       </tbody>

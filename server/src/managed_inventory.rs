@@ -1050,7 +1050,7 @@ pub(crate) fn page(
             "conflict":"есть разные снимки с одинаковым временем сбора"
         }),
         password_fields => crate::managed_audit_report::password_fields(),
-        next_page => next_page, managed_native_exports => false
+        next_page => next_page
     ))
 }
 

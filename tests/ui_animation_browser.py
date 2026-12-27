@@ -119,7 +119,7 @@ def render_pages(destination: Path) -> dict[str, bytes]:
     pages["/snapshot.html"] = environment.get_template("managed_inventory.html").render(
         request=ns({"url": {"path": INVENTORY}}), user=user, project=project, role=project.role,
         selected=dict(vars(row), address=row.asset, report=report), rows=[row], snapshot_sort="recent",
-        managed_native_exports=False, report_encryption_required=lambda: False,
+        report_encryption_required=lambda: False,
         audit_coverage_rows=[dict(label="Оборудование", observations=["WMI"], status="Собрано")],
         software_groups={"application": "Программы"}, software_sources={"registry": "Общесистемный реестр"},
         software_coverage_labels={"complete": "Собрано"},
