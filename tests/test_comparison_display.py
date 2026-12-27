@@ -116,6 +116,40 @@ class ComparisonDisplayTests(unittest.TestCase):
         for text in outputs.values():
             self.assertNotIn("Сверка сохранённых ответов Windows OVAL", text)
 
+    def test_incomplete_saved_reports_without_rows_survive_page_and_exports(self):
+        issues = [
+            {"asset": "192.0.2.100", "side": "before", "declared": 3, "observed": 0, "invalid_rows": False},
+            {"asset": "192.0.2.100", "side": "after", "declared": None, "observed": 0, "invalid_rows": True}]
+        outputs, _ = pages({"status": "inconclusive"}, windows=[], unpaired=True,
+                           coverage={"windows_oval_incomplete": issues})
+        for kind in ("task", "html", "pdf_text"):
+            with self.subTest(kind=kind):
+                text = outputs[kind]
+                self.assertEqual(text.count("Сверка сохранённых ответов Windows OVAL"), 1)
+                for value in ("192.0.2.100", "ранний запуск", "поздний запуск", "Заявлено строк — 3, доступно — 0",
+                              "Заявленное число строк неизвестно", "Повреждён список ответов"):
+                    self.assertIn(value, text)
+                self.assertNotIn("Профиль не указан", text)
+                self.assertNotIn("true ↔ false", text)
+                if kind != "pdf_text":
+                    self.assertIn('href="#windows-oval-title"', text)
+                    self.assertEqual(text.count('id="windows-oval-title"'), 1)
+
+    def test_report_warning_keeps_real_profile_rows_and_a_declared_zero(self):
+        issue = {"asset": "192.0.2.100", "side": "after", "declared": 0, "observed": 2, "invalid_rows": False}
+        rows = [{"asset": issue["asset"], "profile": name, "before": 1, "after": 1, "matched": 0,
+                 "changed": 0, "opposite": 0, "unresolved": 0, "unpaired_before": 1, "unpaired_after": 1}
+                for name in ("profile-one", "profile-two")]
+        outputs, _ = pages({"status": "inconclusive"}, windows=rows, unpaired=True,
+                           coverage={"windows_oval_incomplete": [issue]})
+        for kind in ("task", "html", "pdf_text"):
+            with self.subTest(kind=kind):
+                text = outputs[kind]
+                self.assertEqual(text.count("Заявлено строк — 0, доступно — 2"), 1)
+                self.assertNotIn("Заявленное число строк неизвестно", text)
+                for row in rows:
+                    self.assertEqual(text.count(row["profile"]), 1)
+
     def test_unpaired_windows_answers_are_visible_without_any_findings(self):
         row = comparison_row("alpha", "1")
         before = {"platform": "windows", "report": {"windows_oval": {"results": [row["before"]]}}}

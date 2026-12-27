@@ -268,13 +268,39 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
             delta["finding_count"].as_u64().unwrap_or(0)
         )));
     }
-    if let Some(comparisons) = delta["windows_oval_comparison"]
+    let comparisons = delta["windows_oval_comparison"]
         .as_array()
-        .filter(|rows| !rows.is_empty())
-    {
+        .filter(|rows| !rows.is_empty());
+    let incomplete = delta["windows_oval_incomplete"]
+        .as_array()
+        .filter(|rows| !rows.is_empty());
+    if comparisons.is_some() || incomplete.is_some() {
         items.push(TextPdfItem::Section(
             "Сверка сохранённых ответов Windows OVAL".into(),
         ));
+    }
+    for issue in incomplete.into_iter().flatten() {
+        let side = if issue["side"] == "before" {
+            "ранний запуск"
+        } else {
+            "поздний запуск"
+        };
+        let declared = issue["declared"]
+            .as_u64()
+            .map(|n| format!("Заявлено строк — {n}"))
+            .unwrap_or_else(|| "Заявленное число строк неизвестно".to_string());
+        let detail = if issue["invalid_rows"] == true {
+            " Повреждён список ответов."
+        } else {
+            ""
+        };
+        items.push(TextPdfItem::Text(format!(
+            "Неполный отчёт Windows OVAL. {} · {side}. {declared}, доступно — {}.{detail}",
+            dash(&issue["asset"]),
+            issue["observed"]
+        )));
+    }
+    if let Some(comparisons) = comparisons {
         items.push(TextPdfItem::Text(
             "Стрелка → показывает число ответов в раннем и позднем запусках. Ответы Windows OVAL учитываются отдельно от БДУ и CVE. Изменение ответа само по себе не подтверждает появление или устранение уязвимости.".into(),
         ));
@@ -369,6 +395,48 @@ mod tests {
             payload: json!({}),
             result: json!({}),
         }
+    }
+
+    #[test]
+    fn recorded_incomplete_only_exports_diagnostics_without_inventing_profile_rows() {
+        let old = run("old", "Ранний");
+        let new = run("new", "Поздний");
+        let delta = json!({
+            "managed":true, "same_scope":true, "complete":true, "paired":0, "skipped":1,
+            "finding_count":0, "oval":{}, "nodes":[], "findings":[], "windows_oval_comparison":[],
+            "windows_oval_incomplete":[
+                {"asset":"192.0.2.100", "side":"before","declared":3,"observed":0,"invalid_rows":false},
+                {"asset":"192.0.2.100", "side":"after","declared":null,"observed":0,"invalid_rows":true}
+            ]
+        });
+        let html = String::from_utf8(render(&delta, &old, &new, "html").unwrap().0).unwrap();
+        assert!(html.contains("href=\"#windows-oval-title\""));
+        let data = context(&delta, &old, &new).unwrap();
+        let items = pdf_items(&data);
+        let pdf = items
+            .iter()
+            .filter_map(|item| match item {
+                TextPdfItem::Text(text) | TextPdfItem::Section(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for text in [&html, &pdf] {
+            assert_eq!(
+                text.matches("Сверка сохранённых ответов Windows OVAL")
+                    .count(),
+                1
+            );
+            assert!(text.contains("192.0.2.100"));
+            assert!(text.contains("ранний запуск"));
+            assert!(text.contains("поздний запуск"));
+            assert!(text.contains("Заявлено строк — 3, доступно — 0"));
+            assert!(text.contains("Заявленное число строк неизвестно"));
+            assert!(text.contains("Повреждён список ответов"));
+            assert!(!text.contains("Профиль не указан"));
+            assert!(!text.contains("true ↔ false"));
+        }
+        assert!(render_pdf(&data).unwrap().starts_with(b"%PDF-"));
     }
 
     #[test]

@@ -244,15 +244,17 @@ pub(crate) fn consume_ready_agents(transaction: &mut Transaction<'_>) -> Result<
             .pointer("/node_identity/netbios_name")
             .and_then(Value::as_str)
             .filter(|value| !value.is_empty());
-        let captured = report.get("facts_captured_at").and_then(Value::as_str);
+        let (captured, submicro_ns) = snapshot_storage::timestamp_parts(
+            report.get("facts_captured_at").and_then(Value::as_str),
+        );
         let identity = format!("AuditLedger Agent {agent}");
         let saved = transaction.query_one("INSERT INTO managed_inventory_snapshots
             (project_id, operation_id, asset, hostname, platform, transport, identity, report, sha256,
-             origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at)
+             origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at, facts_submicro_ns)
             VALUES ($1::text::uuid, $2::text::uuid, $3::text::inet, $4, $5, 'agent', $6, $7, $8,
-                    NULL, $9, $10, $11, $12::text::timestamptz) RETURNING id::text",
+                    NULL, $9, $10, $11, $12::text::timestamptz, $13) RETURNING id::text",
             &[&project, &operation, &asset, &hostname, &platform, &identity, &stored, &digest,
-              &role, &dns, &netbios, &captured])?;
+              &role, &dns, &netbios, &captured, &submicro_ns])?;
         let snapshot_id: &str = saved.get(0);
         if report.get("windows_oval").is_some() {
             if let Ok(root) = crate::maintenance::root() {
@@ -432,14 +434,15 @@ pub(crate) fn reassessment_result(
         .pointer("/node_identity/netbios_name")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty());
+    let (captured, submicro_ns) = snapshot_storage::timestamp_parts(Some(&facts_captured_at));
     let saved = transaction.query_one(
         "INSERT INTO managed_inventory_snapshots
             (project_id, operation_id, asset, hostname, platform, transport, identity, report, sha256,
-             origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at)
+             origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at, facts_submicro_ns)
          VALUES ($1::text::uuid, $2::text::uuid, $3::text::inet, $4, 'windows', $5, $6, $7, $8,
-                 $9::text::uuid, $10, $11, $12, $13::text::timestamptz) RETURNING id::text",
+                 $9::text::uuid, $10, $11, $12, $13::text::timestamptz, $14) RETURNING id::text",
         &[&project, &operation, &asset, &hostname, &transport, &identity, &stored, &digest,
-          &snapshot, &role, &dns, &netbios, &facts_captured_at],
+          &snapshot, &role, &dns, &netbios, &captured, &submicro_ns],
     )?;
     let snapshot_id = saved.get::<_, &str>(0);
     let result = json!({
@@ -901,6 +904,37 @@ struct SnapshotList {
     filter_error: Option<&'static str>,
 }
 
+// Both the inventory browser and the saved reports page must select the same
+// original per address, before applying an optional hostname filter.
+const CURRENT_SNAPSHOTS: &str =
+    "SELECT DISTINCT ON (asset) id, asset, hostname, platform, transport, captured_at,
+            origin_snapshot_id, facts_captured_at, facts_submicro_ns
+     FROM managed_inventory_snapshots WHERE project_id = $1::text::uuid AND origin_snapshot_id IS NULL
+     ORDER BY asset, coalesce(facts_captured_at, captured_at) DESC, facts_submicro_ns DESC,
+              captured_at DESC, id DESC";
+const NEWEST_FACTS: &str = "coalesce(s.facts_captured_at, s.captured_at) DESC, s.facts_submicro_ns DESC, s.captured_at DESC, s.id DESC";
+
+pub(crate) fn current_reports(
+    database: &mut impl postgres::GenericClient,
+    project: &str,
+    asset: &str,
+) -> Result<Vec<Value>, AuthError> {
+    let sql = format!(
+        "WITH snapshots AS ({CURRENT_SNAPSHOTS})
+         SELECT s.id::text, host(s.asset), s.hostname, s.platform, s.captured_at,
+                s.facts_captured_at, s.facts_submicro_ns
+         FROM snapshots s
+         WHERE $2 = '' OR host(s.asset) = $2 OR lower(s.hostname) = lower($2)
+         ORDER BY {NEWEST_FACTS} LIMIT 20"
+    );
+    Ok(database.query(&sql, &[&project, &asset])?.into_iter().map(|row| json!({
+        "id":row.get::<_, &str>(0), "address":row.get::<_, &str>(1),
+        "hostname":row.get::<_, &str>(2), "platform":row.get::<_, &str>(3),
+        "captured_at":row.get::<_, DateTime<Utc>>(4).to_rfc3339_opts(SecondsFormat::AutoSi, false),
+        "facts_at_iso":snapshot_storage::facts_at_iso(row.get(5), row.get(6))
+    })).collect())
+}
+
 fn snapshot_list(
     database: &mut impl postgres::GenericClient,
     project: &str,
@@ -921,10 +955,20 @@ fn snapshot_list(
     // A timestamp alone is not a stable cursor. Use the same tuple for the
     // comparison and ORDER BY, including the unique ID when timestamps tie.
     let (order, beyond) = match query.sort.as_str() {
+        "" | "recent" if !query.history => (
+            NEWEST_FACTS,
+            "(coalesce(s.facts_captured_at, s.captured_at), s.facts_submicro_ns, s.captured_at, s.id)
+             < (coalesce(anchor.facts_captured_at, anchor.captured_at), anchor.facts_submicro_ns,
+                anchor.captured_at, anchor.id)",
+        ),
         "" | "recent" => (
             "s.captured_at DESC, s.id DESC",
             "(s.captured_at, s.id) < (anchor.captured_at, anchor.id)",
         ),
+        // Only one original per address is visible here. A newer version of
+        // the boundary host must not reappear on the next page.
+        "subnet_asc" if !query.history => ("s.asset ASC", "s.asset > anchor.asset"),
+        "subnet_desc" if !query.history => ("s.asset DESC", "s.asset < anchor.asset"),
         "subnet_asc" => (
             "s.asset ASC, s.captured_at ASC, s.id ASC",
             "(s.asset, s.captured_at, s.id) > (anchor.asset, anchor.captured_at, anchor.id)",
@@ -951,17 +995,20 @@ fn snapshot_list(
         }
     };
     let source = if query.history {
-        "SELECT id, asset, hostname, platform, transport, captured_at, origin_snapshot_id
+        "SELECT id, asset, hostname, platform, transport, captured_at, origin_snapshot_id,
+                facts_captured_at, facts_submicro_ns
          FROM managed_inventory_snapshots WHERE project_id = $1::text::uuid"
     } else {
-        "SELECT DISTINCT ON (asset) id, asset, hostname, platform, transport, captured_at, origin_snapshot_id
-         FROM managed_inventory_snapshots WHERE project_id = $1::text::uuid AND origin_snapshot_id IS NULL
-         ORDER BY asset, coalesce(facts_captured_at, captured_at) DESC, captured_at DESC, id DESC"
+        CURRENT_SNAPSHOTS
     };
+    // The boundary may already have been superseded. Resolve it against
+    // project history, not against the reduced set of current snapshots.
     let sql = format!(
         "WITH snapshots AS ({source})
-         SELECT s.id::text, host(s.asset), s.hostname, s.platform, s.transport, s.captured_at, s.origin_snapshot_id::text
-         FROM snapshots s LEFT JOIN snapshots anchor ON anchor.id = $4::text::uuid
+         SELECT s.id::text, host(s.asset), s.hostname, s.platform, s.transport, s.captured_at, s.origin_snapshot_id::text,
+                CASE WHEN s.origin_snapshot_id IS NULL THEN s.facts_captured_at END, s.facts_submicro_ns
+         FROM snapshots s LEFT JOIN managed_inventory_snapshots anchor
+           ON anchor.project_id = $1::text::uuid AND anchor.id = $4::text::uuid
          WHERE ($2::text = '' OR strpos(lower(s.hostname COLLATE pg_catalog.pg_c_utf8),
                                          lower($2::text COLLATE pg_catalog.pg_c_utf8)) > 0
            OR CASE WHEN $5::text IS NULL THEN strpos(host(s.asset), lower($2::text)) > 0
@@ -976,7 +1023,8 @@ fn snapshot_list(
         "id":row.get::<_, String>(0), "asset":row.get::<_, String>(1), "hostname":row.get::<_, String>(2),
         "platform":row.get::<_, String>(3), "transport":row.get::<_, String>(4),
         "captured_at":row.get::<_, DateTime<Utc>>(5).to_rfc3339_opts(SecondsFormat::AutoSi, false),
-        "origin_snapshot_id":row.get::<_, Option<String>>(6)
+        "origin_snapshot_id":row.get::<_, Option<String>>(6),
+        "facts_at_iso":snapshot_storage::facts_at_iso(row.get(7), row.get(8))
     })).collect::<Vec<_>>();
     let next = (rows.len() > 50).then(|| rows[49]["id"].as_str().unwrap().to_owned());
     rows.truncate(50);
@@ -1033,6 +1081,7 @@ pub(crate) fn page(
         snapshot_query => q, snapshot_subnet => subnet, snapshot_sort => if query.sort.is_empty(){"recent"}else{&query.sort},
         snapshot_filters => snapshot_filters(query, query.history), snapshot_filter_error => filter_error,
         snapshot_history => query.history, snapshot_view_filters => snapshot_filters(query, !query.history),
+        snapshot_continuation => query.before.is_some(),
         software_sources => software_sources,
         software_coverage_labels => json!({"complete":"Собрано", "partial":"Частично", "unavailable":"Недоступно",
             "not_configured":"Не настроено", "not_applicable":"Неприменимо"}),
@@ -1150,18 +1199,31 @@ mod tests {
         assert!(crate::managed_audit_report::snapshot_coverage(&json!({})).is_empty());
     }
 
+    fn snapshot_fixture(tx: &mut Transaction<'_>) {
+        tx.batch_execute(
+            "SET LOCAL search_path TO pg_temp;
+             CREATE TEMP TABLE managed_inventory_snapshots (
+                id uuid PRIMARY KEY DEFAULT gen_random_uuid(), project_id uuid NOT NULL,
+                asset inet, hostname text, platform text DEFAULT 'windows', transport text DEFAULT 'agent',
+                captured_at timestamptz DEFAULT now(), origin_snapshot_id uuid
+             ) ON COMMIT DROP;",
+        ).unwrap();
+        tx.batch_execute(include_str!(
+            "../../migrations/045_current_inventory_snapshots.sql"
+        ))
+        .unwrap();
+        tx.batch_execute(include_str!(
+            "../../migrations/053_inventory_snapshot_precision.sql"
+        ))
+        .unwrap();
+    }
+
     #[test]
     #[ignore = "requires an isolated PostgreSQL test database"]
     fn snapshot_pagination_respects_projects_filters_tied_dates_and_history() {
         let mut database = crate::db::connect_from_environment().unwrap();
         let mut tx = database.transaction().unwrap();
-        tx.batch_execute(
-            "CREATE TEMP TABLE managed_inventory_snapshots (
-                id uuid PRIMARY KEY DEFAULT gen_random_uuid(), project_id uuid NOT NULL,
-                asset inet, hostname text, platform text DEFAULT 'windows', transport text DEFAULT 'agent',
-                captured_at timestamptz DEFAULT now(), facts_captured_at timestamptz, origin_snapshot_id uuid
-             ) ON COMMIT DROP;",
-        ).unwrap();
+        snapshot_fixture(&mut tx);
         let project = "11111111-1111-1111-1111-111111111111";
         tx.execute(
             "INSERT INTO managed_inventory_snapshots(project_id, asset, hostname)
@@ -1233,6 +1295,114 @@ mod tests {
         assert!(snapshot_list(&mut tx, project, &query).unwrap().rows.is_empty());
         query.before = Some("invalid".into());
         assert!(snapshot_list(&mut tx, project, &query).is_err());
+        tx.rollback().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated PostgreSQL test database"]
+    fn snapshot_cursor_survives_replacement_of_last_visible_host() {
+        let mut database = crate::db::connect_from_environment().unwrap();
+        let mut tx = database.transaction().unwrap();
+        snapshot_fixture(&mut tx);
+        let project = "11111111-1111-1111-1111-111111111111";
+        for sort in ["recent", "subnet_asc", "subnet_desc"] {
+            tx.execute("DELETE FROM managed_inventory_snapshots", &[])
+                .unwrap();
+            tx.execute(
+                "INSERT INTO managed_inventory_snapshots(project_id, asset, hostname, captured_at)
+                 SELECT $1::text::uuid, '192.0.2.0'::inet + n::bigint, 'Host ' || n,
+                        '2026-01-01 UTC'::timestamptz + n * interval '1 minute'
+                 FROM generate_series(1, 53) AS n",
+                &[&project],
+            )
+            .unwrap();
+            let mut query = SnapshotQuery {
+                sort: sort.into(),
+                ..Default::default()
+            };
+            let first = snapshot_list(&mut tx, project, &query).unwrap();
+            assert_eq!(first.rows.len(), 50);
+            query.before = first.next_page;
+            let expected = snapshot_list(&mut tx, project, &query).unwrap().rows;
+            assert_eq!(expected.len(), 3);
+            tx.execute(
+                "INSERT INTO managed_inventory_snapshots(project_id, asset, hostname, captured_at)
+                 SELECT project_id, asset, 'New name', captured_at + interval '1 day'
+                 FROM managed_inventory_snapshots WHERE id = $1::text::uuid",
+                &[&query.before],
+            )
+            .unwrap();
+            let second = snapshot_list(&mut tx, project, &query).unwrap();
+            assert_eq!(second.rows, expected, "{sort}");
+            assert!(second.next_page.is_none());
+        }
+        tx.rollback().unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires an isolated PostgreSQL test database"]
+    fn snapshot_timeline_prefers_exact_facts_but_history_orders_by_receipt() {
+        let mut database = crate::db::connect_from_environment().unwrap();
+        let mut tx = database.transaction().unwrap();
+        snapshot_fixture(&mut tx);
+        let project = "11111111-1111-1111-1111-111111111111";
+        for (i, (asset, label, stamp)) in [
+            ("192.0.2.1", "newest", "2026-01-01T08:00:00.000000200+08:00"),
+            ("192.0.2.1", "late", "2026-01-01T00:00:00.000000100Z"),
+            ("192.0.2.2", "second", "2026-01-01T00:00:00.000000100Z"),
+            ("192.0.2.3", "third", "2025-12-31T23:59:59.999999999Z"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (captured, tail) = snapshot_storage::timestamp_parts(Some(stamp));
+            tx.execute(
+                "INSERT INTO managed_inventory_snapshots
+                    (project_id, asset, hostname, captured_at, facts_captured_at, facts_submicro_ns)
+                 VALUES ($1::text::uuid, $2::text::inet, $3,
+                         '2026-02-01 UTC'::timestamptz + $4::int * interval '1 hour',
+                         $5::text::timestamptz, $6)",
+                &[&project, &asset, &label, &(i as i32), &captured, &tail],
+            )
+            .unwrap();
+        }
+        tx.execute(
+            "INSERT INTO managed_inventory_snapshots(project_id, asset, hostname, captured_at,
+                      facts_captured_at, origin_snapshot_id)
+             SELECT project_id, asset, 'reassessment', '2026-03-01 UTC', '2026-03-01 UTC', id
+             FROM managed_inventory_snapshots WHERE hostname='newest'",
+            &[],
+        )
+        .unwrap();
+        let mut query = SnapshotQuery::default();
+        let rows = snapshot_list(&mut tx, project, &query).unwrap().rows;
+        let reports = current_reports(&mut tx, project, "").unwrap();
+        assert_eq!((rows.len(), reports.len()), (3, 3));
+        for (i, label) in ["newest", "second", "third"].iter().enumerate() {
+            assert_eq!(rows[i]["hostname"], *label);
+            assert_eq!(reports[i]["id"], rows[i]["id"]);
+            assert_eq!(reports[i]["facts_at_iso"], rows[i]["facts_at_iso"]);
+        }
+        assert_eq!(rows[0]["facts_at_iso"], "2026-01-01T00:00:00.000000200Z");
+        assert_eq!(rows[2]["facts_at_iso"], "2025-12-31T23:59:59.999999999Z");
+        assert!(
+            current_reports(&mut tx, project, "late")
+                .unwrap()
+                .is_empty()
+        );
+        query.before = rows[0]["id"].as_str().map(str::to_owned);
+        assert_eq!(
+            snapshot_list(&mut tx, project, &query).unwrap().rows,
+            rows[1..]
+        );
+        query.before = None;
+        query.history = true;
+        let history = snapshot_list(&mut tx, project, &query).unwrap().rows;
+        assert_eq!(history.len(), 5);
+        assert_eq!(history[0]["hostname"], "reassessment");
+        assert!(history[0]["facts_at_iso"].is_null());
+        assert_eq!(history[1]["hostname"], "third");
+        assert_eq!(history[4]["hostname"], "newest");
         tx.rollback().unwrap();
     }
 

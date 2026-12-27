@@ -33,6 +33,52 @@ def compare(before, after, same_scope=True):
 
 
 class RecordedWindowsTests(unittest.TestCase):
+    def inventory_delta(self, before, after):
+        # In-memory rows only. Neither storage nor a database is opened.
+        db = MagicMock()
+        records = [dict(sample(), operation_id=n, report={"host": "device.example", **payload})
+                   for n, payload in enumerate((before, after), 1)]
+        db.cursor.return_value.__enter__.return_value.__iter__.return_value = records
+        runs = [{"id": n, "payload": {"mode": "inventory", "scope": ""},
+                 "result": {"managed_inventory": {"scheduled": 1, "checked": 1}}} for n in (1, 2)]
+        with patch.object(task_compare.snapshot_storage, "open_snapshot", side_effect=lambda record: record):
+            return task_compare.compare_managed(db, 1, *runs)
+
+    def test_nonzero_totals_survive_even_when_both_result_lists_are_empty(self):
+        delta = self.inventory_delta({"windows_oval": {"total": 3, "results": []}},
+                                     {"windows_oval": {"total": 4, "results": []}})
+        self.assertEqual(delta["windows_oval_comparison"], [])
+        self.assertEqual(delta["windows_oval_incomplete"], [
+            {"asset": "192.0.2.100", "side": side, "declared": total, "observed": 0, "invalid_rows": False}
+            for side, total in (("before", 3), ("after", 4))])
+        self.assertEqual(delta["findings"], [])
+
+    def test_incomplete_count_is_per_report_and_never_repeated_across_profiles(self):
+        saved = sample(row("alpha", 1, "unknown", kind="inventory"),
+                       row("beta", 2, "true", kind="inventory"))["report"]["windows_oval"]
+        delta = self.inventory_delta({"windows_oval": dict(saved, total=2)}, {"windows_oval": dict(saved, total=3)})
+        self.assertEqual(delta["windows_oval_incomplete"], [
+            {"asset": "192.0.2.100", "side": "after", "declared": 3, "observed": 2, "invalid_rows": False}])
+        self.assertEqual([(r["before"], r["after"], r["matched"]) for r in delta["windows_oval_comparison"]],
+                         [(1, 1, 0), (1, 1, 0)])
+
+    def test_empty_absent_and_complete_reports_do_not_create_warnings(self):
+        saved = sample(row("alpha", 1, "unknown", kind="inventory"),
+                       row("beta", 2, "true", kind="inventory"))["report"]["windows_oval"]
+        for payload in ({}, {"windows_oval": None}, {"windows_oval": {}},
+                        {"windows_oval": {"total": 0, "results": []}}, {"windows_oval": saved},
+                        {"windows_oval": dict(saved, total=2)}):
+            with self.subTest(payload=payload):
+                self.assertNotIn("windows_oval_incomplete", self.inventory_delta(payload, payload))
+
+    def test_damaged_lists_do_not_leak_values_or_hide_other_available_rows(self):
+        first = {"total": True, "results": [row("alpha", 1, "unknown", kind="inventory")]}
+        second = {"total": 0, "results": [], "policy_results": {"unexpected": "private"}}
+        delta = self.inventory_delta({"windows_oval": first}, {"windows_oval": second})
+        self.assertEqual(delta["windows_oval_incomplete"], [
+            {"asset": "192.0.2.100", "side": "before", "declared": None, "observed": 1, "invalid_rows": False},
+            {"asset": "192.0.2.100", "side": "after", "declared": 0, "observed": 0, "invalid_rows": True}])
+
     def test_nested_host_must_match_each_snapshot_even_when_both_nested_names_agree(self):
         for left, right in (("device.example", "other.example"), ("other", "other"),
                             (None, "device.example"), ("", "device.example"), (123, "device.example")):

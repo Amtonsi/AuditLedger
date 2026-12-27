@@ -1,7 +1,7 @@
 """Точное время готовых снимков Windows при импорте и сопоставлении."""
 
 import re
-from datetime import datetime
+from datetime import datetime, timezone
 
 
 _STAMP = re.compile(
@@ -38,6 +38,34 @@ def capture_time(stamp):
         return text
     width = next(size for size in (3, 6, 9) if len(fraction) <= size)
     return text[:19] + "." + fraction.ljust(width, "0") + text[19:]
+
+
+def storage_time(stamp):
+    """Keep PostgreSQL from rounding the last three digits into another microsecond."""
+    instant = instant_key(stamp)
+    if instant is None or len(instant[1]) > 9:
+        return stamp, 0
+    whole, fraction = instant
+    try:
+        utc = whole.astimezone(timezone.utc)
+    except OverflowError:
+        return stamp, 0
+    digits = fraction.ljust(9, "0")
+    return f"{utc.isoformat(timespec='seconds')[:19]}.{digits[:6]}Z", int(digits[6:])
+
+
+def facts_at_iso(captured, submicro_ns):
+    """Display stored UTC observations with the same 0/3/6/9 digits as the native server."""
+    if captured is None:
+        return None
+    utc = captured.astimezone(timezone.utc)
+    seconds = utc.isoformat(timespec="seconds")[:19]
+    if submicro_ns:
+        return f"{seconds}.{utc.microsecond:06d}{submicro_ns:03d}Z"
+    if utc.microsecond:
+        fraction = f"{utc.microsecond:06d}"
+        return f"{seconds}.{fraction[:3] if fraction.endswith('000') else fraction}Z"
+    return seconds + "Z"
 
 
 def in_window(instant, earliest, latest):

@@ -49,7 +49,18 @@ fn rejects_a_database_from_a_newer_or_unrecognized_build() {
 #[test]
 fn embeds_the_project_migrations_in_lexical_order() {
     let files = super::MIGRATIONS;
-    assert!(files.len() >= 49);
+    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../migrations");
+    let mut disk: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "sql"))
+        .collect();
+    disk.sort();
+    assert_eq!(files.len(), disk.len(), "stale migration manifest");
+    for (embedded, path) in files.iter().zip(disk) {
+        assert_eq!(Some(embedded.name), path.file_name().unwrap().to_str());
+        assert_eq!(embedded.sql, std::fs::read_to_string(path).unwrap());
+    }
     assert_eq!(files[0].name, "001_core.sql");
     assert!(files.windows(2).all(|pair| pair[0].name < pair[1].name));
 }

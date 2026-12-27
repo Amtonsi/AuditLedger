@@ -4,7 +4,7 @@ use crate::{
     node_identity::{dns_name, netbios_name},
     windows_audit, windows_platform,
 };
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use serde_json::{Map, Value, json};
 
 fn invalid(message: &str) -> AuthError {
@@ -260,33 +260,11 @@ fn expected_name(expected: &str, host: &str, identity: &Value) -> bool {
 // Keep the same precision as the offline importer, including 100 ns Windows ticks.
 // Reject excess nonzero digits instead of silently making two captures identical.
 fn capture_time(value: &Value) -> Result<String, AuthError> {
-    static FORMAT: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
-        fancy_regex::Regex::new(concat!(
-            r"\A([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8})[Tt ]",
-            r"([0-9]{2}:[0-9]{2}:[0-5][0-9]|[0-9]{4}[0-5][0-9])",
-            r"(?:[.,]([0-9]{1,9})0*)?([Zz]|[+-][0-9]{2}:?[0-5][0-9])\z"
-        ))
-        .expect("static snapshot timestamp format")
-    });
-    let bad_date = || invalid("Дата сбора в снимке Windows указана неверно.");
-    let stamp = value.as_str().ok_or_else(bad_date)?;
-    let parts = FORMAT.captures(stamp).ok().flatten().ok_or_else(bad_date)?;
-    let date = parts[1].replace('-', "");
-    if date.starts_with("0000") {
-        return Err(bad_date());
-    }
-    let time = parts[2].replace(':', "");
-    let fraction = parts.get(3).map_or("0", |part| part.as_str());
-    let offset = match &parts[4] {
-        "Z" | "z" => "+0000",
-        zone => zone,
-    };
-    DateTime::parse_from_str(
-        &format!("{date}T{time}.{fraction}{offset}"),
-        "%Y%m%dT%H%M%S%.f%z",
-    )
-    .map(|captured| captured.to_rfc3339())
-    .map_err(|_| bad_date())
+    value
+        .as_str()
+        .and_then(crate::snapshot_storage::capture_instant)
+        .map(|captured| captured.to_rfc3339())
+        .ok_or_else(|| invalid("Дата сбора в снимке Windows указана неверно."))
 }
 
 fn modern(

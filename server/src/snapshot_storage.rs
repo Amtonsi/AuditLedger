@@ -8,6 +8,7 @@ use aes_gcm::{
     aead::{Aead, Payload},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
+use chrono::{DateTime, SecondsFormat, Utc};
 use flate2::{Compression, read::ZlibDecoder, write::ZlibEncoder};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
@@ -20,6 +21,60 @@ const ENCODING: &str = "zlib-v1";
 const DEFAULT_JSONB_STRING_BYTES: usize = 192 * 1024 * 1024;
 const KEY_SETTING: &str = "AUDIT_INVENTORY_ENCRYPTION_KEY_FILE";
 const REQUIRED_SETTING: &str = "AUDIT_INVENTORY_ENCRYPTION_REQUIRED";
+
+/// Use the same calendar, compact ISO forms and fractional precision at import
+/// and at storage. Non-zero digits beyond nanoseconds are not interchangeable.
+pub(crate) fn capture_instant(stamp: &str) -> Option<DateTime<chrono::FixedOffset>> {
+    static FORMAT: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
+        fancy_regex::Regex::new(concat!(
+            r"\A([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8})[Tt ]",
+            r"([0-9]{2}:[0-9]{2}:[0-5][0-9]|[0-9]{4}[0-5][0-9])",
+            r"(?:[.,]([0-9]{1,9})0*)?([Zz]|[+-][0-9]{2}:?[0-5][0-9])\z"
+        ))
+        .expect("static snapshot timestamp format")
+    });
+    let parts = FORMAT.captures(stamp).ok().flatten()?;
+    let date = parts[1].replace('-', "");
+    if date.starts_with("0000") {
+        return None;
+    }
+    let time = parts[2].replace(':', "");
+    let fraction = parts.get(3).map_or("0", |part| part.as_str());
+    let offset = match &parts[4] {
+        "Z" | "z" => "+0000",
+        zone => zone,
+    };
+    DateTime::parse_from_str(
+        &format!("{date}T{time}.{fraction}{offset}"),
+        "%Y%m%dT%H%M%S%.f%z",
+    )
+    .ok()
+}
+
+/// Split the index key before PostgreSQL can round a fraction up to the
+/// following microsecond. The report itself (including its digest) is untouched.
+pub(crate) fn timestamp_parts(stamp: Option<&str>) -> (Option<String>, i16) {
+    let Some(stamp) = stamp else {
+        return (None, 0);
+    };
+    let Some(instant) = capture_instant(stamp) else {
+        // Preserve the existing database conversion for legacy timestamp forms.
+        return (Some(stamp.to_owned()), 0);
+    };
+    let instant = instant.with_timezone(&Utc);
+    if !(1..=9999).contains(&chrono::Datelike::year(&instant)) {
+        return (Some(stamp.to_owned()), 0);
+    }
+    (
+        Some(instant.to_rfc3339_opts(SecondsFormat::Micros, true)),
+        (instant.timestamp_subsec_nanos() % 1000) as i16,
+    )
+}
+
+pub(crate) fn facts_at_iso(micros: Option<DateTime<Utc>>, submicro_ns: i16) -> Option<String> {
+    let exact = micros? + chrono::Duration::nanoseconds(i64::from(submicro_ns));
+    Some(exact.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+}
 
 fn encryption_required() -> Result<bool, AuthError> {
     match std::env::var(REQUIRED_SETTING).as_deref() {
@@ -245,6 +300,48 @@ pub(crate) fn open(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn timestamp_parts_preserve_exact_instant_across_second_boundaries() {
+        assert_eq!(timestamp_parts(None), (None, 0));
+        assert_eq!(facts_at_iso(None, 0), None);
+        assert_eq!(timestamp_parts(Some("legacy")), (Some("legacy".into()), 0));
+        for (stamp, utc, tail) in [
+            (
+                "20260101t230000,123456789-1100",
+                "2026-01-02T10:00:00.123456789Z",
+                789,
+            ),
+            (
+                "2026-01-02T08:00:00.0000001+08:00",
+                "2026-01-02T00:00:00.000000100Z",
+                100,
+            ),
+            (
+                "2026-01-01T20:59:59.999999999-03:00",
+                "2026-01-01T23:59:59.999999999Z",
+                999,
+            ),
+            ("2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z", 0),
+            (
+                "1969-12-31T23:59:59.9999995Z",
+                "1969-12-31T23:59:59.999999500Z",
+                500,
+            ),
+        ] {
+            let (sql, remainder) = timestamp_parts(Some(stamp));
+            assert_eq!(remainder, tail);
+            let base: DateTime<Utc> = sql.unwrap().parse().unwrap();
+            assert_eq!(base.timestamp_subsec_nanos() % 1000, 0);
+            assert_eq!(facts_at_iso(Some(base), remainder).as_deref(), Some(utc));
+        }
+        for tail in 0..=999 {
+            let stamp = format!("2026-01-01T00:00:00.999999{tail:03}Z");
+            let (sql, ns) = timestamp_parts(Some(&stamp));
+            assert_eq!(sql.as_deref(), Some("2026-01-01T00:00:00.999999Z"));
+            assert_eq!(ns, tail);
+        }
+    }
 
     fn legacy_seal_with_nonce(
         report: &Value,

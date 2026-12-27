@@ -589,8 +589,11 @@ mod tests {
         let rendered = render("node_reports.html", context!(request => serde_json::json!({"url":{"path":"/projects/p/network/node-reports"}}),
             project => Value::from(()), project_id => "p", user => false, asset => "", scope => "", can_write => false,
             sources => Vec::<Value>::new(), source_warnings => Vec::<String>::new(), reports => Vec::<Value>::new(),
-            managed_reports => Vec::<Value>::new(), rows => serde_json::json!([
-                {"id":"oval:fixture:def:1","version":"1","result":"true","instance":"1","references":[],"tests":[
+            managed_reports => serde_json::json!([{"id":"current","address":"192.0.2.11","platform":"windows",
+                "captured_at":"2026-12-13T00:00:00+00:00","facts_at_iso":"2026-12-12T23:59:59.999999999Z"}]),
+            rows => serde_json::json!([
+                {"id":"oval:fixture:def:1","version":"3","result":"true","instance":"2",
+                 "source_profile":"alpha","source_instance":"7","references":[],"tests":[
                     {"id":"oval:fixture:tst:1","result":"true","reason":"comparison",
                      "items":{"existing":1,"absent":1,"check":"all","check_existence":"at_least_one_exists"}},
                     {"id":"oval:fixture:tst:2","result":"false","reason":"collection"}
@@ -604,11 +607,43 @@ mod tests {
             coverage_preview => Value::from(()), targeted_groups => Vec::<Value>::new(),
             result_labels => crate::reports::result_labels(), evaluation_reasons => crate::reports::evaluation_reasons())).unwrap();
         assert!(rendered.contains("Почему данных может не хватить"));
+        assert!(rendered.contains("Версия 3 · текущий экземпляр 2"));
+        assert!(rendered.contains("Профиль alpha · исходный экземпляр 7"));
+        assert!(rendered.contains("12.12.2026 23:59:59.999999999 UTC"));
         assert!(rendered.contains("Отсутствие объекта на узле не подтверждено."));
         assert_eq!(rendered.matches("Для сравнения не хватило данных.").count(), 1);
         assert!(rendered.contains("OVAL Results для 192.0.2.10"));
         assert_eq!(rendered.matches("Найдено 1, отсутствует 1").count(), 1);
         assert!(rendered.contains("Состояние проверено только для найденных элементов."));
+    }
+
+    #[test]
+    fn snapshot_dates_do_not_present_receipt_or_reassessment_as_a_new_observation() {
+        for history in [false, true] {
+            let page = render("managed_inventory.html", context!(
+                request => serde_json::json!({"url":{"path":"/projects/p/network/managed-inventory"}}),
+                project => serde_json::json!({"id":"p"}), user => false,
+                rows => serde_json::json!([
+                    {"id":"1","hostname":"alpha","asset":"192.0.2.1","platform":"windows",
+                     "captured_at":"2026-12-13T00:01:02+00:00","facts_at_iso":"2026-12-12T23:19:00.000000100Z"},
+                    {"id":"2","hostname":"beta","asset":"192.0.2.2","platform":"linux",
+                     "captured_at":"2026-12-13T03:04:05+00:00","facts_at_iso":null}
+                ]),
+                selected => Value::from(()), can_reassess => false, can_manage_agents => false,
+                reassessments => Vec::<Value>::new(), snapshot_filter_error => "",
+                snapshot_query => "", snapshot_subnet => "", snapshot_sort => "recent", snapshot_filters => "",
+                snapshot_history => history, snapshot_view_filters => "", next_page => Value::from(()),
+                audit_coverage_rows => Vec::<Value>::new()
+            )).unwrap();
+            assert!(page.contains("12.12.2026 23:19:00.000000100 UTC"));
+            assert!(page.contains("13.12.2026 00:01:02"));
+            assert!(page.contains("Не указано"));
+            assert_eq!(
+                page.contains("По времени сохранения, сначала новые"),
+                history
+            );
+            assert_eq!(page.contains("По времени сбора, сначала новые"), !history);
+        }
     }
 
     #[test]

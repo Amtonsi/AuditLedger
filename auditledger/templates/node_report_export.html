@@ -21,7 +21,7 @@
     dd { margin: 0; }
     ul { padding-left: 1.25rem; }
     article { border-top: 1px solid var(--report-line); padding: .85rem 0; }
-    dd, code, h1, h3 { overflow-wrap: anywhere; }
+    dd, code, h1, h3, td, small { overflow-wrap: anywhere; }
     footer { color: var(--report-muted); font-size: .875rem; }
     @media (max-width: 35rem) {
       dl { grid-template-columns: 1fr; }
@@ -37,6 +37,19 @@
   </style>
 </head>
 <body>
+{% macro result_source(row) -%}
+  {%- if row.source_profile or row.source_instance %}<br><small>
+    {%- if row.source_profile %}Профиль {{ row.source_profile }}{% endif -%}
+    {%- if row.source_instance %}{{ " · исходный" if row.source_profile else "Исходный" }} экземпляр {{ row.source_instance }}{% endif -%}
+  </small>{% endif -%}
+{%- endmacro %}
+{% macro result_identity(row) -%}
+  {%- if row.version %}Версия {{ row.version }}{% endif -%}
+  {%- if row.instance %}
+    {%- if row.version %} · {% endif %}{% if row.source_profile or row.source_instance %}текущий {% endif %}экземпляр {{ row.instance }}
+  {%- endif -%}
+  {{- result_source(row) -}}
+{%- endmacro %}
 <main>
   <h1>{{ title }}</h1>
   <section>
@@ -57,7 +70,7 @@
     <article>
       <h3>{{ row.title or row.id }}</h3>
       {% if row.title %}<p><code>{{ row.id }}</code></p>{% endif %}
-      <p>{{ labels[row.result] }} · версия {{ row.version }} · экземпляр {{ row.instance }}</p>
+      <p>{{ labels[row.result] }}{% if row.version or row.instance %} · {% endif %}{{ result_identity(row) }}</p>
       {% if row.references %}<p>{% for ref in row.references %}
         {% if ref.startswith("BDU:") %}<a href="https://bdu.fstec.ru/vul/{{ ref[4:] }}">{{ ref }}</a>
         {% else %}<a href="https://www.cve.org/CVERecord?id={{ ref }}">{{ ref }}</a>{% endif %}{% if not loop.last %} · {% endif %}
@@ -87,10 +100,10 @@
     <h2>Вспомогательные определения OVAL</h2>
     <p>Здесь показаны результаты инвентаризации и другие условия. Они не входят в число уязвимостей.</p>
     <table>
-      <thead><tr><th>Определение</th><th>Версия</th><th>Экземпляр</th><th>Класс</th><th>Результат</th></tr></thead>
+      <thead><tr><th>Определение</th><th>Версия</th><th>Текущий экземпляр</th><th>Класс</th><th>Результат</th></tr></thead>
       <tbody>{% for row in supporting_results %}
-        <tr><td>{{ row.title or row.id }}{% if row.title %}<br><code>{{ row.id }}</code>{% endif %}</td>
-          <td>{{ row.version }}</td><td>{{ row.instance }}</td><td>{{ row["class"] }}</td><td>{{ row.result }}</td></tr>
+        <tr><td>{{ row.title or row.id }}{% if row.title %}<br><code>{{ row.id }}</code>{% endif %}{{ result_source(row) }}</td>
+          <td>{{ row.version or "—" }}</td><td>{{ row.instance or "—" }}</td><td>{{ row["class"] }}</td><td>{{ row.result }}</td></tr>
       {% endfor %}</tbody>
     </table>
   </section>{% endif %}
@@ -98,6 +111,7 @@
     <h2>Исправления и конфигурация</h2>
     {% for row in policy_results %}<article>
       <h3>{{ row.title or row.id }}</h3><p>{{ row.class_label }} · {{ row.label }}</p>
+      {% if row.version or row.instance or row.source_profile or row.source_instance %}<p>{{ result_identity(row) }}</p>{% endif %}
       {% if row.references %}<p>{{ row.references | join(", ") }}</p>{% endif %}
     </article>{% endfor %}
   </section>{% endif %}

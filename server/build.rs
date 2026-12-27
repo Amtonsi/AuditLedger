@@ -5,7 +5,9 @@ use std::{
 
 fn main() -> std::io::Result<()> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../migrations");
-    println!("cargo:rerun-if-changed={}", root.display());
+    // A shared target directory may be used by several checkouts. Keep the
+    // watched paths and the generated includes relative to this crate.
+    println!("cargo:rerun-if-changed=../migrations");
 
     let mut entries = Vec::new();
     for entry in fs::read_dir(root)? {
@@ -31,7 +33,7 @@ fn main() -> std::io::Result<()> {
                 std::io::Error::other("Database migration file names must be valid UTF-8")
             })?;
         source.push_str(&format!(
-            "    Migration {{ name: {name:?}, sql: include_str!({path:?}) }},\n"
+            "    Migration {{ name: {name:?}, sql: include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../migrations/\", {name:?})) }},\n"
         ));
     }
     source.push_str("];\n");
@@ -42,7 +44,7 @@ fn main() -> std::io::Result<()> {
 
 fn embed_assets(output: &Path) -> std::io::Result<()> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../auditledger/static");
-    println!("cargo:rerun-if-changed={}", root.display());
+    println!("cargo:rerun-if-changed=../auditledger/static");
 
     let mut directories = vec![root.clone()];
     let mut files = Vec::new();
@@ -60,14 +62,16 @@ fn embed_assets(output: &Path) -> std::io::Result<()> {
                     .to_str()
                     .ok_or_else(|| std::io::Error::other("Asset path is not valid UTF-8"))?
                     .replace('\\', "/");
-                files.push((name, path));
+                files.push(name);
             }
         }
     }
-    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    files.sort_unstable();
     let mut source = String::from("const ASSETS: &[(&str, &[u8])] = &[\n");
-    for (name, path) in files {
-        source.push_str(&format!("    ({name:?}, include_bytes!({path:?})),\n"));
+    for name in files {
+        source.push_str(&format!(
+            "    ({name:?}, include_bytes!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/../auditledger/static/\", {name:?}))),\n"
+        ));
     }
     source.push_str("];\n");
     fs::write(output.join("asset_manifest.rs"), source)

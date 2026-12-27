@@ -1294,10 +1294,13 @@ def node_reports_page(request, project_id, user, asset="", scope="", report_id=N
         """, (project_id, asset, asset)).fetchall()
         managed_reports = db.execute(sql.SQL("""
             WITH current_snapshots AS ({})
-            SELECT id, host(asset) AS address, hostname, platform, captured_at FROM current_snapshots
+            SELECT id, host(asset) AS address, hostname, platform, captured_at, facts_captured_at, facts_submicro_ns
+            FROM current_snapshots s
             WHERE %(asset)s = '' OR host(asset) = %(asset)s OR lower(hostname) = lower(%(asset)s)
-            ORDER BY captured_at DESC, id LIMIT 20
-        """).format(managed_inventory.CURRENT_SNAPSHOTS), {"project": project_id, "asset": asset}).fetchall()
+            ORDER BY {} LIMIT 20
+        """).format(managed_inventory.CURRENT_SNAPSHOTS, sql.SQL(managed_inventory.CURRENT_RECENT_ORDER)),
+            {"project": project_id, "asset": asset}).fetchall()
+        managed_reports = managed_inventory.snapshot_list_rows(managed_reports)
         selected = get_node_report(db, project_id, report_id) if report_id is not None else None
         baselines = db.execute("""
             SELECT id, source_name, created_at

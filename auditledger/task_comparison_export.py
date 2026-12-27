@@ -98,11 +98,21 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
         story.append(paragraph(empty_findings))
     if delta["finding_count"] > len(delta["findings"]):
         story.append(paragraph(f"Показано {len(delta['findings'])} из {delta['finding_count']} изменений."))
-    if comparisons := delta.get("windows_oval_comparison"):
-        story.extend((Spacer(1, 9), paragraph("Сверка сохранённых ответов Windows OVAL"),
-                      paragraph("Стрелка → показывает число ответов в раннем и позднем запусках. "
-                                "Ответы Windows OVAL учитываются отдельно от БДУ и CVE. "
-                                "Изменение ответа само по себе не подтверждает появление или устранение уязвимости.")))
+    comparisons = delta.get("windows_oval_comparison")
+    incomplete = delta.get("windows_oval_incomplete", [])
+    if comparisons or incomplete:
+        story.extend((Spacer(1, 9), paragraph("Сверка сохранённых ответов Windows OVAL")))
+    for issue in incomplete:
+        side = "ранний запуск" if issue["side"] == "before" else "поздний запуск"
+        declared = (f"Заявлено строк — {issue['declared']}" if issue["declared"] is not None
+                    else "Заявленное число строк неизвестно")
+        detail = " Повреждён список ответов." if issue["invalid_rows"] else ""
+        story.append(paragraph(f"Неполный отчёт Windows OVAL. {issue['asset']} · {side}. "
+                               f"{declared}, доступно — {issue['observed']}.{detail}"))
+    if comparisons:
+        story.append(paragraph("Стрелка → показывает число ответов в раннем и позднем запусках. "
+                               "Ответы Windows OVAL учитываются отдельно от БДУ и CVE. "
+                               "Изменение ответа само по себе не подтверждает появление или устранение уязвимости."))
         story.append(table(
             ("Узел и профиль", "Ответы", "Сопоставлено", "Изменилось", "Без пары"),
             [(f"{row['asset']} · {row['profile'] or 'Профиль не указан'}",

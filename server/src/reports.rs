@@ -708,14 +708,16 @@ fn save_snapshot(
         .pointer("/node_identity/netbios_name")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty());
-    let captured = report.get("facts_captured_at").and_then(Value::as_str);
+    let (captured, submicro_ns) = crate::snapshot_storage::timestamp_parts(
+        report.get("facts_captured_at").and_then(Value::as_str),
+    );
     let saved = transaction.query_one("INSERT INTO managed_inventory_snapshots
         (project_id, operation_id, asset, hostname, platform, transport, identity, report, sha256,
-         origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at)
+         origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at, facts_submicro_ns)
         VALUES ($1::text::uuid, $2::text::uuid, $3::text::inet, $4, 'windows', 'offline', $5, $6, $7,
-                NULL, $8, $9, $10, $11::text::timestamptz) RETURNING id::text",
+                NULL, $8, $9, $10, $11::text::timestamptz, $12) RETURNING id::text",
         &[&project, &operation, &source.asset, &hostname, &identity, &stored, &digest,
-          &role, &dns, &netbios, &captured])?;
+          &role, &dns, &netbios, &captured, &submicro_ns])?;
     Ok(saved.get(0))
 }
 
@@ -1068,20 +1070,7 @@ pub(crate) fn node_page(
          ORDER BY created_at DESC, id LIMIT 20", &[&project, &asset],
     )?.into_iter().map(|row| json!({"id":row.get::<_, &str>(0), "asset":row.get::<_, &str>(1),
         "platform":row.get::<_, &str>(2), "source_name":row.get::<_, &str>(3), "created_at":row.get::<_, &str>(4)})).collect();
-    let managed_reports: Vec<Value> = db.query(
-        "WITH current_snapshots AS (
-             SELECT DISTINCT ON (asset) id, asset, hostname, platform, captured_at
-             FROM managed_inventory_snapshots
-             WHERE project_id = $1::text::uuid AND origin_snapshot_id IS NULL
-             ORDER BY asset, coalesce(facts_captured_at, captured_at) DESC, captured_at DESC, id DESC
-         )
-         SELECT id::text, host(asset), hostname, platform, to_char(captured_at, 'YYYY-MM-DD\"T\"HH24:MI:SSTZH:TZM')
-         FROM current_snapshots
-         WHERE $2 = '' OR host(asset) = $2 OR lower(hostname) = lower($2)
-         ORDER BY captured_at DESC, id LIMIT 20",
-        &[&project, &asset],
-    )?.into_iter().map(|row| json!({"id":row.get::<_, &str>(0), "address":row.get::<_, &str>(1),
-        "hostname":row.get::<_, &str>(2), "platform":row.get::<_, &str>(3), "captured_at":row.get::<_, &str>(4)})).collect();
+    let managed_reports = crate::managed_inventory::current_reports(&mut db, project, &asset)?;
     let selected = report_id
         .map(|id| get_node_report(&mut db, project, id))
         .transpose()?;

@@ -314,15 +314,16 @@ def inventory_states(result):
     return rows
 
 
-def windows_oval_summary(asset, before, after, *, same_scope):
-    def stored(snapshot):
-        if snapshot and snapshot.get("platform") == "windows":
-            report = snapshot["report"].get("windows_oval")
-            if isinstance(report, dict):
-                return report
-        return {}
+def _stored_windows_oval(snapshot):
+    if snapshot and snapshot.get("platform") == "windows":
+        report = snapshot["report"].get("windows_oval")
+        if isinstance(report, dict):
+            return report
+    return {}
 
-    a, b = stored(before), stored(after)
+
+def windows_oval_summary(asset, before, after, *, same_scope):
+    a, b = _stored_windows_oval(before), _stored_windows_oval(after)
     if not a and not b:
         return []
     comparable = bool(a and b and same_scope and identity(before)[0] and identity(before) == identity(after))
@@ -338,7 +339,7 @@ def compare_managed(db, project_id, older, newer):
     same_scope = scope_key(older["payload"]) is not None and scope_key(older["payload"]) == scope_key(newer["payload"])
     complete = not any(run.get("window_closed") or run.get("checked") != run.get("scheduled") for run in (first, second))
     findings, compared_hosts = [], set()
-    recorded = []
+    recorded, incomplete = [], []
     skipped = 0
     with db.cursor(name="task_comparison_snapshots") as cursor:
         cursor.itersize = 2
@@ -356,6 +357,9 @@ def compare_managed(db, project_id, older, newer):
                 b["status"] = right.get(asset)
             comparable_scope = same_scope or same_snapshot(a, b)
             recorded.extend(windows_oval_summary(asset, a, b, same_scope=comparable_scope))
+            for side, snapshot in (("before", a), ("after", b)):
+                if issue := oval_compare.recorded_incomplete(_stored_windows_oval(snapshot)):
+                    incomplete.append({"asset": asset, "side": side, **issue})
             if a and b and a["platform"] == b["platform"]:
                 compared_hosts.add(asset)
                 changes = windows_changes if a["platform"] == "windows" else linux_changes
@@ -380,4 +384,5 @@ def compare_managed(db, project_id, older, newer):
             "coverage_shared": len(left.keys() & right.keys()),
             "node_count": len(nodes), "nodes": nodes, "oval": dict(counts),
             "windows_oval_comparison": recorded,
+            **({"windows_oval_incomplete": incomplete} if incomplete else {}),
             "finding_count": len(findings), "findings": findings}

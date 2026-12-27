@@ -55,7 +55,7 @@
 </section>
 <section class="panel">
   <h2>{{ "Изменения находок" if delta.managed else "Результаты OVAL" }}</h2>
-  {% if delta.windows_oval_comparison %}<p><a href="#windows-oval-title">Перейти к сверке сохранённых ответов Windows OVAL</a></p>{% endif %}
+  {% if delta.windows_oval_comparison or delta.windows_oval_incomplete %}<p><a href="#windows-oval-title">Перейти к сверке сохранённых ответов Windows OVAL</a></p>{% endif %}
   {% if delta.paired or delta.findings %}
   <dl class="operations-metrics">
     {% for key in ("introduced", "resolved", "persistent", "inconclusive") %}
@@ -82,9 +82,14 @@
   {% else %}<p>В сохранённых данных нет сопоставимых пар снимков или отчётов.</p>{% endif %}
   {% if delta.skipped %}<p class="operations-note">Пар с отсутствующими или несопоставимыми данными · {{ delta.skipped }}.</p>{% endif %}
 </section>
-{% if delta.windows_oval_comparison %}
+{% if delta.windows_oval_comparison or delta.windows_oval_incomplete %}
 <section class="panel" aria-labelledby="windows-oval-title">
   <h2 id="windows-oval-title">Сверка сохранённых ответов Windows OVAL</h2>
+  {% for issue in delta.windows_oval_incomplete %}
+  <p class="alert"><strong>Неполный отчёт Windows OVAL.</strong> <code>{{ issue.asset }}</code> · {{ "ранний запуск" if issue.side == "before" else "поздний запуск" }}.
+    {% if issue.declared is none %}Заявленное число строк неизвестно{% else %}Заявлено строк — {{ issue.declared }}{% endif %}, доступно — {{ issue.observed }}.{% if issue.invalid_rows %} Повреждён список ответов.{% endif %}</p>
+  {% endfor %}
+  {% if delta.windows_oval_comparison %}
   <p class="operations-note">Стрелка → показывает число ответов в раннем и позднем запусках. Ответы Windows OVAL учитываются отдельно от БДУ и CVE.
     Изменение ответа само по себе не подтверждает появление или устранение уязвимости.</p>
   <div class="scroll" role="region" aria-labelledby="windows-oval-title" tabindex="0"><table class="coverage-table">
@@ -99,6 +104,7 @@
     </tr>{% endfor %}</tbody>
   </table></div>
   <p class="operations-note">«Иной ответ» означает, что хотя бы один результат в паре отличается от true и false. Такие пары тоже могут измениться. Без пары остаются в том числе несовместимые и неоднозначные записи.</p>
+  {% endif %}
 </section>
 {% endif %}
 {% endif %}

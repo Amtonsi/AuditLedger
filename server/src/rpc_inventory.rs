@@ -1154,7 +1154,8 @@ fn save_report(
         .pointer("/node_identity/netbios_name")
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty());
-    let captured = report.get("facts_captured_at").and_then(Value::as_str);
+    let (captured, submicro_ns) =
+        snapshot_storage::timestamp_parts(report.get("facts_captured_at").and_then(Value::as_str));
     let identity = prepared
         .profiles
         .get(&candidate.address)
@@ -1164,9 +1165,9 @@ fn save_report(
     let saved = transaction.query_opt(
         "INSERT INTO managed_inventory_snapshots
         (project_id, operation_id, asset, hostname, platform, transport, identity, report, sha256,
-         origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at)
+         origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at, facts_submicro_ns)
         VALUES ($1::text::uuid, $2::text::uuid, $3::text::inet, $4, 'windows', 'rpc', $5, $6, $7,
-                NULL, $8, $9, $10, $11::text::timestamptz)
+                NULL, $8, $9, $10, $11::text::timestamptz, $12)
         ON CONFLICT DO NOTHING RETURNING id::text",
         &[
             &prepared.project,
@@ -1180,6 +1181,7 @@ fn save_report(
             &dns,
             &netbios,
             &captured,
+            &submicro_ns,
         ],
     )?;
     let Some(saved) = saved else {

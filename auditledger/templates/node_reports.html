@@ -20,7 +20,8 @@
         <tr>
           <th scope="row"><a href="{{ network_root }}/managed-inventory?report={{ report.id }}">{{ report.hostname or report.address }}</a><br><code>{{ report.address }}</code></th>
           <td>{{ platforms[report.platform] }}</td><td>Инвентаризация и аудит</td>
-          <td><time datetime="{{ report.captured_at.isoformat() }}">{{ report.captured_at.strftime('%d.%m.%Y %H:%M %Z') }}</time></td>
+          <td>{% if report.facts_at_iso %}Сбор <time datetime="{{ report.facts_at_iso }}">{{ report.facts_at_iso[8:10] }}.{{ report.facts_at_iso[5:7] }}.{{ report.facts_at_iso[:4] }} {{ report.facts_at_iso[11:-1] }} UTC</time><br>{% endif %}
+            Сохранён <time datetime="{{ report.captured_at.isoformat() }}">{{ report.captured_at.strftime('%d.%m.%Y %H:%M:%S %Z') }}</time></td>
           <td><div class="operations-actions">{% for format in ("pdf", "html", "json") %}<a href="{{ export }}?format={{ format }}">{{ format | upper }}{% if report_encryption_required() %}.age{% endif %}</a>{% endfor %}</div></td>
         </tr>
       {% endfor %}
@@ -40,6 +41,16 @@
   <p>Сохранённых отчётов пока нет.</p>
   {% endif %}
 </section>
+{% macro result_identity(row) -%}
+  {%- if row.version %}Версия {{ row.version }}{% endif -%}
+  {%- if row.instance and (row.instance != "1" or row.source_profile or row.source_instance) %}
+    {%- if row.version %} · {% endif %}{% if row.source_profile or row.source_instance %}текущий {% endif %}экземпляр {{ row.instance }}
+  {%- endif -%}
+  {%- if row.source_profile or row.source_instance %}<br><small>
+    {%- if row.source_profile %}Профиль {{ row.source_profile }}{% endif -%}
+    {%- if row.source_instance %}{{ " · исходный" if row.source_profile else "Исходный" }} экземпляр {{ row.source_instance }}{% endif -%}
+  </small>{% endif -%}
+{%- endmacro %}
 {% macro collection_reasons(scope) %}
   {% if scope.diagnostics %}
     {% set d = scope.diagnostics %}
@@ -221,7 +232,7 @@
     <tbody>{% for row in rows %}
     <tr>
       <td>{% if row.title %}<strong>{{ row.title }}</strong><br>{% endif %}<code>{{ row.id }}</code><br>
-        Версия {{ row.version }}{% if row.instance != "1" %} · экземпляр {{ row.instance }}{% endif %}
+        {{ result_identity(row) }}
       </td>
       <td>{% if row.get("class", "vulnerability") == "vulnerability" %}
         <span class="status {{ result_labels[row.result][0] }}">{{ result_labels[row.result][1] }}</span>
@@ -254,7 +265,8 @@
     <div class="scroll"><table>
       <thead><tr><th>Определение</th><th>Класс</th><th>Результат</th></tr></thead>
       <tbody>{% for row in selected.report.policy_results[:50] %}
-        <tr><td>{{ row.title or row.id }}{% if row.references %}<br><code>{{ row.references | join(", ") }}</code>{% endif %}</td>
+        <tr><td>{{ row.title or row.id }}{% if row.references %}<br><code>{{ row.references | join(", ") }}</code>{% endif %}
+          {% if row.version or row.instance or row.source_profile or row.source_instance %}<br>{{ result_identity(row) }}{% endif %}</td>
         <td>{{ row.class_label }}</td><td>{{ row.label }}</td></tr>
       {% endfor %}</tbody>
     </table></div>

@@ -320,7 +320,7 @@
         {% if snapshot_filter_error %}<p class="alert" id="snapshot-filter-error" role="alert">{{ snapshot_filter_error }}</p>{% endif %}
         <label for="snapshot-sort">Сортировка</label>
         <select id="snapshot-sort" name="sort">
-          <option value="recent"{% if snapshot_sort == 'recent' %} selected{% endif %}>Сначала новые</option>
+          <option value="recent"{% if snapshot_sort == 'recent' %} selected{% endif %}>{{ 'По времени сохранения, сначала новые' if snapshot_history else 'По времени сбора, сначала новые' }}</option>
           <option value="subnet_asc"{% if snapshot_sort == 'subnet_asc' %} selected{% endif %}>По подсети и IP, по возрастанию</option>
           <option value="subnet_desc"{% if snapshot_sort == 'subnet_desc' %} selected{% endif %}>По подсети и IP, по убыванию</option>
         </select>
@@ -334,14 +334,20 @@
     </div>
   </form>
   {% if rows %}
+  {% if not snapshot_history %}<p class="muted">Если время сбора неизвестно, для сортировки используется время сохранения.</p>{% endif %}
   <div class="scroll" tabindex="0" role="region" aria-labelledby="saved-snapshots-title"><table>
-    <thead><tr><th scope="col">Узел</th><th scope="col">Адрес</th><th scope="col">Платформа</th><th scope="col">Сохранён</th></tr></thead>
+    <thead><tr><th scope="col">Узел</th><th scope="col">Адрес</th><th scope="col">Платформа</th><th scope="col">Время сбора</th><th scope="col">Сохранён</th></tr></thead>
     <tbody>{% for row in rows %}
       <tr{% if selected and row.id == selected.id %} class="snapshot-current"{% endif %}><td><a{% if selected and row.id == selected.id %} aria-current="page"{% endif %} href="{{ base }}?report={{ row.id }}{% if snapshot_filters %}&amp;{{ snapshot_filters }}{% endif %}">{{ row.hostname }}</a></td><td><code>{{ row.asset }}</code></td>
-        <td>{{ row.platform | capitalize }}</td><td>{{ row.captured_at.strftime('%d.%m.%Y %H:%M %Z') }}{% if row.origin_snapshot_id %} · Пересчёт{% endif %}</td></tr>
+        <td>{{ row.platform | capitalize }}</td>
+        <td>{% if row.origin_snapshot_id %}Пересчёт{% elif row.facts_at_iso %}<time datetime="{{ row.facts_at_iso }}">{{ row.facts_at_iso[8:10] }}.{{ row.facts_at_iso[5:7] }}.{{ row.facts_at_iso[:4] }} {{ row.facts_at_iso[11:-1] }} UTC</time>{% else %}Не указано{% endif %}</td>
+        <td><time datetime="{{ row.captured_at.isoformat() }}">{{ row.captured_at.strftime('%d.%m.%Y %H:%M:%S %Z') }}</time></td></tr>
     {% endfor %}</tbody>
   </table></div>
   {% if next_page %}<p><a href="{{ base }}?before={{ next_page }}{% if snapshot_filters %}&amp;{{ snapshot_filters }}{% endif %}#saved-snapshots" rel="next">Следующая страница</a></p>{% endif %}
+  {% elif snapshot_continuation and not snapshot_filter_error %}
+  <p class="workspace-empty">Следующая страница недоступна. Список мог измениться.
+    <a href="{{ base }}{% if snapshot_filters %}?{{ snapshot_filters }}{% endif %}#saved-snapshots">Вернуться на первую страницу</a></p>
   {% elif not snapshot_filter_error %}
   <p class="workspace-empty">{{ 'По заданным фильтрам снимков нет.' if snapshot_query or snapshot_subnet else 'Снимки появятся после запуска задания «Аудит».' }}</p>
   {% endif %}

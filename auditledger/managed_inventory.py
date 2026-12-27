@@ -21,7 +21,7 @@ from psycopg.types.json import Jsonb
 from pydantic import Field, PrivateAttr, StringConstraints, ValidationError, ValidationInfo, model_validator
 
 from . import audit_accounts, auth, linux_cpe, managed_collectors, managed_linux_oval, managed_services, node_sources, snapshot_storage, windows_audit
-from . import file_inventory, node_identity, smb_file_search, windows_platform
+from . import file_inventory, node_identity, smb_file_search, snapshot_time, windows_platform
 from .db import connect
 from .model import StrictModel, canonical, sha256
 from .sources.base import CatalogError, json_document
@@ -29,11 +29,14 @@ from .sources.base import CatalogError, json_document
 
 MAX_ADDRESSES = 1024
 CURRENT_SNAPSHOTS = sql.SQL("""
-    SELECT DISTINCT ON (asset) id, project_id, asset, hostname, platform, transport, captured_at, origin_snapshot_id
+    SELECT DISTINCT ON (asset) id, project_id, asset, hostname, platform, transport, captured_at, origin_snapshot_id,
+           facts_captured_at, facts_submicro_ns
     FROM managed_inventory_snapshots
     WHERE project_id = %(project)s AND origin_snapshot_id IS NULL
-    ORDER BY asset, coalesce(facts_captured_at, captured_at) DESC, captured_at DESC, id DESC
+    ORDER BY asset, coalesce(facts_captured_at, captured_at) DESC, facts_submicro_ns DESC, captured_at DESC, id DESC
 """)
+CURRENT_RECENT_ORDER = ("coalesce(s.facts_captured_at, s.captured_at) DESC, s.facts_submicro_ns DESC, "
+                        "s.captured_at DESC, s.id DESC")
 # Единый downstream предел сохраняет запас выше 19 240 path records.
 MAX_SOFTWARE = 32_768
 DNS_TIMEOUT = 75
@@ -1616,6 +1619,19 @@ def assess_windows(db, report, revisions, records, bdu_cards, topology=None):
                            "windows_cve_unavailable" not in report["warnings"] else "unavailable")
 
 
+def snapshot_list_rows(rows):
+    """Keep receipt time separate from the original measurement on both list pages."""
+    result = []
+    for source in rows:
+        row = source.copy()
+        stamp = row.pop("facts_captured_at")
+        remainder = row.pop("facts_submicro_ns")
+        row["facts_at_iso"] = (snapshot_time.facts_at_iso(stamp, remainder)
+                              if row.get("origin_snapshot_id") is None else None)
+        result.append(row)
+    return result
+
+
 def store_batch(db, operation, result, batch, catalog=None, topology=None, bdu_cards=(), *, origin=None):
     storage_key = snapshot_storage.load_key()
     fallback = {}
@@ -1636,17 +1652,18 @@ def store_batch(db, operation, result, batch, catalog=None, topology=None, bdu_c
                 "asset": outcome["asset"], "sha256": digest, "report": report,
             }, storage_key) if storage_key else report
             role = report.get("role")
+            captured, submicro_ns = snapshot_time.storage_time(report.get("facts_captured_at"))
             saved = db.execute("""
                 INSERT INTO managed_inventory_snapshots
                     (project_id, operation_id, asset, hostname, platform, transport, identity, report, sha256,
-                     origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+                     origin_snapshot_id, device_role, dns_name, netbios_name, facts_captured_at, facts_submicro_ns)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
             """, (operation["project_id"], operation["id"], outcome["asset"], outcome["hostname"], outcome["platform"],
                   outcome["transport"], profile.username, Jsonb(stored), digest, origin,
                   role if role in ("workstation", "server") else None,
                   report.get("node_identity", {}).get("dns_name") or None,
                   report.get("node_identity", {}).get("netbios_name") or None,
-                  report.get("facts_captured_at"))).fetchone()
+                  captured, submicro_ns)).fetchone()
             # Только первичный сбор данных агентом владеет квитанцией этой операции.
             if outcome["transport"] == "agent" and origin is None:
                 db.execute("""

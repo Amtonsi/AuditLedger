@@ -41,12 +41,21 @@ REASONS = {
 }
 
 
-def complete_results(report):
-    """A declared total covers all classes, including policy rows."""
+def recorded_incomplete(report):
+    """Describe a broken report once, outside its per-profile answer counts."""
     fields = (report.get("results", []), report.get("policy_results", []))
-    return (all(isinstance(rows, list) for rows in fields)
-            and ("total" not in report or type(report["total"]) is int
-                 and report["total"] == sum(map(len, fields))))
+    invalid_rows = any(not isinstance(rows, list) for rows in fields)
+    observed = sum(len(rows) for rows in fields if isinstance(rows, list))
+    declared = report.get("total")
+    if type(declared) is not int or not 0 <= declared < 2**64:
+        declared = None
+    if not invalid_rows and ("total" not in report or declared == observed):
+        return None
+    return {"declared": declared, "observed": observed, "invalid_rows": invalid_rows}
+
+
+def complete_results(report):
+    return recorded_incomplete(report) is None
 
 
 def host_matches(report, expected):

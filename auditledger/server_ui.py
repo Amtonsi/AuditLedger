@@ -30,6 +30,14 @@ SNAPSHOT_ORDER = {
     "subnet_desc": ("(s.asset, s.captured_at, s.id)", "(anchor.asset, anchor.captured_at, anchor.id)",
                     "<", "s.asset DESC, s.captured_at DESC, s.id DESC"),
 }
+CURRENT_SNAPSHOT_ORDER = {
+    "recent": ("(coalesce(s.facts_captured_at, s.captured_at), s.facts_submicro_ns, s.captured_at, s.id)",
+               "(coalesce(anchor.facts_captured_at, anchor.captured_at), anchor.facts_submicro_ns, "
+               "anchor.captured_at, anchor.id)", "<", managed_inventory.CURRENT_RECENT_ORDER),
+    # One row per address. A later import can replace the boundary row between requests.
+    "subnet_asc": ("s.asset", "anchor.asset", ">", "s.asset ASC"),
+    "subnet_desc": ("s.asset", "anchor.asset", "<", "s.asset DESC"),
+}
 
 
 @router.get("/projects/{project_id}/tasks")
@@ -816,12 +824,13 @@ def inventory_page(request: Request, project_id: UUID, user: User, report: UUID 
         role = auth.access(db, user, project_id)
         rows = []
         if not filter_error:
-            row_key, cursor_key, direction, order = SNAPSHOT_ORDER[sort]
+            row_key, cursor_key, direction, order = (SNAPSHOT_ORDER if history else CURRENT_SNAPSHOT_ORDER)[sort]
             rows_source = (sql.SQL("SELECT * FROM managed_inventory_snapshots WHERE project_id = %(project)s")
                            if history else managed_inventory.CURRENT_SNAPSHOTS)
             query = sql.SQL("""
                 WITH snapshots AS ({rows_source})
-                SELECT s.id, host(s.asset) AS asset, s.hostname, s.platform, s.transport, s.captured_at, s.origin_snapshot_id
+                SELECT s.id, host(s.asset) AS asset, s.hostname, s.platform, s.transport, s.captured_at,
+                       s.origin_snapshot_id, s.facts_captured_at, s.facts_submicro_ns
                 FROM snapshots s
                 LEFT JOIN managed_inventory_snapshots anchor ON anchor.project_id = s.project_id AND anchor.id = %(before)s
                 WHERE s.project_id = %(project)s
@@ -866,10 +875,11 @@ def inventory_page(request: Request, project_id: UUID, user: User, report: UUID 
     selected_report = selected["report"] if selected else {}
     coverage_rows = (snapshot_supplement.coverage_rows(selected_report, selected["transport"])
                      if selected_report.get("audit", {}).get("sections") else [])
-    return context(request, "managed_inventory.html", user=user, rows=rows[:50], selected=selected,
+    return context(request, "managed_inventory.html", user=user, rows=managed_inventory.snapshot_list_rows(rows[:50]),
+                   selected=selected,
                    can_reassess=can_reassess, reassessments=reassessments, can_manage_agents=role == "administrator",
                    snapshot_query=q, snapshot_subnet=subnet, snapshot_sort=sort, snapshot_filters=filters,
-                   snapshot_filter_error=filter_error, snapshot_history=history,
+                   snapshot_filter_error=filter_error, snapshot_history=history, snapshot_continuation=before is not None,
                    snapshot_view_filters=urlencode(filter_values) if history else archive_filter,
                    software_sources=managed_inventory.WINDOWS_SOURCES,
                    software_coverage_labels=managed_inventory.SOFTWARE_COVERAGE_LABELS,

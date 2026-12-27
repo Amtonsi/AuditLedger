@@ -25,19 +25,28 @@ struct Origin<'a> {
 type Versions<'a> = BTreeMap<&'a str, Vec<&'a Value>>;
 type Pair<'a> = (Option<&'a Value>, Option<&'a Value>, &'static str);
 
-fn complete_results(report: &Value) -> bool {
-    let mut count = 0;
+/// A broken report is one diagnostic, even with no rows or several profiles.
+pub(crate) fn recorded_incomplete(report: &Value) -> Option<Value> {
+    let mut observed = 0;
+    let mut invalid_rows = false;
     for field in ["results", "policy_results"] {
         if let Some(rows) = report.get(field) {
-            let Some(items) = rows.as_array() else {
-                return false;
-            };
-            count += items.len();
+            if let Some(items) = rows.as_array() {
+                observed += items.len();
+            } else {
+                invalid_rows = true;
+            }
         }
     }
-    report
-        .get("total")
-        .is_none_or(|v| v.as_u64() == Some(count as u64))
+    let declared = report["total"].as_u64();
+    if !invalid_rows && (report.get("total").is_none() || declared == Some(observed as u64)) {
+        return None;
+    }
+    Some(json!({"declared":declared, "observed":observed, "invalid_rows":invalid_rows}))
+}
+
+fn complete_results(report: &Value) -> bool {
+    recorded_incomplete(report).is_none()
 }
 
 pub(crate) fn host_matches(report: &Value, expected: &str) -> bool {
@@ -591,6 +600,40 @@ mod tests {
                 assert_eq!(rows[1]["reason"], "duplicate");
             }
         }
+    }
+
+    #[test]
+    fn recorded_incomplete_distinguishes_counts_from_missing_or_empty_reports() {
+        let item = json!({"id":"oval:fixture:def:2","class":"inventory","result":"unknown",
+            "source_profile":"alpha","version":"1","instance":"2","source_instance":"1"});
+        for complete in [
+            Value::Null,
+            json!({}),
+            json!({"total":0,"results":[]}),
+            json!({"results":[item]}),
+            json!({"results":[item], "policy_results":[], "total":1}),
+        ] {
+            assert!(super::recorded_incomplete(&complete).is_none());
+        }
+        for total in [json!(true), json!(1.0), json!(-1), json!("1"), Value::Null] {
+            let report = json!({"total":total, "results":[item]});
+            assert_eq!(
+                super::recorded_incomplete(&report),
+                Some(json!({"declared":null, "observed":1, "invalid_rows":false}))
+            );
+        }
+        let malformed =
+            json!({"results":[item], "policy_results":{"ignored":"private"}, "total":1});
+        assert_eq!(
+            super::recorded_incomplete(&malformed),
+            Some(json!({"declared":1, "observed":1, "invalid_rows":true}))
+        );
+        let empty = json!({"results":[], "total":3});
+        assert_eq!(
+            super::recorded_incomplete(&empty),
+            Some(json!({"declared":3, "observed":0, "invalid_rows":false}))
+        );
+        assert!(super::recorded_summary("sample", &empty, &empty, true).is_empty());
     }
 
     #[test]

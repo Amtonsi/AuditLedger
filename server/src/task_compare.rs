@@ -998,20 +998,21 @@ fn inventory_states(result: &Value) -> BTreeMap<String, String> {
     states
 }
 
+fn stored_windows_oval(snapshot: Option<&Value>) -> Option<&Value> {
+    snapshot
+        .filter(|s| s["platform"] == "windows")
+        .and_then(|s| s["report"].get("windows_oval"))
+        .filter(|v| v.is_object())
+}
+
 fn windows_oval_summary(
     asset: &str,
     before: Option<&Value>,
     after: Option<&Value>,
     same_scope: bool,
 ) -> Vec<Value> {
-    fn stored(snapshot: Option<&Value>) -> Option<&Value> {
-        snapshot
-            .filter(|s| s["platform"] == "windows")
-            .and_then(|s| s["report"].get("windows_oval"))
-            .filter(|v| v.is_object())
-    }
-    let first = stored(before);
-    let second = stored(after);
+    let first = stored_windows_oval(before);
+    let second = stored_windows_oval(after);
     if first.is_none() && second.is_none() {
         return Vec::new();
     }
@@ -1042,6 +1043,7 @@ fn append_managed_pair(
     same_scope: bool,
     findings: &mut Vec<Value>,
     recorded: &mut Vec<Value>,
+    incomplete: &mut Vec<Value>,
     compared_hosts: &mut BTreeSet<String>,
     skipped: &mut usize,
 ) {
@@ -1059,6 +1061,15 @@ fn append_managed_pair(
         b.as_ref(),
         comparable_scope,
     ));
+    for (side, snapshot) in [("before", a.as_ref()), ("after", b.as_ref())] {
+        if let Some(mut issue) =
+            stored_windows_oval(snapshot).and_then(crate::oval_compare::recorded_incomplete)
+        {
+            issue["asset"] = json!(asset);
+            issue["side"] = json!(side);
+            incomplete.push(issue);
+        }
+    }
     if matches!((&a, &b), (Some(first), Some(second)) if first["platform"] == second["platform"]) {
         compared_hosts.insert(asset.to_string());
         if a.as_ref().unwrap()["platform"] == "windows" {
@@ -1115,6 +1126,7 @@ fn compare_managed(
     let mut current_asset: Option<String> = None;
     let mut findings = Vec::new();
     let mut recorded = Vec::new();
+    let mut incomplete = Vec::new();
     let mut compared_hosts = BTreeSet::new();
     let mut skipped = 0usize;
     while let Some(row) = rows.next()? {
@@ -1133,6 +1145,7 @@ fn compare_managed(
                 same_scope,
                 &mut findings,
                 &mut recorded,
+                &mut incomplete,
                 &mut compared_hosts,
                 &mut skipped,
             );
@@ -1168,6 +1181,7 @@ fn compare_managed(
             same_scope,
             &mut findings,
             &mut recorded,
+            &mut incomplete,
             &mut compared_hosts,
             &mut skipped,
         );
@@ -1190,14 +1204,18 @@ fn compare_managed(
     findings.retain(|row| row["status"] != "persistent");
     let finding_count = findings.len();
     let nodes = changed_nodes(&left, &right, same_scope, complete);
-    Ok(json!({
+    let mut delta = json!({
         "managed":true, "same_scope":same_scope, "complete":complete,
         "known":[first["discovered"], second["discovered"]], "received":[first["received"], second["received"]],
         "paired":compared_hosts.len(), "compared_hosts":compared_hosts.len(), "skipped":skipped,
         "windows_oval_comparison":recorded,
         "coverage_shared":left.keys().filter(|key| right.contains_key(*key)).count(),
         "node_count":nodes.len(), "nodes":nodes, "oval":counts, "finding_count":finding_count, "findings":findings,
-    }))
+    });
+    if !incomplete.is_empty() {
+        delta["windows_oval_incomplete"] = Value::Array(incomplete);
+    }
+    Ok(delta)
 }
 
 #[cfg(test)]
@@ -1534,6 +1552,7 @@ mod tests {
         let pair = BTreeMap::from([("a".into(), a), ("b".into(), b)]);
         let (mut findings, mut answers, mut compared, mut skipped) =
             (Vec::new(), Vec::new(), BTreeSet::new(), 0);
+        let mut incomplete = Vec::new();
         append_managed_pair(
             asset,
             &pair,
@@ -1544,11 +1563,66 @@ mod tests {
             true,
             &mut findings,
             &mut answers,
+            &mut incomplete,
             &mut compared,
             &mut skipped,
         );
         assert_eq!(answers, expected);
+        assert!(incomplete.is_empty());
         assert_eq!((compared.len(), skipped, findings.len()), (1, 0, 0));
+    }
+
+    #[test]
+    fn recorded_windows_incomplete_counts_once_per_side_across_profiles() {
+        let run = |id: &str| SavedRun {
+            id: id.into(),
+            task_id: "task".into(),
+            name: String::new(),
+            created_at: Utc::now(),
+            payload: json!({}),
+            result: json!({}),
+        };
+        let asset = "192.0.2.50";
+        let snapshot = |results: Value| {
+            json!({"asset":asset, "platform":"windows", "report":{"host":"sample",
+                "windows_oval":{"results":results,"total":3}}})
+        };
+        let item = |profile: &str| {
+            json!({"id":"oval:fixture:def:2","class":"inventory","result":"unknown",
+                "source_profile":profile,"version":"1","instance":"1","source_instance":"1"})
+        };
+        let pair = BTreeMap::from([
+            ("a".into(), snapshot(json!([]))),
+            ("b".into(), snapshot(json!([item("one"), item("two")]))),
+        ]);
+        let (mut answers, mut incomplete) = (Vec::new(), Vec::new());
+        append_managed_pair(
+            asset,
+            &pair,
+            &run("a"),
+            &run("b"),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            true,
+            &mut Vec::new(),
+            &mut answers,
+            &mut incomplete,
+            &mut BTreeSet::new(),
+            &mut 0,
+        );
+        assert_eq!(answers.len(), 2);
+        assert!(
+            answers
+                .iter()
+                .all(|r| r["before"] == 0 && r["after"] == 1 && r["matched"] == 0)
+        );
+        assert_eq!(
+            incomplete,
+            vec![
+                json!({"asset":asset,"side":"before","declared":3,"observed":0,"invalid_rows":false}),
+                json!({"asset":asset,"side":"after","declared":3,"observed":2,"invalid_rows":false}),
+            ]
+        );
     }
 
     #[test]

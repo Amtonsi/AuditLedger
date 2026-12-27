@@ -13,6 +13,12 @@ CRCCheck force
 ${StrStr}
 
 Name "AuditLedger Agent ${VERSION}"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey /LANG=1049 "ProductName" "AuditLedger Agent"
+VIAddVersionKey /LANG=1049 "FileDescription" "Установка агента AuditLedger"
+VIAddVersionKey /LANG=1049 "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=1049 "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=1049 "LegalCopyright" "Амаль А. (Amtonsi)"
 OutFile "${OUTPUT}"
 BrandingText "AuditLedger · Амаль А. (Amtonsi)"
 ShowInstDetails show

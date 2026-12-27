@@ -4,12 +4,12 @@
 
 ## Windows
 
-Запустите `AuditLedger-Agent-1.0.0-Windows-Setup.exe`, подтвердите запрос администратора, примите MIT и укажите IP-адрес сервера. Мастер проверит профиль и запустит службу `AuditLedgerAgent` с автоматическим запуском.
+Запустите `AuditLedger-Agent-1.1.0-Windows-Setup.exe`, подтвердите запрос администратора, примите MIT и укажите IP-адрес сервера. Мастер проверит профиль и запустит службу `AuditLedgerAgent` с автоматическим запуском.
 
 Для развёртывания через KSC настройте пакет с правами администратора. Передайте в нём уникальный для узла `agent.json` и команду, заменив IP на свой.
 
 ```powershell
-.\AuditLedger-Agent-1.0.0-Windows-Setup.exe /S /SERVER=192.168.152.1 /ACCEPTMIT=1
+.\AuditLedger-Agent-1.1.0-Windows-Setup.exe /S /SERVER=192.168.152.1 /ACCEPTMIT=1
 ```
 
 Требуется Windows 7 SP1 или новее и Windows PowerShell 2.0 или новее; WMF 5.1 не требуется. Агент использует TLS 1.2 через native runtime. На Windows XP используйте подписанные снимки.
@@ -23,13 +23,13 @@
 Запустите мастер в терминале, примите MIT и введите IP сервера.
 
 ```sh
-sudo sh AuditLedger-Agent-1.0.0-Linux-Setup.run
+sudo sh AuditLedger-Agent-1.1.0-Linux-Setup.run
 ```
 
 Для автоматизированной установки явно передайте согласие с лицензией.
 
 ```sh
-sudo sh AuditLedger-Agent-1.0.0-Linux-Setup.run --server 192.168.152.1 --accept-license
+sudo sh AuditLedger-Agent-1.1.0-Linux-Setup.run --server 192.168.152.1 --accept-license
 ```
 
 Установщик включает и запускает `auditledger-agent.service`. Проверьте службу командами `systemctl is-enabled auditledger-agent.service` и `systemctl is-active auditledger-agent.service`.

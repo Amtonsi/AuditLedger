@@ -19,6 +19,12 @@ SetCompress off
 !define AUDIT_POWERSHELL "${AUDIT_NATIVE_SYSTEM_DIR}\WindowsPowerShell\v1.0\powershell.exe"
 
 Name "AuditLedger ${VERSION}"
+VIProductVersion "${VERSION}.0"
+VIAddVersionKey /LANG=1049 "ProductName" "AuditLedger"
+VIAddVersionKey /LANG=1049 "FileDescription" "Установка сервера AuditLedger"
+VIAddVersionKey /LANG=1049 "FileVersion" "${VERSION}"
+VIAddVersionKey /LANG=1049 "ProductVersion" "${VERSION}"
+VIAddVersionKey /LANG=1049 "LegalCopyright" "Амаль А. (Amtonsi)"
 OutFile "${OUTPUT}"
 InstallDir "$PROGRAMFILES64\AuditLedger"
 BrandingText "AuditLedger · Амаль А. (Amtonsi)"
