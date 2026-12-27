@@ -130,6 +130,7 @@
       <li><a href="#assignment">Точность присвоения</a></li>
       <li><a href="#applications">Приложения и компоненты</a></li>
       <li><a href="#vulnerabilities">Карточки по версиям ПО и ОС</a></li>
+      {% if report.get('linux_cpe') %}<li><a href="#linux-cpe">Linux по CPE · NVD</a></li>{% endif %}
       <li><a href="#topology">Топология и порты</a></li>
       <li><a href="#processes">Процессы</a></li>
       <li><a href="#configuration">Конфигурация</a></li>
@@ -211,7 +212,7 @@
         </tbody></table></div>
       </details>
       {% for (name, version), rows in groups %}
-      <details class="product"><summary>{{ name }} {{ version }} · {{ rows | length }} CVE</summary>
+      <details class="product"><summary>{{ name }} {{ version }} · Карточки ({{ rows | length }})</summary>
         {% for item in rows %}
         {% set primary=item.get("primary_bdu",{}) %}
         <details class="cve"><summary><span class="level {{ item.severity }}">{{ card_heading(item) }}</span> {{ primary.title or item.title or name }}</summary>
@@ -250,7 +251,7 @@
   {% set fallback = report.get('linux_cpe') %}
   {% if fallback %}
   <details id="linux-cpe" open><summary>Сопоставление Linux по CPE</summary>
-    <div class="interior"><p><code>{{ fallback.cpe }}</code> · {{ fallback.revision or 'Каталог NVD недоступен' }}</p>
+    <div class="interior"><p><code>{{ fallback.cpe }}</code> · {% if fallback.revision %}NVD CVE · {{ fallback.revision }}{% else %}Каталог NVD недоступен{% endif %}</p>
       {% if fallback.findings %}<ul>{% for item in fallback.findings %}
       <li>Вероятно · <a href="https://nvd.nist.gov/vuln/detail/{{ item.id }}">{{ item.id }}</a> · {{ item.reason }}</li>
       {% endfor %}</ul>{% elif fallback.status == 'evaluated' %}<p>В проверенной редакции точных совпадений CPE нет.</p>{% endif %}

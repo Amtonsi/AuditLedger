@@ -34,6 +34,48 @@ finally:
         sys.modules["build"] = previous_build
 
 
+class ManualNavigationTests(unittest.TestCase):
+    def test_chapters_keep_https_markdown_urls_and_resolve_offline_sections(self):
+        import re
+
+        source_links = {p.relative_to(ROOT).as_posix(): "#local-source"
+                        for p in (ROOT / "docs").rglob("*.md")}
+        external = "https://example.org/repository/page.md#example"
+        self.assertIn(f'href="{external}"', BUILD.inline_markup(f"[reference]({external})", {}))
+        menu, chapters = BUILD.build_chapters(source_links)
+        ids = set(re.findall(r'id="([^"]+)"', chapters)) | {"listings", "license", "local-source"}
+        anchors = set(re.findall(r'href="#([^"]+)"', menu + chapters))
+        self.assertTrue(anchors)
+        self.assertEqual(set(), anchors - ids)
+
+    def test_markdown_chapter_links_also_work_in_the_offline_guide(self):
+        """GitHub links use real headings, compiled chapters use their own local IDs."""
+        import re
+
+        headings = (MANUALS / "hardening.md").read_text(encoding="utf-8").splitlines()
+        expected = {
+            "hardening.md#" + line[3:].lower().replace(".", "").replace(" ", "-"):
+            "#hardening-" + line[3:].split(".", 1)[0]
+            for line in headings if line.startswith("## ")
+        }
+        expected["../../LICENSE"] = "#license"
+        expected["index.md#исходники-руководства"] = "#listings"
+        self.assertIn("## Исходники руководства", (MANUALS / "index.md").read_text(encoding="utf-8"))
+        seen = []
+        for name in ("administrator.md", "developer.md", "hardening.md"):
+            body = (MANUALS / name).read_text(encoding="utf-8")
+            for url in re.findall(r"\]\(([^)]+)\)", body):
+                with self.subTest(file=name, url=url):
+                    self.assertFalse(url.startswith(("#hardening-", "#listings", "#license")))
+                    if url.startswith("hardening.md#") or url in expected:
+                        self.assertIn(url, expected)
+                        rendered = BUILD.inline_markup(f"[help]({url})", {})
+                        self.assertIn(f'href="{expected[url]}"', rendered)
+                        seen.append(expected[url])
+        self.assertTrue({"#license", "#listings", "#hardening-2", "#hardening-4",
+                         "#hardening-5", "#hardening-8", "#hardening-9"}.issubset(seen))
+
+
 class ManualSourceSelectionTests(unittest.TestCase):
     def test_native_sources_reach_selection_and_source_index(self):
         """Оба селектора и реестр включают нативные исходники, но исключают target."""

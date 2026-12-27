@@ -1,6 +1,6 @@
 # Развёртывание
 
-Версии проекта закреплены в `rust-toolchain.toml`, `Cargo.lock` и `uv.lock`. Целевая ветка Python 3.14 и PostgreSQL 17. Локальный Windows-стенд использует CPython 3.14.4 и PostgreSQL 17.12. Для Compose заданы Python 3.14.9, Rust 1.100.0, PostgreSQL 17.12 и uv 0.13.10.
+Версии проекта закреплены в `rust-toolchain.toml`, `Cargo.lock` и `uv.lock`. Локальный Windows-стенд использует CPython 3.14.4 и PostgreSQL 17.12. В Docker Compose сервер и исполнитель собираются на Rust 1.100.0, данные хранятся в PostgreSQL 17.12.
 
 ## Linux без Docker
 
@@ -12,7 +12,7 @@
 
 ```powershell
 uv sync --locked
-cargo build --locked
+cargo build --locked -p audit-worker
 # AUDIT_DATABASE_URL должен указывать на подготовленную БД PostgreSQL 17.
 $env:AUDIT_WORKER_TOKEN = uv run --locked python -m auditledger worker-token
 uv run --locked python -m auditledger migrate
@@ -67,18 +67,32 @@ $env:AUDIT_HTTP_ADDR = '127.0.0.1:8081'
 
 ## Docker Compose
 
-Скопируйте `.env.example` в `.env`. Задайте разные случайные значения `AUDIT_DB_PASSWORD`, `AUDIT_DB_APP_PASSWORD` и `AUDIT_WORKER_TOKEN` из URL-безопасного алфавита. Для пароля роли приложения подойдёт вывод команды `python -m auditledger worker-token`. При обновлении существующего Compose добавьте `AUDIT_DB_APP_PASSWORD`, сохранив пароль владельца БД и существующий том. Сервис миграций создаст или обновит ограниченную роль `audit_runtime`. Веб-служба и планировщик подключаются под этой ролью. `AUDIT_WEB_PORT` задаёт локальный порт интерфейса.
+Сервер на Rust включает оба агента при компиляции. До сборки `auditledger-server` вручную или через Compose подготовьте [исполняемые файлы агентов](../installer/windows/README.md#сборка-без-путей-профиля) той же версии. Проверьте, что в корне проекта доступны оба пути.
+
+- `windows-agent/target/release/auditledger-agent.exe`
+- `linux-agent/target/x86_64-unknown-linux-gnu/release/auditledger-linux-agent`
+
+`Dockerfile` копирует эти файлы из рабочего каталога. Установщики `-Setup.exe` и `-Setup.run` содержат дополнительные компоненты и для этой операции не подходят.
+
+Скопируйте `.env.example` в `.env`. Задайте разные случайные значения `AUDIT_DB_PASSWORD`, `AUDIT_DB_APP_PASSWORD` и `AUDIT_WORKER_TOKEN` из URL-безопасного алфавита. Токен исполнителя должен содержать не менее 32 символов. Допустимы латинские буквы, цифры, дефис и знак подчёркивания. При обновлении существующего Compose добавьте `AUDIT_DB_APP_PASSWORD`, сохранив пароль владельца БД и существующий том. Сервис миграций создаст или обновит ограниченную роль `audit_runtime`. Веб-служба и планировщик подключаются под этой ролью. `AUDIT_WEB_PORT` задаёт локальный порт интерфейса.
 
 ```sh
 docker compose up -d --build
 docker compose ps
-docker compose exec api /opt/audit-env/bin/python -m auditledger user-add auditadmin
-docker compose exec api /opt/audit-env/bin/python -m auditledger project-add 'Локальный аудит' auditadmin
+```
+
+Дождитесь состояния `healthy` у `api`. Для создания пользователя и проекта запустите серверные команды внутри контейнера.
+
+```sh
+docker compose exec api /usr/local/bin/auditledger-server user-add auditadmin
+docker compose exec api /usr/local/bin/auditledger-server project-add 'Локальный аудит' auditadmin
 ```
 
 Снимок собирается на обследуемом хосте или в гостевой системе, которую требуется проверить. Собранный в контейнере снимок описывает доступные контейнеру значения sysctl.
 
-Для локального испытания выделите от двух логических ядер, 2 ГиБ оперативной памяти и место под Python, Rust и БД. Хранение полных выгрузок и их исторических редакций требует отдельного измерения диска и памяти.
+Для локального испытания выделите от двух логических ядер, 2 ГиБ оперативной памяти и место под сборку образов и БД. Хранение полных выгрузок и их исторических редакций требует отдельного измерения диска и памяти.
+
+## Раздельные роли БД при запуске из Python
 
 Для установки без Compose с отдельными ролями выполните миграции под владельцем выделенной БД командой `python -m auditledger migrate --provision-runtime` с заданным `AUDIT_DB_APP_PASSWORD`. Затем переключите DSN веб-службы и планировщика на `audit_runtime`. При каждом обновлении миграции запускаются под владельцем БД.
 

@@ -167,12 +167,16 @@ VMware Tools/VIX применяется только как QA-механизм 
 
 ## Python и Rust
 
+Для разработки на Python из корня проекта соберите и проверьте `audit-worker`. Здесь Cargo выбирает только пакет исполнителя.
+
 ```sh
 uv sync --locked
+cargo build --locked -p audit-worker
+cargo test --locked -p audit-worker
 uv run --locked python -m unittest discover -s tests -v
-cargo test --locked
-cargo build --locked
 ```
+
+Для сборки и тестов `auditledger-server` сначала [подготовьте агенты Windows и Linux](deployment.md#docker-compose). Сервер включает оба исполняемых файла при компиляции. Требования к отдельным проверкам установщика приведены в разделе «Установщик на изолированной базе».
 
 ## Движок сверхновой
 

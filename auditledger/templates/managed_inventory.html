@@ -74,9 +74,13 @@
     {% endif %}
   </dl>
   {% set has_oval = selected.platform == "windows" and (inventory.windows_oval or inventory.registry_facts or 'windows_oval_incomplete' in (inventory.warnings or []) or 'windows_oval_unavailable' in (inventory.warnings or [])) %}
-  {% if has_oval or (inventory.audit and inventory.audit.sections) or inventory.software_coverage or inventory.software %}
+  {% set has_catalog = inventory.audit and (inventory.audit.catalog_status or inventory.audit.vulnerability_matches or inventory.audit.bdu_only) %}
+  {% set fallback = inventory.get('linux_cpe') %}
+  {% if has_oval or has_catalog or fallback or (inventory.audit and inventory.audit.sections) or inventory.software_coverage or inventory.software %}
   <nav class="snapshot-sections" aria-label="Содержимое снимка">
     {% if has_oval %}<a href="#snapshot-oval-heading">Windows OVAL</a>{% endif %}
+    {% if has_catalog %}<a href="#snapshot-security">БДУ и CVE</a>{% endif %}
+    {% if fallback %}<a href="#snapshot-linux-cpe">Linux по CPE · NVD</a>{% endif %}
     {% if inventory.audit and inventory.audit.sections %}<a href="#snapshot-coverage">Покрытие аудита</a>{% endif %}
     {% if inventory.software_coverage %}<a href="#snapshot-sources">Источники ПО</a>{% endif %}
     {% if inventory.software %}<a href="#snapshot-programs">Записи ПО <span>{{ inventory.software | length }}</span></a>{% endif %}
@@ -135,10 +139,9 @@
     {% endfor %}</ul>
   </details>
   {% endif %}
-  {% set fallback = inventory.get('linux_cpe') %}
   {% if fallback %}
   <details><summary>Сопоставление Linux по CPE</summary>
-    <p><code>{{ fallback.cpe }}</code> · {{ fallback.revision or 'Каталог NVD недоступен' }}</p>
+    <p id="snapshot-linux-cpe" tabindex="-1"><code>{{ fallback.cpe }}</code> · {% if fallback.revision %}NVD CVE · {{ fallback.revision }}{% else %}Каталог NVD недоступен{% endif %}</p>
     {% if fallback.findings %}<ul>{% for item in fallback.findings %}
     <li>Вероятно · <a href="https://nvd.nist.gov/vuln/detail/{{ item.id }}">{{ item.id }}</a> · {{ item.reason }}</li>
     {% endfor %}</ul>{% elif fallback.status == 'evaluated' %}<p>В проверенной редакции точных совпадений CPE нет.</p>{% endif %}
@@ -177,11 +180,16 @@
     </table></div>
   </details>
   {% endif %}
-  <details open>
+  <details open id="snapshot-security" tabindex="-1">
     <summary>Наблюдения по безопасности</summary>
-    {% if audit.catalog_status == "evaluated" %}
-    <p>Совпадений CVE по версиям · {{ audit.vulnerability_matches | length }}. Перечень с уровнями риска доступен в PDF.</p>
+    {% set cves = (audit.vulnerability_matches or []) | length %}
+    {% set bdu_only = (audit.bdu_only or []) | length %}
+    {% if cves or bdu_only or audit.catalog_status == "evaluated" %}
+    <p>Карточки уязвимостей по версиям ПО и ОС · {{ cves + bdu_only }}. Перечень с уровнями риска доступен в HTML и PDF.</p>
+    {% endif %}
+    {% if audit.catalog_status == "evaluated" or cves %}<p>Совпадений CVE по версиям · {{ cves }}.</p>
     {% else %}<p>Для этого снимка редакция CVE недоступна.</p>{% endif %}
+    {% if bdu_only %}<p>БДУ без присвоенной CVE · {{ bdu_only }}.</p>{% endif %}
     {% if audit.os_catalog_note %}<p>{{ audit.os_catalog_note }}</p>{% endif %}
     {% if audit.applicability_counts %}<p>Подтверждено {{ audit.applicability_counts.get('confirmed', 0) }} · вероятно {{ audit.applicability_counts.get('probable', 0) }} · недостаточно данных {{ audit.applicability_counts.get('insufficient', 0) }} · неприменимо {{ audit.applicability_counts.get('not_applicable', 0) }}</p>{% endif %}
     {% if audit.legacy_oval %}<p>Проверки системных файлов OVAL · {{ audit.legacy_oval.counts.get('true', 0) }} сработало из {{ audit.legacy_oval.total }}. Статус остальных проверок сохранён в снимке.</p>{% endif %}

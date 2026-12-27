@@ -991,17 +991,25 @@ fn findings(out: &mut Story, report: &Value, matches: &[Value], tables: &AuditTa
     if cpe.is_object() {
         out.section("Сопоставление Linux по CPE");
         out.note("CPE", string(cpe, "cpe"));
-        out.note("Редакция", string(cpe, "revision"));
-        if cpe["status"] == "evaluated" {
+        let revision = string(cpe, "revision");
+        if revision.is_empty() {
+            out.text("Каталог NVD недоступен.");
+        } else {
+            out.note("NVD CVE", revision);
+        }
+        let findings = list(&cpe["findings"]);
+        if cpe["status"] != "evaluated" {
+            out.text("Нет сохранённой оценки по CPE.");
+        } else if findings.is_empty() {
+            out.text("В проверенной редакции точных совпадений CPE нет.");
+        } else {
             out.table(
                 ["Вероятное совпадение", "Основание"],
                 [63., 115.],
-                list(&cpe["findings"])
+                findings
                     .iter()
                     .map(|row| [display(&row["id"]), display(&row["reason"])]),
             );
-        } else {
-            out.text("Нет сохранённой оценки по CPE.");
         }
     }
     out.section(&format!(
@@ -1323,6 +1331,33 @@ mod tests {
         for text in [html, story_text(&linux)] {
             assert!(text.contains("Результатов OVAL · 0"));
         }
+    }
+
+    #[test]
+    fn linux_cpe_labels_saved_nvd_results_and_distinguishes_empty_from_unavailable() {
+        let mut snapshot = json!({"platform":"linux","report":{
+            "os":"Linux", "linux_cpe":{
+                "source":"nvd-cve","cpe":"cpe:2.3:o:example:fixture:1:*:*:*:*:*:*:*",
+                "revision":"fixture-r1","status":"evaluated","findings":[]
+            }
+        }});
+        let no_matches = "В проверенной редакции точных совпадений CPE нет.";
+        let empty = story_text(&snapshot);
+        assert!(empty.contains("NVD CVE · fixture-r1"));
+        assert!(empty.contains(no_matches));
+
+        snapshot["report"]["linux_cpe"]["findings"] =
+            json!([{"id":"CVE-2099-9004","status":"probable","reason":"Учебная запись."}]);
+        let found = story_text(&snapshot);
+        assert!(found.contains("CVE-2099-9004"));
+        assert!(found.contains("Учебная запись."));
+        assert!(!found.contains(no_matches));
+
+        snapshot["report"]["linux_cpe"] =
+            json!({"source":"nvd-cve", "status":"unavailable", "findings":[]});
+        let unavailable = story_text(&snapshot);
+        assert!(unavailable.contains("Каталог NVD недоступен"));
+        assert!(!unavailable.contains(no_matches));
     }
 
     #[test]

@@ -184,13 +184,15 @@ AuditLedger проверяет, какие уязвимости применим
 
 ## Быстрый запуск на Linux для разработки
 
-Команды `uv run ...` в этом разделе и следующих примерах относятся к сохранённому development workflow на Python/uv. Они не описывают production runtime: в Compose API и планировщик запускаются через native Rust-бинарник `auditledger-server`, а отдельный исполнитель — через `audit-worker`; PostgreSQL 17 остаётся хранилищем. Команды production-развёртывания через Compose приведены в [развёртывании](docs/deployment.md#docker-compose).
+В этом примере веб-служба и планировщик работают на Python. Команда Cargo собирает только исполнитель `audit-worker`. Для этого достаточно исходников проекта.
+
+В Docker Compose веб-службу и планировщик запускает `auditledger-server` на Rust. Для его сборки понадобятся готовые агенты Windows и Linux. Их расположение и порядок запуска описаны в [инструкции по развёртыванию](docs/deployment.md#docker-compose).
 
 Для development workflow нужны Python 3.14, uv 0.13.10, Rust 1.100.0 и запущенный PostgreSQL 17. Создайте пустую БД с отдельным владельцем и передайте её DSN через `AUDIT_DATABASE_URL`. Команды выполняются из корня проекта.
 
 ```sh
 uv sync --locked
-cargo build --locked
+cargo build --locked -p audit-worker
 uv run --locked python -m auditledger migrate
 uv run --locked python -m auditledger user-add auditadmin
 uv run --locked python -m auditledger server-admin auditadmin

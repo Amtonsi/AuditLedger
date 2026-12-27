@@ -183,7 +183,16 @@ def inline_markup(value, links):
             parts[index] = f"<code>{html.escape(part[1:-1])}</code>"
         elif match := re.fullmatch(r"\[([^]]+)\]\(([^)]+)\)", part):
             label, url = match.groups()
-            if url.startswith("../"):
+            # In Markdown, links point to real chapter headings. The combined
+            # offline guide has stable numeric IDs and embeds the linked files.
+            section = re.fullmatch(r"hardening\.md#([1-9][0-9]*)-[\w-]+", url)
+            if section:
+                url = f"#hardening-{section[1]}"
+            elif url == "../../LICENSE":
+                url = "#license"
+            elif url == "index.md#исходники-руководства":
+                url = "#listings"
+            elif url.startswith(("../", "edition/", "index.md#")):
                 path = (HERE / url.split("#", 1)[0]).resolve().relative_to(ROOT).as_posix()
                 url = links[path]
             if not url.startswith(("#", "https://")):

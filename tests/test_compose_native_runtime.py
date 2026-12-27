@@ -25,6 +25,47 @@ class NativeComposeRuntimeTests(unittest.TestCase):
         cls.compose = (ROOT / "compose.yaml").read_text(encoding="utf-8")
         cls.dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
 
+    def test_python_development_commands_select_the_worker(self) -> None:
+        # The server embeds release agents that are absent from a fresh checkout.
+        for path in (
+            "README.md",
+            "docs/deployment.md",
+            "docs/manuals/administrator.md",
+            "docs/manuals/developer.md",
+            "docs/manuals/edition/03-installation.md",
+            "docs/testing.md",
+            "docs/rule-format.md",
+        ):
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text(encoding="utf-8")
+                commands = re.findall(r"(?:^|`)(cargo (?:build|test) --locked[^`\n]*)", text, re.M)
+                self.assertFalse(set(commands) & {"cargo build --locked", "cargo test --locked"})
+                self.assertTrue(any("-p audit-worker" in cmd for cmd in commands))
+
+    def test_compose_guides_prepare_agents_before_build_and_use_native_cli(self) -> None:
+        binaries = re.findall(r"^COPY ((?:linux|windows)-agent/target/\S+) ", self.dockerfile, re.M)
+        self.assertEqual(len(binaries), 2)
+        for path in ("docs/deployment.md", "docs/manuals/edition/03-installation.md"):
+            with self.subTest(path=path):
+                text = (ROOT / path).read_text(encoding="utf-8")
+                before, command, after = text.partition("docker compose up -d --build")
+                self.assertTrue(command)
+                with self.subTest(step="inputs"):
+                    self.assertFalse([binary for binary in binaries if binary not in before])
+                with self.subTest(step="commands"):
+                    self.assertEqual(
+                        re.findall(r"^docker compose exec api (\S+) (\S+)", after, re.M),
+                        [("/usr/local/bin/auditledger-server", op) for op in ("user-add", "project-add")],
+                    )
+
+    def test_standalone_agent_guide_links_to_published_documentation(self) -> None:
+        # The release contains a copy of this file outside the repository tree.
+        guide = (ROOT / "installer/agents/README.md").read_text(encoding="utf-8")
+        target = re.search(r"\]\(([^)]+/linux-agent-status\.ru\.md)\)", guide)
+        self.assertIsNotNone(target)
+        self.assertRegex(target[1], r"^https://github\.com/Amtonsi/AuditLedger/blob/[^/]+/docs/")
+        self.assertTrue((ROOT / "docs/linux-agent-status.ru.md").is_file())
+
     def test_native_command_matrix_and_dependencies(self) -> None:
         migrate = service(self.compose, "migrate")
         api = service(self.compose, "api")

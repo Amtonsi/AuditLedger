@@ -538,7 +538,8 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
             if dispositions.get(status)) + ".")
     if cpe := report.get("linux_cpe"):
         sub("Сопоставление Linux по CPE")
-        brief(cpe["cpe"] + " · " + cpe.get("revision", "Каталог NVD недоступен"))
+        source = f"NVD CVE · {cpe['revision']}" if cpe.get("revision") else "Каталог NVD недоступен"
+        brief(cpe["cpe"] + " · " + source)
         if cpe["status"] == "evaluated":
             for candidate in cpe["findings"]:
                 url = "https://nvd.nist.gov/vuln/detail/" + candidate["id"]
