@@ -1022,6 +1022,17 @@ struct RecordedComparison {
     quality: crate::oval_compare::AnswerQuality,
 }
 
+fn observation_stamp(report: &Value) -> Option<&str> {
+    // Some imports store receipt time in the legacy capture field.
+    match report.get("facts_time_source") {
+        None => report["facts_captured_at"].as_str(),
+        Some(marker) if matches!(marker.as_str(), Some("reported" | "agent")) => {
+            report["facts_captured_at"].as_str()
+        }
+        _ => None,
+    }
+}
+
 fn windows_oval_summary(
     asset: &str,
     before: Option<&Value>,
@@ -1052,8 +1063,8 @@ fn windows_oval_summary(
     if comparable {
         quality.record_timing(
             same_snapshot(before, after),
-            before.and_then(|s| s["report"]["facts_captured_at"].as_str()),
-            after.and_then(|s| s["report"]["facts_captured_at"].as_str()),
+            before.and_then(|s| observation_stamp(&s["report"])),
+            after.and_then(|s| observation_stamp(&s["report"])),
             &rows,
         );
     }
@@ -1549,6 +1560,41 @@ mod tests {
             json!(["example-record", "example-reference"])
         );
         assert!(!rows[0].to_string().contains("private"));
+    }
+
+    #[test]
+    fn receipt_time_in_the_legacy_capture_field_is_not_an_observation() {
+        let mut a = recorded_snapshot("true");
+        let mut b = recorded_snapshot("false");
+        a["report"]["facts_captured_at"] = json!("2026-12-01T09:00:00Z");
+        b["report"]["facts_captured_at"] = json!("2026-12-02T09:00:00Z");
+        let summary = |a: &Value, b: &Value| {
+            let mut quality = crate::oval_compare::AnswerQuality::default();
+            windows_oval_summary("sample", Some(a), Some(b), true, &mut quality);
+            quality.summary()
+        };
+        for marker in [
+            json!("received"),
+            json!("unknown"),
+            json!("other"),
+            json!(""),
+            Value::Null,
+            json!({"private":1}),
+            json!(["agent"]),
+        ] {
+            for i in [0, 1] {
+                let mut pair = [a.clone(), b.clone()];
+                pair[i]["report"]["facts_time_source"] = marker.clone();
+                let q = summary(&pair[0], &pair[1]);
+                assert_eq!(q["timing"][0]["code"], "undated");
+                assert_eq!(q["matched"], 3);
+                assert_eq!(q["changed"], 1);
+                assert!(!q.to_string().contains("private"));
+            }
+        }
+        a["report"]["facts_time_source"] = json!("reported");
+        b["report"]["facts_time_source"] = json!("agent");
+        assert_eq!(summary(&a, &b)["timing"][0]["code"], "forward");
     }
 
     #[test]

@@ -37,6 +37,22 @@ def compare(before, after, same_scope=True):
 
 
 class RecordedWindowsTests(unittest.TestCase):
+    def test_receipt_time_in_a_legacy_capture_field_is_not_an_observation(self):
+        saved = sample(row("alpha", 1, "true", kind="inventory"))["report"]
+        a = dict(saved, facts_captured_at="2026-12-01T09:00:00Z")
+        b = dict(saved, facts_captured_at="2026-12-02T09:00:00Z")
+        for marker in ("received", "unknown", "other", "", None, {"private": 1}, ["agent"]):
+            for first, second in ((dict(a, facts_time_source=marker), b),
+                                  (a, dict(b, facts_time_source=marker))):
+                with self.subTest(marker=marker):
+                    q = self.inventory_delta(first, second)["windows_oval_quality"]
+                    self.assertEqual([d["code"] for d in q["timing"]], ["undated"])
+                    self.assertEqual((q["matched"], q["changed"]), (1, 0))
+                    self.assertNotIn("private", json.dumps(q))
+        q = self.inventory_delta(dict(a, facts_time_source="reported"),
+                                 dict(b, facts_time_source="agent"))["windows_oval_quality"]
+        self.assertEqual([d["code"] for d in q["timing"]], ["forward"])
+
     def test_damaged_reference_preserves_the_other_saved_references(self):
         item = {"id": "example-record", "product": "example", "bdu_ids": ["example-reference", {"private": 1}],
                 "version": {"private": 2}, "applicability": {"status": "confirmed"}}

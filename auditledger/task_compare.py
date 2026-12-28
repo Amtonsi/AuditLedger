@@ -389,6 +389,13 @@ def _stored_windows_oval(snapshot):
     return {}
 
 
+def _observation_stamp(report):
+    # Some imports store receipt time in the legacy capture field.
+    if report.get("facts_time_source", "reported") in ("reported", "agent"):
+        return report.get("facts_captured_at")
+    return None
+
+
 def windows_oval_summary(asset, before, after, *, same_scope, quality=None):
     a, b = _stored_windows_oval(before), _stored_windows_oval(after)
     if not a and not b:
@@ -399,8 +406,8 @@ def windows_oval_summary(asset, before, after, *, same_scope, quality=None):
         comparable = oval_compare.host_matches(a, host) and oval_compare.host_matches(b, host)
     rows = oval_compare.recorded_summary(a, b, comparable=comparable, quality=quality)
     if comparable and quality is not None:
-        quality.record_timing(same_snapshot(before, after), before["report"].get("facts_captured_at"),
-                              after["report"].get("facts_captured_at"), rows)
+        quality.record_timing(same_snapshot(before, after), _observation_stamp(before["report"]),
+                              _observation_stamp(after["report"]), rows)
     return [{"asset": asset, **row} for row in rows]
 
 
