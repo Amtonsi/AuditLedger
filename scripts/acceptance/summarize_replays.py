@@ -306,7 +306,7 @@ def _unknown_usage(row, counts):
 
 def validated_unknown(source, matrix):
     """Check each exclusive partition and bounds on overlapping contributions."""
-    from .unknown_evidence import CLASSES, FLAGS, KINDS, REASONS
+    from .evidence_labels import CLASSES, FLAGS, KINDS, REASONS
 
     require(isinstance(source, dict) and source.keys() == {"true", "false"}, "unknown groups")
     extra = {"mixed", "other", "untraced"}
@@ -420,7 +420,7 @@ def unknown_summary(profiles, *, later_registry=False):
 
 def reconcile_part(item, evidence):
     """Keep the original verdicts. A file explanation is still a discrepancy."""
-    from .unknown_evidence import REASONS
+    from .evidence_labels import REASONS
 
     same = item["same_facts"]
     outcomes = {kind: select(same[kind], "rows", "matched", "matched_boolean", "different")

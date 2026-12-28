@@ -7,14 +7,9 @@ Only counts and closed vocabularies leave the join.
 from collections import Counter, defaultdict
 
 from auditledger import oval, oval_altex
+from .evidence_labels import CLASSES, FLAGS, KINDS, REASONS
 
 D, S = (f"{{{oval.NS[name]}}}" for name in "ds")
-KINDS = frozenset(("registry", "file", "variable", "service", "textfilecontent54", "xmlfilecontent",
-                   "environmentvariable58", "wmi57", "wmi", "cmdlet", "process58", "family", "system_info"))
-REASONS = frozenset(("object_missing", "comparison", "collection", "test_missing", "state_missing",
-                     "variable", "item_missing", "no_items", "state", "missing_item"))
-FLAGS = frozenset(("complete", "incomplete", "does not exist", "error", "not collected", "not applicable"))
-CLASSES = frozenset(("vulnerability", "inventory", "compliance", "patch", "miscellaneous"))
 
 
 def _known(value, domain):
