@@ -1,0 +1,368 @@
+{
+  "version": "1.1.1",
+  "date": "2026-12-28",
+  "application_commit": "2efb6e7f0f8f79453d8989d74f4796d247e891ea",
+  "previous_tag": "v1.1.0",
+  "test_scope": "Release package verification, synthetic data and isolated local PostgreSQL. No live inventory or new ScanOVAL measurements.",
+  "live_target_scans": 0,
+  "server_binary_sha256": "169656d8265dc3dd2d1a134c7513f587ac376b55d698bd2a2f480e6563876333",
+  "migration_count": 53,
+  "migration_files_unchanged_since_1_1_0": true,
+  "templates": 47,
+  "static_assets": 37,
+  "tests": {
+    "python": {
+      "passed": 850,
+      "subtests_passed": 2166,
+      "skipped": 3,
+      "deprecation_warnings": 3,
+      "excluded_files": [
+        "tests/test_integration.py",
+        "tests/test_windows_agent_base.py"
+      ]
+    },
+    "server": {
+      "total": 621,
+      "standard_passed": 539,
+      "separate_postgres_passed": 76,
+      "passed": 615,
+      "missing_archival_inputs": [
+        "oval_windows_facts::tests::official_defender_materializer_collects_product_version",
+        "oval_windows_facts::tests::official_defender_partial_coverage_never_creates_boolean_rows",
+        "oval_windows_facts::tests::official_defender_partial_unavailable_and_missing_coverage_stay_unknown",
+        "oval_windows_facts::tests::official_defender_rows_use_frozen_facts_and_provenance",
+        "oval_windows_facts::tests::official_defender_without_evidence_stays_unknown",
+        "oval_windows_facts::tests::real_edge_snapshot_projects_wow6432_registry_without_confirming_edge92"
+      ]
+    },
+    "server_installer_contracts": 9,
+    "native_postgres_clean_boot": 1,
+    "worker": 4,
+    "star_engine": 5,
+    "windows_agent": {
+      "total": 222,
+      "passed": 220,
+      "local_io_included": 16,
+      "filtered_real_host": [
+        "inventory::full::audit::tests::local_accounts_collect_native_details_and_preserve_only_real_rights_failures"
+      ],
+      "blocked_before_assertion": [
+        "local_output::tests::refuses_output_through_a_symbolic_link"
+      ],
+      "windows_error_creating_symlink": 1314
+    },
+    "linux_agent": {
+      "rust_logic_on_windows_passed": 31,
+      "isolated_linux_boot": "Debian 12 x86_64, no network",
+      "version_output": "auditledger-linux-agent [1.1.1]",
+      "installer_help": true,
+      "systemd_install_tested": false
+    },
+    "prior_synthetic_json_io": {
+      "source_commit": "0d0a35347b50d654de148eb5c6958414aaad2794",
+      "accepted": 7,
+      "invalid_rejected": 4,
+      "unwanted_writes": 0
+    }
+  },
+  "postgres_test_cases": [
+    "coverage::tests::removes_uuid_feed_without_affecting_other_projects",
+    "db::tests::applies_all_migrations_then_applies_none_on_postgresql",
+    "db::tests::parallel_running_projects_preserve_worker_slot_uniqueness_and_exclusive_claims",
+    "db::tests::provisions_runtime_role_and_persists_project_access",
+    "endpoint_agents::contract_tests::postgres_receipt_digest_cursor_and_channel_contracts",
+    "linux_cpe::tests::active_catalog_evaluates_direct_and_mapped_findings_and_restores_timeout",
+    "maintenance::tests::catalog_packages_publish_all_sources_with_deltas_and_rollback",
+    "maintenance::tests::certificate_status_and_renewal_require_admin_and_csrf",
+    "maintenance::tests::daily_cve_publication_is_atomic_and_repeatable",
+    "maintenance::tests::maintenance_http_queue_and_real_bdu_import",
+    "managed_inventory::tests::linux_agent_snapshot_stores_signed_oval_assessment_and_provenance",
+    "managed_inventory::tests::reassessment_payload_preserves_exclusive_false",
+    "managed_inventory::tests::reassessment_payload_preserves_exclusive_true",
+    "managed_inventory::tests::snapshot_cursor_survives_replacement_of_last_visible_host",
+    "managed_inventory::tests::snapshot_folder_route_enforces_readers_and_project_isolation",
+    "managed_inventory::tests::snapshot_pagination_respects_projects_filters_tied_dates_and_history",
+    "managed_inventory::tests::snapshot_timeline_prefers_exact_facts_but_history_orders_by_receipt",
+    "managed_inventory::tests::windows_agent_snapshot_stores_fstec_assessment_and_preserves_bdu_and_file_coverage",
+    "managed_inventory::tests::windows_reassessment_stores_fstec_assessment_and_preserves_origin_and_bdu",
+    "retention::tests::preview_and_scheduled_cleanup_preserve_referenced_data",
+    "retention::tests::storage_http_routes_and_scheduler_run_due_cleanup",
+    "rpc_inventory::tests::rpc_resume_preserves_committed_assets_and_duplicate_save_is_idempotent",
+    "rpc_inventory::tests::rpc_selection_uses_requested_operation_not_oldest_running_inventory",
+    "rpc_inventory::tests::rpc_snapshots_pass_through_windows_catalog_assessment",
+    "scheduler::tests::production_queue_cycle_processes_maintenance",
+    "security::tests::security_http_timeout_policy_and_initial_mfa_enrollment",
+    "server_jobs::handoff_tests::blocked_claim_lock_does_not_prevent_completion_or_reserve_a_successor",
+    "server_jobs::handoff_tests::driver_statements_survive_clean_handoffs_and_dirty_sessions_reset_before_reuse",
+    "server_jobs::handoff_tests::handoff_rechecks_dependencies_windows_and_locked_rows",
+    "server_jobs::handoff_tests::handoff_yields_to_due_tasks_and_cancelled_predecessor_cannot_claim",
+    "server_jobs::handoff_tests::handoff_yields_to_waiters_on_the_gate_or_slot",
+    "server_jobs::handoff_tests::ineligible_exclusives_do_not_drain_until_the_child_is_ready",
+    "server_jobs::handoff_tests::lost_session_after_handoff_recovers_only_the_interrupted_successor",
+    "server_jobs::handoff_tests::parallel_handoffs_do_not_overlap_the_two_idle_intervals",
+    "server_jobs::handoff_tests::successor_sql_error_or_panic_keeps_the_finished_result_and_rolls_back_the_reservation",
+    "server_jobs::handoff_tests::waiting_exclusive_allows_a_bypass_then_drains_without_starvation",
+    "server_jobs::handoff_tests::worker_stops_between_jobs_and_releases_the_session_after_draining",
+    "server_jobs::tests::async_claim_preserves_running_managed_inventory_without_worker_slot",
+    "server_jobs::tests::async_queued_exclusive_does_not_block_a_later_ordinary_claim",
+    "server_jobs::tests::completed_task_exports_xml_atomically_to_the_configured_directory",
+    "server_jobs::tests::enqueue_pins_a_saved_configuration_profile_and_account_revision",
+    "server_jobs::tests::enqueue_pins_combined_rpc_registries_and_member_revisions",
+    "server_jobs::tests::enqueue_pins_the_resolved_rpc_group_and_account_revision",
+    "server_jobs::tests::enqueue_pins_web_winrm_network_and_account_revision",
+    "server_jobs::tests::enqueue_queue_due_claim_and_recovery_preserve_task_contract",
+    "server_jobs::tests::parallel_claims_accept_one_project_and_busy_claim_is_not_an_error",
+    "server_jobs::tests::process_custom_linux_group_schedules_and_consumes_agent_collection",
+    "server_jobs::tests::process_delegates_agent_collection_without_losing_worker_slot",
+    "server_jobs::tests::process_inventory_saves_coverage_and_rechecks_requester_access",
+    "server_jobs::tests::process_managed_reassessment_preserves_origin_and_rebuilds_catalog_results",
+    "server_jobs::tests::process_marks_never_seen_agents_offline_without_panicking",
+    "server_jobs::tests::process_resumes_agent_collection_until_receipt_is_consumed",
+    "server_jobs::tests::process_skips_locked_delegated_operation_without_stale_slot_cleanup",
+    "server_jobs::tests::process_snapshot_folder_preserves_diagnostics_and_releases_slot",
+    "server_jobs::tests::project_worker_reuses_its_session_and_releases_advisory_locks",
+    "task_compare::tests::http_compare_supports_runs_exports_errors_and_project_roles",
+    "task_reports::tests::automatic_export_encrypts_the_report_before_atomic_publication",
+    "task_reports::tests::pipeline_reports_render_escaped_html_xml_and_unicode_pdf",
+    "task_windows::tests::deny_windows_override_allow_windows_and_cannot_close_the_whole_week",
+    "task_windows::tests::scheduled_start_rejects_nonexistent_and_ambiguous_local_time",
+    "tasks::tests::consolidation_accepts_python_signed_package_with_offset_datetimes",
+    "tasks::tests::consolidation_http_routes_export_signed_package_and_siem",
+    "tasks::tests::consolidation_local_report_reads_inventory_and_encrypted_windows_snapshot",
+    "tasks::tests::create_edit_validate_dependencies_and_render_task_page",
+    "tasks::tests::profile_and_report_template_http_routes",
+    "tasks::tests::registered_agent_group_can_be_saved_and_started",
+    "tasks::tests::task_actions_reject_stale_cancel_and_preserve_history_on_delete",
+    "tasks::tests::task_management_http_routes_save_credentials_groups_and_subnets",
+    "tasks::tests::task_page_loads_profiles_report_templates_and_audit_accounts",
+    "tasks::tests::task_page_resolves_rpc_agents_and_scope_errors",
+    "topology::tests::coverage_respects_zero_counts_policy_only_reports_and_latest_eligible_row",
+    "user_admin::tests::administrator_account_lifecycle_preserves_security_invariants",
+    "user_admin::tests::users_http_routes_cover_permissions_search_and_secure_account_creation",
+    "web::tests::production_readiness_checks_schema_and_required_key_material",
+    "web_auth::tests::session_bursts_wait_for_auth_slots_without_503_or_transaction_leaks",
+    "windows_catalog::tests::catalog_read_timeouts_degrade_to_explicit_warnings"
+  ],
+  "server_setup": {
+    "setup_sha256": "c0f41931752743d7160be03c2c3bbbcf3fa5c73effe03495541713300716cbb2",
+    "setup_bytes": 999262978,
+    "server_sha256": "169656d8265dc3dd2d1a134c7513f587ac376b55d698bd2a2f480e6563876333",
+    "extracted_files": 1589,
+    "identical_staged_files": 1582,
+    "nsis_extra_files": [
+      "$PLUGINSDIR/System.dll",
+      "$PLUGINSDIR/bootstrap.ps1",
+      "$PLUGINSDIR/modern-wizard.bmp",
+      "$PLUGINSDIR/nsDialogs.dll",
+      "$PLUGINSDIR/nsExec.dll",
+      "$PLUGINSDIR/rollback.ps1",
+      "Uninstall.exe"
+    ],
+    "guide_identical": true,
+    "catalog_manifest_unchanged_since_1_1_0": true,
+    "embedded_postgresql": "18.6",
+    "authenticode": "unsigned"
+  },
+  "agent_packages": {
+    "platforms": {
+      "windows": {
+        "setup": "7adaf05518959a4b7974c10ce56033a937953d95b201bbb842ac91acad957136",
+        "agent": "a02952c9d79b9e8aff1800a456174e19a15f7b13c094197c18ae3766e3790c7f",
+        "scripts_verified": 6,
+        "crc": true,
+        "version_resource": "1.1.1",
+        "static_compatibility": {
+          "delayed": 0,
+          "functions": 260,
+          "machine": "x64",
+          "regular": 15,
+          "sha256": "a02952c9d79b9e8aff1800a456174e19a15f7b13c094197c18ae3766e3790c7f",
+          "subsystem": "5.2"
+        }
+      },
+      "linux": {
+        "setup": "8b6da07ca29d2db85ad4085a348ab2ea38042f015353873d43d4f2c4711b7585",
+        "agent": "308ab8942f59cea7f24524747289f7cc666f52a0295c2025d0e0c044a791f2f3",
+        "regular_archive_entries": 4,
+        "shell_header_verified": true
+      }
+    },
+    "agents_identical_to_server": true,
+    "server": "169656d8265dc3dd2d1a134c7513f587ac376b55d698bd2a2f480e6563876333",
+    "registration_profiles": 0
+  },
+  "isolated_startup": {
+    "staged_payload": {
+      "sha256": "169656d8265dc3dd2d1a134c7513f587ac376b55d698bd2a2f480e6563876333",
+      "steps": {
+        "prepare": 0,
+        "initialize": 0,
+        "shutdown": 0
+      },
+      "ready": true,
+      "passed": true,
+      "cleaned": true,
+      "catalogs": {
+        "bdu": 104703,
+        "bda": 2933,
+        "cve": 449615
+      },
+      "oval_profiles": [
+        "windows-smb-signing"
+      ],
+      "fstec_oval": {
+        "sha256": "d743e02c0fbfae5866abb1b660253047ef604fb380ced64715a114cde4a74c6b",
+        "published_date": "2026-12-15",
+        "records": 48089,
+        "parts": 2
+      },
+      "migrations": 53,
+      "empty_lease": true,
+      "first_login_and_password_change": true,
+      "catalog_files_unchanged": true,
+      "elapsed_seconds": 809.93,
+      "restart": {
+        "steps": {
+          "shutdown": 0
+        },
+        "ready": true,
+        "migrations": 53,
+        "empty_lease": true,
+        "account_preserved": true,
+        "catalog_files_unchanged": true
+      }
+    },
+    "extracted_setup_payload": {
+      "sha256": "169656d8265dc3dd2d1a134c7513f587ac376b55d698bd2a2f480e6563876333",
+      "steps": {
+        "prepare": 0,
+        "initialize": 0,
+        "shutdown": 0
+      },
+      "ready": true,
+      "passed": true,
+      "cleaned": true,
+      "catalogs": {
+        "bdu": 104703,
+        "bda": 2933,
+        "cve": 449615
+      },
+      "oval_profiles": [
+        "windows-smb-signing"
+      ],
+      "fstec_oval": {
+        "sha256": "d743e02c0fbfae5866abb1b660253047ef604fb380ced64715a114cde4a74c6b",
+        "published_date": "2026-12-15",
+        "records": 48089,
+        "parts": 2
+      },
+      "migrations": 53,
+      "empty_lease": true,
+      "first_login_and_password_change": true,
+      "catalog_files_unchanged": true,
+      "elapsed_seconds": 515.23,
+      "restart": {
+        "steps": {
+          "shutdown": 0
+        },
+        "ready": true,
+        "migrations": 53,
+        "empty_lease": true,
+        "account_preserved": true,
+        "catalog_files_unchanged": true
+      }
+    }
+  },
+  "catalog_origin": {
+    "tag": "v1.1.0",
+    "installer_sha256": "35a250248aef1517182b91c904224a57f95b6b39395fc7a28cb84069994617d9",
+    "cve_program_date": "2026-12-18",
+    "fstec_oval_date": "2026-12-15",
+    "nvd_included": false
+  },
+  "synthetic_report": {
+    "http": {
+      "/healthz": 200,
+      "/readyz": 200,
+      "/": 200,
+      "signed_out": 401,
+      "qa_owner": 200,
+      "qa_owner_html": 200,
+      "qa_owner_pdf": 200,
+      "qa_observer": 200,
+      "other_project": 404,
+      "qa_observer_html": 200,
+      "qa_observer_pdf": 200
+    },
+    "checked_cells": 36,
+    "total_pairs": 3,
+    "desktop_widths": [
+      {
+        "width": 1024,
+        "pageWidth": 1024,
+        "missing": 0,
+        "cells": 36
+      },
+      {
+        "width": 1280,
+        "pageWidth": 1280,
+        "missing": 0,
+        "cells": 36
+      },
+      {
+        "width": 1366,
+        "pageWidth": 1366,
+        "missing": 0,
+        "cells": 36
+      },
+      {
+        "width": 1440,
+        "pageWidth": 1440,
+        "missing": 0,
+        "cells": 36
+      },
+      {
+        "width": 1920,
+        "pageWidth": 1920,
+        "missing": 0,
+        "cells": 36
+      }
+    ],
+    "html_errors": 0,
+    "pdf_pages": 2,
+    "pdf_bad_text_pages": []
+  },
+  "manual": {
+    "verified": true,
+    "version": "1.1.1",
+    "commit": "2efb6e7f0f8f79453d8989d74f4796d247e891ea",
+    "files": 664,
+    "listings": 612,
+    "lines": 215125,
+    "routes": 119,
+    "commands": 42,
+    "tested": 18,
+    "figures": 52,
+    "internal_targets": 5872,
+    "embedded_images": 34,
+    "pdf_pages": 134,
+    "source_files_individually_compared_with_git": 664
+  },
+  "scanoval": {
+    "new_independent_comparison": false,
+    "historical_positive_only_pairs": 86,
+    "current_residual_count": null
+  },
+  "not_verified": [
+    "Six historical Windows 10 tests require two unavailable archived snapshots.",
+    "Two tests need private 1.0.0 acceptance records and one needs separate upstream source samples.",
+    "Full Windows wizard with UAC, services, autorun, uninstall and upgrade of an existing installation.",
+    "Live installations and collection on Windows 7 SP1, 10 or 11 and Linux systemd.",
+    "The Windows symbolic link fixture was blocked before the assertion by error 1314.",
+    "The Windows local account inventory test and live integration suites were excluded.",
+    "New independent ScanOVAL measurements and parity of agentless and agent-based collection.",
+    "Soak and resource regression tests from the previous release were not repeated."
+  ],
+  "windows_xp_supported": false,
+  "authenticode_signed": false
+}
