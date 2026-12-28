@@ -54,13 +54,19 @@ Function .onInit
     SetErrorLevel 2
     Abort
   ${EndIf}
-  ${If} ${RunningX64}
-    StrCpy $PowerShellPath "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
-    StrCpy $CmdPath "$WINDIR\Sysnative\cmd.exe"
-  ${Else}
-    StrCpy $PowerShellPath "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
-    StrCpy $CmdPath "$SYSDIR\cmd.exe"
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP "Для агента AuditLedger требуется 64-разрядная Windows." /SD IDOK
+    SetErrorLevel 2
+    Abort
   ${EndIf}
+  ${If} ${AtMostWin7}
+  ${AndIfNot} ${AtLeastServicePack} 1
+    MessageBox MB_ICONSTOP "Установите пакет обновления SP1 для Windows 7." /SD IDOK
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+  StrCpy $PowerShellPath "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
+  StrCpy $CmdPath "$WINDIR\Sysnative\cmd.exe"
   ${GetParameters} $0
   ${GetOptions} $0 "/SERVER=" $ServerAddress
   ${GetOptions} $0 "/ERRORLOG=" $SetupErrorPath

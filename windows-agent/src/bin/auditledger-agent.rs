@@ -121,6 +121,10 @@ fn full_inventory_once(arguments: &[String]) -> Result<(), String> {
 
 fn main() {
     let arguments = std::env::args().skip(1).collect::<Vec<_>>();
+    if arguments.as_slice() == ["--version"] {
+        println!(concat!(env!("CARGO_PKG_NAME"), " [", env!("CARGO_PKG_VERSION"), "]"));
+        return;
+    }
     if arguments.first().map(String::as_str) == Some("full-inventory-once") {
         if full_inventory_once(&arguments).is_err() {
             eprintln!("full-inventory-once failed");

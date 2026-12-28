@@ -62,6 +62,28 @@ class WindowsPayloadContractTests(TestCase):
             self.assertNotIn("Example Tester", str(caught.exception))
             run.assert_not_called()
 
+    def test_server_packaging_rejects_a_stale_embedded_agent_before_execution(self):
+        import tomllib
+
+        for name in ("audit-worker.exe", "audit_worker.dll"):
+            (self.root / name).write_bytes(b"MZfixture")
+        server = self.root / "auditledger-server.exe"
+        labels = {}
+        for component in ("server", "windows-agent", "linux-agent"):
+            with (ROOT / component / "Cargo.toml").open("rb") as manifest:
+                package = tomllib.load(manifest)["package"]
+            labels[component] = f"{package['name']} [{package['version']}]".encode("ascii")
+        with mock.patch.object(BUILD.subprocess, "run") as run:
+            for stale in labels:
+                with self.subTest(stale=stale):
+                    server.write_bytes(b"MZ" + b"\x00".join(
+                        data if component != stale else data.split(b"[")[0] + b"[0.0.0]"
+                        for component, data in labels.items()
+                    ))
+                    with self.assertRaisesRegex(ValueError, "version"):
+                        BUILD.check_payload_runtime(self.root)
+            run.assert_not_called()
+
     def test_path_check_covers_non_ascii_paths_mixed_slashes_and_rust_dependencies(self):
         from installer.build_paths import check_release_paths
 

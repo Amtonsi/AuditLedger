@@ -16,6 +16,35 @@ SPEC.loader.exec_module(BUILDER)
 
 
 class NativeAgentBuilderTests(TestCase):
+    def test_rejects_a_missing_stale_or_wrong_component_version(self):
+        from installer.build_paths import check_component_version
+
+        with tempfile.TemporaryDirectory() as folder:
+            binary = Path(folder) / "component.exe"
+            for data in (b"MZfixture", b"auditledger-windows-agent [1.1.0]",
+                         b"auditledger-windows-agent [1.1.10]", b"auditledger-linux-agent [1.1.1]"):
+                with self.subTest(data=data):
+                    binary.write_bytes(data)
+                    with self.assertRaisesRegex(ValueError, "version"):
+                        check_component_version(binary, "auditledger-windows-agent", "1.1.1")
+            binary.write_bytes(b"MZ\x00auditledger-windows-agent [1.1.1]\n")
+            check_component_version(binary, "auditledger-windows-agent", "1.1.1")
+
+    def test_stale_server_export_fails_before_terms_or_setup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            staging = Path(folder) / "agent"
+
+            def export(command, *, check):
+                self.assertTrue(check)
+                self.assertEqual(command[-1], "windows")
+                staging.mkdir()
+                (staging / "auditledger-agent.exe").write_bytes(b"MZauditledger-windows-agent [0.0.0]")
+
+            with mock.patch.object(BUILDER.subprocess, "run", side_effect=export):
+                with self.assertRaisesRegex(ValueError, "version"):
+                    BUILDER.stage_agent(staging, "windows", "utf-8-sig", "example")
+            self.assertFalse((staging / "terms.txt").exists())
+
     def test_windows_agent_version_matches_its_own_lockfile(self):
         lock = tomllib.loads((ROOT / "windows-agent" / "Cargo.lock").read_text(encoding="utf-8"))
         entries = [item["version"] for item in lock["package"] if item["name"] == AGENT_PACKAGE["name"]]

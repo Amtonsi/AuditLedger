@@ -67,6 +67,19 @@ class WindowsServicePackageTests(unittest.TestCase):
             })
             self.assertIn(b"install_endpoint_agent.ps1", archive.read("README.txt"))
 
+    def test_windows_setup_stops_before_profile_on_unsupported_systems(self):
+        installer = (ROOT / "installer/agents/windows.nsi").read_text(encoding="utf-8")
+        startup = installer.split("Function .onInit", 1)[1].split("FunctionEnd", 1)[0]
+        checks = startup.split("${GetParameters}", 1)[0]
+        for guard in ("${IfNot} ${AtLeastWin7}", "${IfNot} ${RunningX64}",
+                      "${If} ${AtMostWin7}\n  ${AndIfNot} ${AtLeastServicePack} 1"):
+            with self.subTest(guard=guard):
+                self.assertIn(guard, checks)
+                refusal = checks.split(guard, 1)[1].split("${EndIf}", 1)[0]
+                self.assertIn("SetErrorLevel 2", refusal)
+                self.assertIn("Abort", refusal)
+        self.assertNotIn('StrCpy $CmdPath "$SYSDIR', startup)
+
     def test_stock_windows7_ps2_bootstrap_contract(self):
         installer = (ROOT / "auditledger/install_endpoint_agent.ps1").read_text(encoding="utf-8")
         nsi = (ROOT / "installer/agents/windows.nsi").read_text(encoding="utf-8")

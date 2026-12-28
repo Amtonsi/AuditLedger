@@ -1390,6 +1390,25 @@ mod tests {
             "report template selection was not preserved"
         );
 
+        // This page used to depend on a group left behind by the server_jobs suite.
+        // Create a separate, inert profile for this UI assertion.
+        let profile_account: String = database.query_one(
+            "INSERT INTO audit_accounts(id, project_id, label, username, encrypted_password, revision)
+             VALUES (gen_random_uuid(), $1::text::uuid, 'QA page account', 'CORP\\AuditReader',
+                     decode('00', 'hex'), gen_random_uuid()) RETURNING id::text",
+            &[&project],
+        ).unwrap().get(0);
+        let saved = serde_json::json!([{
+            "id": "qa-page-profile", "name": "QA saved profile",
+            "option": "source-winrm|10.44.0.0/24", "account": profile_account,
+        }]);
+        database
+            .execute(
+                "UPDATE projects SET inventory_groups = inventory_groups || $1::jsonb
+                 WHERE id = $2::text::uuid",
+                &[&saved, &project],
+            )
+            .unwrap();
         let manifest = std::env::temp_dir().join(format!(
             "auditledger-task-options-{}.json",
             std::process::id()
@@ -1408,12 +1427,28 @@ mod tests {
         let context = super::page(&session, &project, &super::TaskQuery::default()).unwrap();
         unsafe { std::env::remove_var("AUDIT_MANAGED_INVENTORY_FILE") };
         let _ = std::fs::remove_file(manifest);
+        database
+            .execute(
+                "UPDATE projects SET inventory_groups = (
+                    SELECT COALESCE(jsonb_agg(item ORDER BY sequence), '[]'::jsonb)
+                    FROM jsonb_array_elements(inventory_groups) WITH ORDINALITY AS g(item, sequence)
+                    WHERE item->>'id' IS DISTINCT FROM 'qa-page-profile'
+                 ) WHERE id = $1::text::uuid",
+                &[&project],
+            )
+            .unwrap();
+        database
+            .execute(
+                "DELETE FROM audit_accounts WHERE project_id = $1::text::uuid AND id = $2::text::uuid",
+                &[&project, &profile_account],
+            )
+            .unwrap();
         let html = crate::templates::render("tasks.html", context).unwrap();
         assert!(
             html.contains("QA source group · 10.44.0.0&#x2f;24"),
             "configured inventory scope is not available in the group form"
         );
-        assert!(html.contains(r#"<option value="qa-saved-profile" data-scope="10.44.0.0&#x2f;24">QA saved profile · Windows CORP\AuditReader</option>"#),
+        assert!(html.contains(r#"<option value="qa-page-profile" data-scope="10.44.0.0&#x2f;24">QA saved profile · Windows CORP\AuditReader</option>"#),
             "saved configuration profile is still shown as a draft");
     }
 

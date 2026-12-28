@@ -100,6 +100,7 @@ CAPTURES = {
     "inventory": "Инвентаризация и фильтры сохранённых снимков",
     "snapshot-current": "Текущие снимки узлов. Для office-01 выбран снимок за 12:00",
     "snapshot-history": "История снимков. Отчёт office-01 за 10:00 сохранён последним, в 13:00",
+    "answer-transitions-111": "Переходы в выгрузке HTML. В учебном примере один ответ изменился с false на true, два остались прежними",
     "snapshot": "Карточка узла и результаты Windows OVAL по сохранённым данным",
     "program-evidence": "Две записи о программе «Клиент архива» в одном снимке",
     "software-coverage": "Источники сведений о программах и ограничения Windows Installer",
@@ -580,7 +581,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ROOT / "docs/manual")
     parser.add_argument("--commit", help="Use exact source bytes from this Git commit")
-    parser.add_argument("--date", default="27 декабря 2026")
+    parser.add_argument("--date", default="28 декабря 2026")
     args = parser.parse_args()
     output = args.output
     output.mkdir(parents=True, exist_ok=True)

@@ -40,14 +40,20 @@ def linux_payload(directory, names):
 
 def stage_agent(directory, platform, encoding, server):
     # Keep direct script invocation independent of the Python application.
-    check_release_paths = run_path(str(HERE.parent / "build_paths.py"))["check_release_paths"]
+    checks = run_path(str(HERE.parent / "build_paths.py"))
 
     subprocess.run([server, "agent-payload", directory, platform], check=True)
     if platform == "linux":
         # Reject links before opening the binary or writing the license.
         linux_payload(directory, LINUX_FILES)
     binary = "auditledger-agent.exe" if platform == "windows" else "auditledger-linux-agent"
-    check_release_paths(directory / binary)
+    checks["check_release_paths"](directory / binary)
+    with (ROOT / f"{platform}-agent" / "Cargo.toml").open("rb") as manifest:
+        package = tomllib.load(manifest)["package"]
+    version, _ = package_metadata(platform)
+    if package["version"] != version:
+        raise ValueError(f"The {platform} agent version does not match its installer.")
+    checks["check_component_version"](directory / binary, package["name"], version)
     with (directory / "terms.txt").open("x", encoding=encoding, newline="\n" if platform == "linux" else None) as terms:
         terms.write(NOTICE + (ROOT / "LICENSE").read_text(encoding="utf-8"))
 

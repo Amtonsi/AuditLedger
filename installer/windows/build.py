@@ -226,7 +226,7 @@ def check_windows_script(payload):
 
 def check_payload_runtime(payload):
     """Проверяет нативный пакет даже при компиляции ранее подготовленного пакета."""
-    from installer.build_paths import check_release_paths
+    from installer.build_paths import check_component_version, check_release_paths
 
     if (payload / "python").exists() or (payload / "runtime.py").exists() or (payload / "app").exists():
         raise ValueError("The production payload must not contain the legacy Python runtime or application.")
@@ -236,6 +236,13 @@ def check_payload_runtime(payload):
             if stream.read(2) != b"MZ":
                 raise ValueError(f"Missing or invalid native payload component: {name}")
         check_release_paths(path)
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    for component in ("server", "windows-agent", "linux-agent"):
+        with (ROOT / component / "Cargo.toml").open("rb") as manifest:
+            package = tomllib.load(manifest)["package"]
+        if component == "server" and package["version"] != version:
+            raise ValueError("The server version does not match its installer.")
+        check_component_version(payload / "auditledger-server.exe", package["name"], package["version"])
     check_windows_script(payload)
     check_postgres_runtime(payload)
     subprocess.run([payload / "auditledger-server.exe", "native-payload-smoke"], check=True)

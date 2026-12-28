@@ -17,7 +17,41 @@ fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     fs::copy(source, out.join("app.manifest")).expect("stage Windows compatibility manifest");
     // RT_MANIFEST (24), CREATEPROCESS_MANIFEST_RESOURCE_ID (1).
-    fs::write(out.join("app.rc"), r#"1 24 "app.manifest""#).expect("write resource definition");
+    let version = env!("CARGO_PKG_VERSION");
+    let parts = [
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH"),
+        "0",
+    ];
+    let fields = parts.join(",");
+    let resources = format!(
+        r#"1 24 "app.manifest"
+1 VERSIONINFO
+FILEVERSION {fields}
+PRODUCTVERSION {fields}
+FILEOS 0x40004
+FILETYPE 1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "FileDescription", "AuditLedger Windows Agent\0"
+      VALUE "FileVersion", "{version}\0"
+      VALUE "ProductName", "AuditLedger\0"
+      VALUE "ProductVersion", "{version}\0"
+      VALUE "OriginalFilename", "auditledger-agent.exe\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
+"#
+    );
+    fs::write(out.join("app.rc"), resources).expect("write resource definition");
     println!("cargo:rerun-if-env-changed=WINDRES");
     let compiler = env::var_os("WINDRES").unwrap_or_else(|| "windres".into());
     let result = Command::new(compiler)

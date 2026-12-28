@@ -111,6 +111,10 @@ fn main() -> ExitCode {
         args.next().as_deref().and_then(|arg| arg.to_str()),
         args.next(),
     ) {
+        (Some("--version"), None) => {
+            println!(concat!(env!("CARGO_PKG_NAME"), " [", env!("CARGO_PKG_VERSION"), "]"));
+            ExitCode::SUCCESS
+        }
         (Some("native-payload-smoke"), None) if args.next().is_none() => {
             status(installer::payload_smoke())
         }

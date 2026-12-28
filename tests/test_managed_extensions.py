@@ -31,6 +31,10 @@ def rpc_sections(*, empty_hardware=False):
 
 
 class ManagedExtensionsTests(unittest.TestCase):
+    def setUp(self):
+        # Keep the synthetic hosts independent of local routes and VPN settings.
+        self.enterContext(patch.object(managed_inventory, "collector_address", return_value=None))
+
     def test_linux_tls_response_shares_one_deadline(self):
         context = MagicMock()
         secured = context.wrap_socket.return_value.__enter__.return_value
@@ -315,7 +319,6 @@ class ManagedExtensionsTests(unittest.TestCase):
                             "software": [{"name": "Test program", "version": "1.1", "source": "registry"}],
                             "software_coverage": {"registry": {"status": "complete"}}}
                 with (patch.object(managed_collectors, "read_winrm", return_value=("collected", json.dumps(primary).encode())),
-                      patch.object(managed_inventory, "collector_address", return_value=None),
                       patch.object(managed_collectors, "read_rpc",
                                    return_value=("collected", json.dumps(registry).encode())) as read_rpc,
                       patch.object(managed_collectors, "read_smb_file_search",

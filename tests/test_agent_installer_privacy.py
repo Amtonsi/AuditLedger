@@ -12,7 +12,9 @@ from installer.agents import build
 
 
 PAYLOAD = {
-    "auditledger-linux-agent": b"\x7fELFfixture",
+    "auditledger-linux-agent": b"\x7fELFfixture" + (
+        f"auditledger-linux-agent [{build.package_metadata('linux')[0]}]".encode("ascii")
+    ),
     "install_endpoint_agent_linux.sh": b"#!/bin/sh\nexit 0\n",
     "linux_inventory.sh": b"#!/bin/sh\nexit 0\n",
 }

@@ -17,6 +17,13 @@ def build_roots():
     return list(dict.fromkeys(str(p) for p in roots if p and Path(p).is_absolute() and Path(p).parent != Path(p)))
 
 
+def check_component_version(binary, component, version):
+    """Catch stale build inputs. This metadata check does not verify authenticity."""
+    label = f"{component} [{version}]".encode("ascii")
+    if label not in binary.read_bytes():
+        raise ValueError(f"Missing or mismatched version for {component}. Expected {version}.")
+
+
 def check_release_paths(binary, *, roots=None):
     """Read data only. Never copy a private path or binary context into a build error."""
     data = binary.read_bytes().lower()

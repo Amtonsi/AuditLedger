@@ -47,7 +47,7 @@ class IllustratedGuideTests(unittest.TestCase):
     def test_chapter_embeds_actual_captures_for_the_snapshot_walkthrough(self):
         directory = MANUALS / "edition"
         chapters = [directory / name for name in ("04-operations.md", "04-snapshots.md")]
-        png = ("endpoint-agents", "snapshot-current", "snapshot-history")
+        png = ("endpoint-agents", "snapshot-current", "snapshot-history", "answer-transitions-111")
         required = png + ("snapshot", "program-evidence", "software-coverage", "audit-coverage", "oval", "export")
         for key in required:
             with self.subTest(key=key):
@@ -159,12 +159,12 @@ class ContentTests(unittest.TestCase):
         self.assertIn("[[include:testing]]", chapter)
         self.assertIn("[[tests]]", chapter)
 
-    def test_project_version_is_final_1_1_0(self):
+    def test_project_version_is_final_1_1_1(self):
         """Метаданные выпуска не содержат prerelease-обозначения."""
         import tomllib
 
         version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-        self.assertEqual(version, "1.1.0")
+        self.assertEqual(version, "1.1.1")
         installation = (MANUALS / "edition" / "03-installation.md").read_text(encoding="utf-8")
         introduction = (MANUALS / "edition" / "01-introduction.md").read_text(encoding="utf-8")
         self.assertIn(f"AuditLedger-{version}-Windows-x64-Setup.exe", installation)

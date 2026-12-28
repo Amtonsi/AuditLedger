@@ -2,6 +2,8 @@
 
 Откройте проект в AuditLedger и перейдите в «Инвентаризация → Агенты сбора». Зарегистрируйте узел с его фактическим именем компьютера и скачайте частный ZIP. Извлеките `agent.json` и положите рядом с подходящим установщиком. Профиль содержит секрет регистрации и предназначен для одного узла. Для нескольких устройств используйте один и тот же установщик и отдельный профиль для каждого устройства.
 
+Сервер и оба агента поддерживают параметр `--version`. Он выводит название компонента и номер версии без запуска службы. Сверяйте контрольную сумму установщика с `SHA256SUMS.txt` нужного выпуска.
+
 ## Windows
 
 Запустите `AuditLedger-Agent-1.1.1-Windows-Setup.exe`, подтвердите запрос администратора, примите MIT и укажите IP-адрес сервера. Мастер проверит профиль и запустит службу `AuditLedgerAgent` с автоматическим запуском.
@@ -12,7 +14,7 @@
 .\AuditLedger-Agent-1.1.1-Windows-Setup.exe /S /SERVER=192.168.152.1 /ACCEPTMIT=1
 ```
 
-Требуется Windows 7 SP1 или новее и Windows PowerShell 2.0 или новее; WMF 5.1 не требуется. Агент использует TLS 1.2 через native runtime. На Windows XP используйте подписанные снимки.
+Минимальные требования — Windows 7 SP1 x64 и Windows PowerShell 2.0. WMF 5.1 не требуется. Агент использует TLS 1.2. Для Windows XP установщика нет. Для данных XP предусмотрен отдельный импорт подписанных снимков.
 
 ## Linux
 
@@ -23,13 +25,13 @@
 Запустите мастер в терминале, примите MIT и введите IP сервера.
 
 ```sh
-sudo sh AuditLedger-Agent-1.1.0-Linux-Setup.run
+sudo sh AuditLedger-Agent-1.1.1-Linux-Setup.run
 ```
 
 Для автоматизированной установки явно передайте согласие с лицензией.
 
 ```sh
-sudo sh AuditLedger-Agent-1.1.0-Linux-Setup.run --server 192.168.152.1 --accept-license
+sudo sh AuditLedger-Agent-1.1.1-Linux-Setup.run --server 192.168.152.1 --accept-license
 ```
 
 Установщик включает и запускает `auditledger-agent.service`. Проверьте службу командами `systemctl is-enabled auditledger-agent.service` и `systemctl is-active auditledger-agent.service`.

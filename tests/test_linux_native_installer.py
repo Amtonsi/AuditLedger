@@ -195,7 +195,7 @@ class LinuxNativeInstallerTests(unittest.TestCase):
             fake_bin.mkdir()
             for name, output in [("id", "0"), ("uname", "Linux")]:
                 command = fake_bin / name
-                command.write_text(f"#!/bin/sh\nprintf '%s\\n' '{output}'\n", encoding="utf-8")
+                command.write_text(f"#!/bin/sh\nprintf '%s\\n' '{output}'\n", encoding="utf-8", newline="\n")
                 command.chmod(0o755)
 
             marker = root / "native-invoked.txt"
@@ -224,11 +224,13 @@ class LinuxNativeInstallerTests(unittest.TestCase):
             environment = os.environ.copy()
             environment.update({
                 "AUDITLEDGER_TEST_MARKER": str(marker),
-                "PATH": str(fake_bin) + os.pathsep + environment.get("PATH", ""),
                 "TMPDIR": str(root / "tmp"),
             })
             result = subprocess.run([
-                "sh", str(launcher), "--server", "192.0.2.1", "--accept-license",
+                # Git for Windows prepends its own tools to the inherited PATH.
+                # Select the temporary commands inside the shell, after it starts.
+                "sh", "-c", 'PATH="$PWD/bin:$PATH" exec sh "$@"', "fixture",
+                str(launcher), "--server", "192.0.2.1", "--accept-license",
             ], capture_output=True, timeout=15, env=environment, cwd=root)
             self.assertEqual(
                 result.returncode, 0,
