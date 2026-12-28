@@ -42,7 +42,9 @@ fn context(delta: &Value, older: &SavedRun, newer: &SavedRun) -> Result<Value, A
         "delta":delta, "older":older, "newer":newer,
         "sources":sources.into_values().collect::<Vec<_>>(),
         "statuses":crate::reports::comparison_labels(), "coverage_labels":coverage_labels,
-        "empty_findings":if delta["paired"].as_u64().unwrap_or(0) > 0 {
+        "empty_findings":if delta["windows_audit_incomplete"].is_object() {
+            "Вывод об отсутствии изменений сделать нельзя."
+        } else if delta["paired"].as_u64().unwrap_or(0) > 0 {
             "В сопоставленных данных изменений находок не обнаружено."
         } else {
             "В сохранённых данных нет сопоставимых пар снимков или отчётов."
@@ -287,6 +289,13 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
         });
     }
     items.push(TextPdfItem::Section("Изменения находок".into()));
+    let damaged = &delta["windows_audit_incomplete"];
+    if damaged.is_object() {
+        items.push(TextPdfItem::Text(format!(
+            "Часть сведений о находках повреждена. Число затронутых снимков. Ранний запуск — {}, поздний — {}. Показаны только доступные сведения.",
+            damaged["before"], damaged["after"]
+        )));
+    }
     let findings = delta["findings"].as_array().cloned().unwrap_or_default();
     if findings.is_empty() {
         items.push(TextPdfItem::Text(
@@ -391,6 +400,13 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
         } else {
             "поздний запуск"
         };
+        if issue["invalid_section"] == true {
+            items.push(TextPdfItem::Text(format!(
+                "Повреждён раздел Windows OVAL. {} · {side}. Число ответов установить нельзя.",
+                dash(&issue["asset"]),
+            )));
+            continue;
+        }
         let declared = issue["declared"]
             .as_u64()
             .map(|n| format!("Заявлено строк — {n}"))
@@ -568,6 +584,36 @@ mod tests {
                 .0
                 .starts_with(b"%PDF-")
         );
+    }
+
+    #[test]
+    fn invalid_sections_cannot_be_mistaken_for_unchanged_results() {
+        let old = run("old", "Ранний");
+        let new = run("new", "Поздний");
+        let delta = json!({
+            "managed":true, "same_scope":true, "paired":1, "skipped":0, "complete":true, "nodes":[],
+            "findings":[],"oval":{}, "windows_oval_comparison":[],
+            "windows_audit_incomplete":{"before":2,"after":1},
+            "windows_oval_incomplete":[{"asset":"192.0.2.15","side":"before","declared":null,
+                                        "observed":0,"invalid_rows":true,"invalid_section":true}]
+        });
+        let html = String::from_utf8(render(&delta, &old, &new, "html").unwrap().0).unwrap();
+        let items = pdf_items(&context(&delta, &old, &new).unwrap());
+        let text = items
+            .iter()
+            .filter_map(|v| match v {
+                TextPdfItem::Section(s) | TextPdfItem::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        for view in [&text, &html] {
+            assert!(view.contains("Часть сведений о находках повреждена"));
+            assert!(view.contains("Ранний запуск — 2, поздний — 1"));
+            assert!(view.contains("Повреждён раздел Windows OVAL"));
+            assert!(!view.contains("изменений находок не обнаружено"));
+            assert!(!view.contains("Как изменились ответы"));
+        }
     }
 
     #[test]

@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{auth::AuthError, coverage, projects, sessions::Session};
 
+mod saved_sections;
+
 #[derive(Default, Deserialize)]
 pub(crate) struct CompareQuery {
     pub baseline: Option<String>,
@@ -689,7 +691,7 @@ fn windows_records(
             .flatten()
             .map(|finding| (finding, finding.clone())),
     ) {
-        let Some(id) = finding["id"].as_str() else {
+        let Some(id) = nonempty(&finding["id"]) else {
             continue;
         };
         let scope = finding["scope"].as_str().unwrap_or("");
@@ -890,7 +892,7 @@ fn windows_changes(before: Option<&Value>, after: Option<&Value>, same_scope: bo
             .into_iter()
             .collect::<Vec<_>>();
         changes.push(json!({
-            "asset":before.or(after).unwrap()["asset"], "id":key.0, "title":first.0["product"], "method":"БДУ / CVE",
+            "asset":before.or(after).unwrap()["asset"], "id":key.0, "title":first.0["product"].as_str(), "method":"БДУ / CVE",
             "references":references, "status":verdict, "reason":reason,
             "before_version":versions(&older), "after_version":versions(&newer),
             "before_provenance":before_provenance, "after_provenance":after_provenance,
@@ -1016,6 +1018,7 @@ fn stored_windows_oval(snapshot: Option<&Value>) -> Option<&Value> {
 struct RecordedComparison {
     rows: Vec<Value>,
     incomplete: Vec<Value>,
+    damaged: [usize; 2],
     quality: crate::oval_compare::AnswerQuality,
 }
 
@@ -1086,10 +1089,13 @@ fn append_managed_pair(
         comparable_scope,
         &mut recorded.quality,
     ));
-    for (side, snapshot) in [("before", a.as_ref()), ("after", b.as_ref())] {
-        if let Some(mut issue) =
-            stored_windows_oval(snapshot).and_then(crate::oval_compare::recorded_incomplete)
-        {
+    for (index, side, snapshot) in [(0, "before", a.as_ref()), (1, "after", b.as_ref())] {
+        let Some(snapshot) = snapshot.filter(|row| row["platform"] == "windows") else {
+            continue;
+        };
+        let report = &snapshot["report"];
+        recorded.damaged[index] += usize::from(saved_sections::damaged_audit(report));
+        if let Some(mut issue) = saved_sections::oval_issue(report) {
             issue["asset"] = json!(asset);
             issue["side"] = json!(side);
             recorded.incomplete.push(issue);
@@ -1239,6 +1245,10 @@ fn compare_managed(
     }
     if !recorded.incomplete.is_empty() {
         delta["windows_oval_incomplete"] = Value::Array(recorded.incomplete);
+    }
+    if recorded.damaged != [0, 0] {
+        delta["windows_audit_incomplete"] =
+            json!({"before":recorded.damaged[0],"after":recorded.damaged[1]});
     }
     Ok(delta)
 }
@@ -1521,6 +1531,24 @@ mod tests {
                 "instance":"1","source_instance":"1","version":"1","result":"error"}],
         });
         snap
+    }
+
+    #[test]
+    fn malformed_links_do_not_hide_the_other_links_in_a_saved_finding() {
+        let first = snapshot(
+            "1",
+            json!({
+                "id":"example-record","product":"example","bdu_ids":["example-reference",{"private":1}],
+                "version":{"private":2},"applicability":{"status":"confirmed"}
+            }),
+        );
+        assert!(saved_sections::damaged_audit(&first["report"]));
+        let rows = windows_changes(Some(&first), None, true);
+        assert_eq!(
+            rows[0]["references"],
+            json!(["example-record", "example-reference"])
+        );
+        assert!(!rows[0].to_string().contains("private"));
     }
 
     #[test]

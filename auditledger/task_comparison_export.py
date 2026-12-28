@@ -25,7 +25,8 @@ def context(delta, older, newer):
                 sources[evidence["id"]] = evidence
     return {"delta": delta, "older": older, "newer": newer, "sources": list(sources.values()),
             "statuses": oval_compare.LABELS, "coverage_labels": collected,
-            "empty_findings": ("В сопоставленных данных изменений находок не обнаружено." if delta["paired"] else
+            "empty_findings": ("Вывод об отсутствии изменений сделать нельзя." if delta.get("windows_audit_incomplete") else
+                               "В сопоставленных данных изменений находок не обнаружено." if delta["paired"] else
                                "В сохранённых данных нет сопоставимых пар снимков или отчётов.")}
 
 
@@ -82,6 +83,10 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
                              coverage_labels.get(row["after"], row["after"] or "Нет данных")) for row in delta["nodes"]],
                            (118, 189, 189)))
     story.extend((Spacer(1, 9), paragraph("Изменения находок")))
+    if damaged := delta.get("windows_audit_incomplete"):
+        story.append(paragraph("Часть сведений о находках повреждена. Число затронутых снимков. "
+                               f"Ранний запуск — {damaged['before']}, поздний — {damaged['after']}. "
+                               "Показаны только доступные сведения."))
     if delta["findings"]:
         findings = []
         for row in delta["findings"]:
@@ -109,6 +114,10 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
         story.extend((Spacer(1, 9), paragraph("Сверка сохранённых ответов Windows OVAL")))
     for issue in incomplete:
         side = "ранний запуск" if issue["side"] == "before" else "поздний запуск"
+        if issue.get("invalid_section"):
+            story.append(paragraph(f"Повреждён раздел Windows OVAL. {issue['asset']} · {side}. "
+                                   "Число ответов установить нельзя."))
+            continue
         declared = (f"Заявлено строк — {issue['declared']}" if issue["declared"] is not None
                     else "Заявленное число строк неизвестно")
         detail = " Повреждён список ответов." if issue["invalid_rows"] else ""

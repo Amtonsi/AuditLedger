@@ -37,6 +37,44 @@ def compare(before, after, same_scope=True):
 
 
 class RecordedWindowsTests(unittest.TestCase):
+    def test_damaged_reference_preserves_the_other_saved_references(self):
+        item = {"id": "example-record", "product": "example", "bdu_ids": ["example-reference", {"private": 1}],
+                "version": {"private": 2}, "applicability": {"status": "confirmed"}}
+        delta = self.inventory_delta({"audit": {"vulnerability_matches": [item]}}, {})
+        self.assertEqual(delta["windows_audit_incomplete"], {"before": 1, "after": 0})
+        self.assertEqual(delta["findings"][0]["references"], ["example-record", "example-reference"])
+        self.assertNotIn("private", json.dumps(delta))
+
+    def test_damaged_adjacent_metadata_cannot_hide_intact_oval_rows(self):
+        answer = sample(row("alpha", 1, "true", kind="inventory"))["report"]
+        for audit in [
+            None, "private", {"catalogs": []}, {"catalogs": {"test": True}},
+            {"applicability_review": [42]}, {"bdu_only": None},
+            {"vulnerability_matches": {"name": "private"}},
+            {"vulnerability_matches": [None, {"id": ["private"]}]},
+            {"bdu_only": [{"id": "test", "bdu_ids": {"name": "private"}, "scope": []}]},
+            {"vulnerability_matches": [{"id": "test", "applicability": ["private"]}]},
+            {"catalogs": {"test": {"content_sha256": ["private"]}}},
+        ]:
+            with self.subTest(audit=audit):
+                delta = self.inventory_delta(dict(answer, audit=audit), answer)
+                self.assertEqual(delta["windows_oval_quality"]["matched"], 1)
+                self.assertEqual(delta["windows_audit_incomplete"], {"before": 1, "after": 0})
+                self.assertNotIn("windows_oval_incomplete", delta)
+                self.assertNotIn("private", json.dumps(delta))
+        self.assertNotIn("windows_audit_incomplete", self.inventory_delta(answer, dict(answer, audit={})))
+
+    def test_corrupt_oval_section_is_reported_even_without_profile_rows(self):
+        for broken in ("private", False, 0, [], [{"name": "private"}]):
+            with self.subTest(broken=broken):
+                delta = self.inventory_delta({"windows_oval": broken}, {})
+                self.assertEqual(delta["windows_oval_comparison"], [])
+                self.assertNotIn("windows_oval_quality", delta)
+                self.assertEqual(delta["windows_oval_incomplete"], [
+                    {"asset": "192.0.2.100", "side": "before", "declared": None, "observed": 0,
+                     "invalid_rows": True, "invalid_section": True}])
+                self.assertNotIn("private", json.dumps(delta))
+
     def test_capture_order_is_per_source_pair_not_per_run_or_profile(self):
         def saved(answer, stamp):
             value = sample(row("alpha", 1, answer), row("beta", 2, "unknown"))

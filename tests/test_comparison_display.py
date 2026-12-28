@@ -54,6 +54,20 @@ def pages(row, *, windows=None, unpaired=False, coverage=None):
 
 
 class ComparisonDisplayTests(unittest.TestCase):
+    def test_unreadable_metadata_keeps_the_warning_even_without_any_rows(self):
+        outputs, pdf = pages(comparison_row("alpha", "1"), windows=[], coverage={
+            "findings": [], "finding_count": 0, "windows_audit_incomplete": {"before": 2, "after": 1},
+            "windows_oval_incomplete": [{"asset": "192.0.2.15", "side": "before", "invalid_rows": True,
+                                         "invalid_section": True, "declared": None, "observed": 0}]})
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        for name in ("task", "html", "pdf_text"):
+            with self.subTest(view=name):
+                self.assertIn("Часть сведений о находках повреждена", outputs[name])
+                self.assertIn("Ранний запуск — 2, поздний — 1", outputs[name])
+                self.assertIn("Повреждён раздел Windows OVAL", outputs[name])
+                self.assertNotIn("изменений находок не обнаружено", outputs[name])
+                self.assertNotIn("Как изменились ответы", outputs[name])
+
     def test_summary_and_exclusions_survive_all_three_comparison_views(self):
         from auditledger.answer_quality import AnswerQuality
         counts = AnswerQuality()

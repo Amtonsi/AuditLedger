@@ -55,6 +55,11 @@
 </section>
 <section class="panel">
   <h2>{{ "Изменения находок" if delta.managed else "Результаты OVAL" }}</h2>
+  {% if delta.windows_audit_incomplete %}
+  <p class="alert"><strong>Часть сведений о находках повреждена.</strong> Число затронутых снимков.
+    Ранний запуск — {{ delta.windows_audit_incomplete.before }}, поздний — {{ delta.windows_audit_incomplete.after }}.
+    Показаны только доступные сведения.</p>
+  {% endif %}
   {% if delta.windows_oval_comparison or delta.windows_oval_incomplete %}<p><a href="#windows-oval-title">Перейти к сверке сохранённых ответов Windows OVAL</a></p>{% endif %}
   {% if delta.paired or delta.findings %}
   <dl class="operations-metrics">
@@ -86,8 +91,13 @@
 <section class="panel" aria-labelledby="windows-oval-title">
   <h2 id="windows-oval-title">Сверка сохранённых ответов Windows OVAL</h2>
   {% for issue in delta.windows_oval_incomplete %}
+  {% if issue.invalid_section %}
+  <p class="alert"><strong>Повреждён раздел Windows OVAL.</strong> <code>{{ issue.asset }}</code> · {{ "ранний запуск" if issue.side == "before" else "поздний запуск" }}.
+    Число ответов установить нельзя.</p>
+  {% else %}
   <p class="alert"><strong>Неполный отчёт Windows OVAL.</strong> <code>{{ issue.asset }}</code> · {{ "ранний запуск" if issue.side == "before" else "поздний запуск" }}.
     {% if issue.declared is none %}Заявленное число строк неизвестно{% else %}Заявлено строк — {{ issue.declared }}{% endif %}, доступно — {{ issue.observed }}.{% if issue.invalid_rows %} Повреждён список ответов.{% endif %}</p>
+  {% endif %}
   {% endfor %}
   {% if delta.windows_oval_comparison %}
   {% include "_answer_quality.html" %}

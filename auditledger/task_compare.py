@@ -1,7 +1,7 @@
 """Сравнивает сохранённые запуски проектов и использует связанные материалы OVAL для подтверждения изменений."""
 
 from collections import Counter, defaultdict
-from itertools import chain, groupby
+from itertools import groupby
 from uuid import UUID
 
 from . import node_sources, oval, oval_compare, snapshot_storage, windows_audit
@@ -180,9 +180,63 @@ def same_snapshot(before, after):
         return False
 
 
+def _mapping(value):
+    return value if isinstance(value, dict) else {}
+
+
+def _stored_text(value):
+    return value if isinstance(value, str) else None
+
+
+def _saved_revision(row):
+    if not isinstance(row, dict):
+        return ""
+    revision = row.get("content_sha256") or row.get("id")
+    return str(revision) if type(revision) in (str, int) else ""
+
+
 def catalog_fingerprint(report):
-    catalogs = report.get("audit", {}).get("catalogs", {})
-    return {name: row.get("content_sha256") or str(row.get("id") or "") for name, row in catalogs.items()}
+    catalogs = _mapping(_mapping(report.get("audit")).get("catalogs"))
+    return {name: _saved_revision(row) for name, row in catalogs.items()}
+
+
+_FINDING_LISTS = ("vulnerability_matches", "bdu_only", "applicability_review")
+
+
+def _readable_finding(item):
+    if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not item["id"]:
+        return False
+    if any(item.get(k) is not None and not isinstance(item[k], str)
+           for k in ("scope", "vendor", "product", "status", "reason")):
+        return False
+    if item.get("version") is not None and type(item["version"]) not in (str, int):
+        return False
+    links = item.get("bdu_ids", [])
+    if not isinstance(links, list) or not all(isinstance(code, str) for code in links):
+        return False
+    opinion = item.get("applicability")
+    return opinion is None or (isinstance(opinion, dict) and all(
+        opinion.get(k) is None or isinstance(opinion[k], str) for k in ("status", "reason")))
+
+
+def _damaged_audit(report):
+    """An optional section can be absent. Count each unreadable section only once."""
+    audit = report.get("audit", {})
+    if not isinstance(audit, dict):
+        return True
+    catalogs = audit.get("catalogs", {})
+    if not isinstance(catalogs, dict) or any(
+        not isinstance(row, dict) or
+        (row.get("content_sha256") is not None and not isinstance(row["content_sha256"], str)) or
+        (row.get("id") is not None and type(row["id"]) not in (str, int))
+        for row in catalogs.values()
+    ):
+        return True
+    for name in _FINDING_LISTS:
+        items = audit.get(name, [])
+        if not isinstance(items, list) or not all(map(_readable_finding, items)):
+            return True
+    return False
 
 
 def provenance(snapshot):
@@ -202,16 +256,21 @@ def windows_records(snapshot):
     grouped = defaultdict(list)
     if snapshot is None:
         return grouped
-    audit = snapshot["report"].get("audit", {})
-    positives = ((item, item.get("applicability") or {})
-                 for key in ("vulnerability_matches", "bdu_only") for item in audit.get(key, ()))
-    for finding, opinion in chain(positives, ((item, item) for item in audit.get("applicability_review", ()))):
-        if not finding.get("id"):
+    audit = _mapping(snapshot["report"].get("audit"))
+    for name in _FINDING_LISTS:
+        items = audit.get(name)
+        if not isinstance(items, list):
             continue
-        scope = finding.get("scope")
-        vendor = finding.get("vendor") or ("microsoft" if scope == "os" else None)
-        key = (finding["id"], windows_audit.publisher(vendor), windows_audit.product_key(finding.get("product")), scope)
-        grouped[key].append((finding, opinion.get("status", "probable"), opinion.get("reason")))
+        for finding in items:
+            if not isinstance(finding, dict) or not _stored_text(finding.get("id")):
+                continue
+            opinion = finding if name == "applicability_review" else _mapping(finding.get("applicability"))
+            scope = _stored_text(finding.get("scope"))
+            vendor = _stored_text(finding.get("vendor")) or ("microsoft" if scope == "os" else None)
+            product = _stored_text(finding.get("product"))
+            key = (finding["id"], windows_audit.publisher(vendor), windows_audit.product_key(product), scope)
+            status = _stored_text(opinion.get("status"))
+            grouped[key].append((finding, "probable" if status is None else status, _stored_text(opinion.get("reason"))))
     return grouped
 
 
@@ -223,7 +282,8 @@ def finding_state(rows):
 
 
 def versions(rows):
-    return ", ".join(sorted({str(item["version"]) for item, _, _ in rows if item.get("version")}))
+    return ", ".join(sorted({str(item["version"]) for item, _, _ in rows
+                             if item.get("version") and type(item["version"]) in (str, int)}))
 
 
 def windows_changes(before, after, *, same_scope=True):
@@ -267,8 +327,9 @@ def windows_changes(before, after, *, same_scope=True):
                 reason = next((note for _, status, note in (*newer, *older)
                                if status in {"insufficient", "probable"} and note), reason)
         first = (newer or older)[0][0]
-        refs = {code for item, _, _ in (*older, *newer) for code in item.get("bdu_ids", ())}
-        yield {"asset": (before or after)["asset"], "id": key[0], "title": first.get("product", ""),
+        refs = {code for item, _, _ in (*older, *newer) if isinstance(item.get("bdu_ids"), list)
+                for code in item["bdu_ids"] if isinstance(code, str)}
+        yield {"asset": (before or after)["asset"], "id": key[0], "title": _stored_text(first.get("product")) or "",
                "method": "БДУ / CVE", "references": sorted(refs | {key[0]}), "status": verdict, "reason": reason,
                "before_version": versions(older), "after_version": versions(newer),
                "before_provenance": before_provenance, "after_provenance": after_provenance}
@@ -350,6 +411,7 @@ def compare_managed(db, project_id, older, newer):
     complete = not any(run.get("window_closed") or run.get("checked") != run.get("scheduled") for run in (first, second))
     findings, compared_hosts = [], set()
     recorded, incomplete = [], []
+    damaged = {"before": 0, "after": 0}
     quality = AnswerQuality()
     skipped = 0
     with db.cursor(name="task_comparison_snapshots") as cursor:
@@ -369,7 +431,15 @@ def compare_managed(db, project_id, older, newer):
             comparable_scope = same_scope or same_snapshot(a, b)
             recorded.extend(windows_oval_summary(asset, a, b, same_scope=comparable_scope, quality=quality))
             for side, snapshot in (("before", a), ("after", b)):
-                if issue := oval_compare.recorded_incomplete(_stored_windows_oval(snapshot)):
+                if not snapshot or snapshot.get("platform") != "windows":
+                    continue
+                report = snapshot["report"]
+                damaged[side] += int(_damaged_audit(report))
+                section = report.get("windows_oval")
+                if section is not None and not isinstance(section, dict):
+                    incomplete.append({"asset": asset, "side": side, "declared": None, "observed": 0,
+                                       "invalid_rows": True, "invalid_section": True})
+                elif issue := oval_compare.recorded_incomplete(section or {}):
                     incomplete.append({"asset": asset, "side": side, **issue})
             if a and b and a["platform"] == b["platform"]:
                 compared_hosts.add(asset)
@@ -395,6 +465,7 @@ def compare_managed(db, project_id, older, newer):
             "coverage_shared": len(left.keys() & right.keys()),
             "node_count": len(nodes), "nodes": nodes, "oval": dict(counts),
             "windows_oval_comparison": recorded,
+            **({"windows_audit_incomplete": damaged} if any(damaged.values()) else {}),
             **({"windows_oval_quality": quality.summary()} if recorded else {}),
             **({"windows_oval_incomplete": incomplete} if incomplete else {}),
             "finding_count": len(findings), "findings": findings}
