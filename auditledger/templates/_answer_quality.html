@@ -24,6 +24,19 @@
 <p class="operations-note"><code>unknown</code> — недостаточно данных,
   <code>error</code> — ошибка, <code>not evaluated</code> — проверка пропущена,
   <code>not applicable</code> — условие неприменимо. Единица подсчёта — пара ответов.</p>
+{% if q.timing %}
+<h3 id="answer-timing">Когда собраны данные</h3>
+<div class="scroll" role="region" aria-labelledby="answer-timing" tabindex="0">
+  <table class="coverage-table">
+    <caption>Сравниваем время сбора из снимков. Время загрузки отчёта не учитываем.</caption>
+    <thead><tr><th scope="col">Исходные данные</th><th scope="col">Пар ответов</th><th scope="col">Из них изменилось</th></tr></thead>
+    <tbody>{% for item in q.timing %}<tr>
+      <th scope="row">{{ item.label }}</th><td>{{ item.matched }}</td><td>{{ item.changed }}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+</div>
+<p class="operations-note">Повторную оценку одного снимка учитываем отдельно. Разные даты сами по себе не подтверждают независимый сбор.</p>
+{% endif %}
 {% else %}
 <p class="operations-note">Нет сопоставимых ответов Windows OVAL. Оценить изменения нельзя.</p>
 {% endif %}

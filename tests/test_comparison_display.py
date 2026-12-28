@@ -62,12 +62,16 @@ class ComparisonDisplayTests(unittest.TestCase):
         counts.exclude("profile", 1, 2)
         data = {"asset": "192.0.2.15", "profile": "alpha", "before": 3, "after": 4, "matched": 2,
                 "changed": 1, "opposite": 0, "unresolved": 2, "unpaired_before": 1, "unpaired_after": 2}
+        counts.record_timing(True, None, None, [data])
         outputs, pdf = pages(comparison_row("alpha", "1"), windows=[data],
                              coverage={"windows_oval_quality": counts.summary()})
         self.assertTrue(pdf.startswith(b"%PDF-"))
         for name in ("task", "html", "pdf_text"):
             with self.subTest(name=name):
                 self.assertIn("Как изменились ответы", outputs[name])
+                self.assertIn("Когда собраны данные", outputs[name])
+                self.assertIn("Один и тот же исходный снимок", outputs[name])
+                self.assertIn("не подтверждают независимый сбор", outputs[name])
                 self.assertIn("not evaluated", outputs[name])
                 self.assertIn("Почему строки остались без пары", outputs[name])
                 self.assertIn("Не подтверждена общая редакция профиля", outputs[name])
@@ -83,6 +87,7 @@ class ComparisonDisplayTests(unittest.TestCase):
         for name in ("task", "html", "pdf_text"):
             self.assertIn("Нет сопоставимых ответов Windows OVAL.", outputs[name])
             self.assertNotIn("Число пар по всем профилям", outputs[name])
+            self.assertNotIn("Когда собраны данные", outputs[name])
 
     def test_coverage_needs_common_nodes_and_zero_counts_are_not_callable(self):
         row = comparison_row("alpha", "1")

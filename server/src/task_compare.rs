@@ -1039,13 +1039,22 @@ fn windows_oval_summary(
                 && first.is_some_and(|report| crate::oval_compare::host_matches(report, &id.0))
                 && second.is_some_and(|report| crate::oval_compare::host_matches(report, &id.0))
         });
-    crate::oval_compare::recorded_summary(
+    let rows = crate::oval_compare::recorded_summary(
         asset,
         first.unwrap_or(&Value::Null),
         second.unwrap_or(&Value::Null),
         comparable,
         quality,
-    )
+    );
+    if comparable {
+        quality.record_timing(
+            same_snapshot(before, after),
+            before.and_then(|s| s["report"]["facts_captured_at"].as_str()),
+            after.and_then(|s| s["report"]["facts_captured_at"].as_str()),
+            &rows,
+        );
+    }
+    rows
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1512,6 +1521,51 @@ mod tests {
                 "instance":"1","source_instance":"1","version":"1","result":"error"}],
         });
         snap
+    }
+
+    #[test]
+    fn saved_pairs_show_the_order_of_observations_without_using_receipt_dates() {
+        let mut a = recorded_snapshot("true");
+        a["id"] = json!("8919cb7f-38f0-4446-87dc-4ffd78762a0b");
+        a["report"]["facts_captured_at"] = json!("2026-12-01T02:00:00.000000001Z");
+        let mut all = crate::oval_compare::AnswerQuality::default();
+        for (code, stamp) in [
+            ("forward", json!("20261201T050000,0000000020+0300")),
+            ("same_time", json!("2026-12-01T03:00:00.000000001+01:00")),
+            ("reversed", json!("2026-12-01T02:00:00Z")),
+            ("undated", json!("2026-12-01T02:00:00.0000000011Z")),
+            ("undated", json!("2026-12-01T02:00:00")),
+            ("undated", Value::Null),
+            ("undated", json!({"name":"private"})),
+            ("same_source", json!("2026-12-03T02:00:00Z")),
+        ] {
+            let mut b = recorded_snapshot("false");
+            b["report"]["facts_captured_at"] = stamp;
+            if code == "same_source" {
+                b["origin_snapshot_id"] = json!("8919CB7F-38F0-4446-87DC-4FFD78762A0B");
+            }
+            let mut one = crate::oval_compare::AnswerQuality::default();
+            windows_oval_summary("sample", Some(&a), Some(&b), true, &mut one);
+            let row = &one.summary()["timing"][0];
+            assert_eq!(row["code"], code);
+            assert_eq!(row["matched"], 3);
+            assert_eq!(row["changed"], 1);
+            windows_oval_summary("sample", Some(&a), Some(&b), true, &mut all);
+        }
+        windows_oval_summary("sample", Some(&a), None, true, &mut all);
+        let q = all.summary();
+        assert_eq!(q["matched"], 24);
+        assert_eq!(q["changed"], 8);
+        assert_eq!(q["excluded"][0]["before"], 3);
+        let timing = q["timing"].as_array().unwrap();
+        assert_eq!(timing.len(), 5);
+        for key in ["matched", "changed"] {
+            let count: u64 = timing.iter().map(|r| r[key].as_u64().unwrap()).sum();
+            assert_eq!(count, q[key]);
+        }
+        for private in ["8919cb7f", "private", "system.test", "2026-12"] {
+            assert!(!q.to_string().contains(private));
+        }
     }
 
     #[test]

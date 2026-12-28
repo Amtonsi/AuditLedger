@@ -37,6 +37,50 @@ def compare(before, after, same_scope=True):
 
 
 class RecordedWindowsTests(unittest.TestCase):
+    def test_capture_order_is_per_source_pair_not_per_run_or_profile(self):
+        def saved(answer, stamp):
+            value = sample(row("alpha", 1, answer), row("beta", 2, "unknown"))
+            value["report"]["facts_captured_at"] = stamp
+            value["captured_at"] = "2026-12-28T21:00:00Z"
+            return value
+
+        first = saved("true", "2026-12-01T02:00:00.000000001Z")
+        first["id"] = "8919cb7f-38f0-4446-87dc-4ffd78762a0b"
+        quality = AnswerQuality()
+        for code, date in [
+            ("forward", "20261201T050000,0000000020+0300"),
+            ("same_time", "2026-12-01T03:00:00.000000001+01:00"),
+            ("reversed", "2026-12-01T02:00:00Z"),
+            ("undated", "2026-12-01T02:00:00.0000000011Z"),
+            ("undated", "2026-12-01T02:00:00"),
+            ("undated", None), ("undated", {"name": "private"}),
+            ("same_source", "2026-12-03T02:00:00Z"),
+        ]:
+            later = saved("false", date)
+            if code == "same_source":
+                later["origin_snapshot_id"] = first["id"].upper()
+            task_compare.windows_oval_summary("sample", first, later, same_scope=True, quality=quality)
+        task_compare.windows_oval_summary("sample", first, None, same_scope=True, quality=quality)
+        q = quality.summary()
+        self.assertEqual({item["code"]: (item["matched"], item["changed"]) for item in q["timing"]},
+                         {"forward": (2, 1), "reversed": (2, 1), "same_time": (2, 1),
+                          "undated": (8, 4), "same_source": (2, 1)})
+        self.assertEqual((q["matched"], q["changed"]), (16, 8))
+        self.assertEqual(q["excluded"][0]["before"], 2)
+        for key in ("matched", "changed"):
+            self.assertEqual(sum(item[key] for item in q["timing"]), q[key])
+        for private in (first["id"], "private", "device.example", "2026-12"):
+            self.assertNotIn(private, json.dumps(q))
+
+    def test_timing_does_not_substitute_a_receipt_date_for_missing_facts(self):
+        a = sample(row("alpha", 1, "unknown", kind="inventory"))["report"]
+        b = dict(a, facts_captured_at="2026-12-01T12:00:00Z")
+        q = self.inventory_delta(a, b)["windows_oval_quality"]
+        self.assertEqual([(item["code"], item["matched"], item["changed"]) for item in q["timing"]],
+                         [("undated", 1, 0)])
+        q = self.inventory_delta(a, {})["windows_oval_quality"]
+        self.assertFalse(q.get("timing"))
+
     def test_broken_parent_name_excludes_only_its_pairs_even_with_a_stored_hostname(self):
         baseline = sample(row("alpha", 1, "true"))
         for value in (17, True, False, [], ["private"], {}, {"name": "private"}, "  ", "..."):

@@ -155,6 +155,35 @@ fn quality_items(items: &mut Vec<TextPdfItem>, quality: &Value) {
             rows,
             widths: vec![84.0, 43.0, 48.0, 72.0, 51.0, 98.0, 100.0],
         });
+        if let Some(timing) = quality["timing"].as_array().filter(|rows| !rows.is_empty()) {
+            items.push(TextPdfItem::Section("Когда собраны данные".into()));
+            items.push(TextPdfItem::Text(
+                concat!(
+                    "Сравниваем время сбора из снимков. Время загрузки отчёта не учитываем. ",
+                    "Повторную оценку одного снимка учитываем отдельно. ",
+                    "Разные даты сами по себе не подтверждают независимый сбор."
+                )
+                .into(),
+            ));
+            items.push(TextPdfItem::Table {
+                columns: vec![
+                    "Исходные данные".into(),
+                    "Пар ответов".into(),
+                    "Из них изменилось".into(),
+                ],
+                rows: timing
+                    .iter()
+                    .map(|row| {
+                        vec![
+                            dash(&row["label"]).to_string(),
+                            row["matched"].to_string(),
+                            row["changed"].to_string(),
+                        ]
+                    })
+                    .collect(),
+                widths: vec![276.0, 100.0, 120.0],
+            });
+        }
     } else {
         items.push(TextPdfItem::Text(
             "Нет сопоставимых ответов Windows OVAL. Оценить изменения нельзя.".into(),
@@ -492,6 +521,7 @@ mod tests {
             true,
             &mut quality,
         );
+        quality.record_timing(true, None, None, &rows);
         rows.extend(crate::oval_compare::recorded_summary(
             "other",
             &make("true"),
@@ -510,6 +540,11 @@ mod tests {
         let items = pdf_items(&data);
         assert!(items.iter().any(
             |item| matches!(item, TextPdfItem::Table { columns, rows, .. }
+            if columns[0] == "Исходные данные" && rows[0] == ["Один и тот же исходный снимок", "1", "1"])
+        ));
+        assert!(html.contains("Один и тот же исходный снимок"));
+        assert!(items.iter().any(
+            |item| matches!(item, TextPdfItem::Table { columns, rows, .. }
             if columns.len() == 7 && rows.len() == 6 && rows[1][3] == "1")
         ));
         let text = items
@@ -522,6 +557,8 @@ mod tests {
             .join(" ");
         for view in [&text, &html] {
             assert!(view.contains("Как изменились ответы"));
+            assert!(view.contains("Когда собраны данные"));
+            assert!(view.contains("не подтверждают независимый сбор"));
             assert!(view.contains("Почему строки остались без пары"));
             assert!(!view.contains("private title"));
         }

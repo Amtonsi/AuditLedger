@@ -3,8 +3,16 @@
 from collections import Counter
 
 from .oval import RESULT_LABELS
+from .snapshot_time import instant_key
 
 STATES = tuple(RESULT_LABELS)
+TIMING = {
+    "same_source": "Один и тот же исходный снимок",
+    "reversed": "В позднем запуске данные старше",
+    "same_time": "Время сбора совпадает",
+    "undated": "Время сбора не подтверждено",
+    "forward": "В позднем запуске данные новее",
+}
 REASONS = {
     "incomplete": "Неполный отчёт",
     "missing": "Нет ответов с одной стороны",
@@ -25,6 +33,26 @@ class AnswerQuality:
         self.pairs = Counter()
         self.before = Counter()
         self.after = Counter()
+        self.timing = Counter()
+        self.changed = Counter()
+
+    def record_timing(self, shared, earlier, later, rows):
+        """Count pairs by source, without retaining timestamps or source ids."""
+        count = sum(row["matched"] for row in rows)
+        if not count:
+            return
+        if shared:
+            key = "same_source"
+        else:
+            a, b = instant_key(earlier), instant_key(later)
+            if not a or not b or len(a[1]) > 9 or len(b[1]) > 9:
+                key = "undated"
+            elif a == b:
+                key = "same_time"
+            else:
+                key = "forward" if a < b else "reversed"
+        self.timing[key] += count
+        self.changed[key] += sum(row["changed"] for row in rows)
 
     def exclude(self, reason, before, after):
         if reason not in REASONS or any(type(n) is not int or n < 0 for n in (before, after)):
@@ -54,6 +82,10 @@ class AnswerQuality:
             "same_unknown": pairs["unknown", "unknown"],
             "columns": list(STATES),
             "matrix": [{"state": a, "cells": [pairs[a, b] for b in STATES]} for a in STATES],
+            "timing": [
+                {"code": key, "label": label, "matched": self.timing[key], "changed": self.changed[key]}
+                for key, label in TIMING.items() if self.timing[key]
+            ],
             "excluded": [
                 {"code": key, "label": label, "before": self.before[key], "after": self.after[key]}
                 for key, label in REASONS.items() if self.before[key] or self.after[key]

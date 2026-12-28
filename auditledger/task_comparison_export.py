@@ -136,6 +136,17 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
             # These blocks are bounded by six states and nine reasons. Do not
             # strand their captions or split a small matrix across two pages.
             story[start:] = [KeepTogether(story[start:])]
+            if quality["matched"] and quality.get("timing"):
+                start = len(story)
+                story.append(paragraph("Когда собраны данные"))
+                story.append(paragraph("Сравниваем время сбора из снимков. Время загрузки отчёта не учитываем. "
+                                       "Повторную оценку одного снимка учитываем отдельно. "
+                                       "Разные даты сами по себе не подтверждают независимый сбор."))
+                story.append(table(
+                    ("Исходные данные", "Пар ответов", "Из них изменилось"),
+                    [(row["label"], row["matched"], row["changed"]) for row in quality["timing"]],
+                    (276, 100, 120), compact=True))
+                story[start:] = [KeepTogether(story[start:])]
             if quality["excluded"]:
                 start = len(story)
                 story.append(paragraph("Почему строки остались без пары"))

@@ -169,7 +169,7 @@ def same_snapshot(before, after):
     """PostgreSQL returns UUIDs. Serialized snapshots use their text form."""
     def source(snapshot):
         origin = snapshot.get("origin_snapshot_id")
-        return str(snapshot["id"] if origin is None else origin).lower()
+        return str(snapshot.get("id") if origin is None else origin).lower()
 
     if not before or not after:
         return False
@@ -336,8 +336,11 @@ def windows_oval_summary(asset, before, after, *, same_scope, quality=None):
     if comparable:
         host = identity(before)[0]
         comparable = oval_compare.host_matches(a, host) and oval_compare.host_matches(b, host)
-    return [{"asset": asset, **row}
-            for row in oval_compare.recorded_summary(a, b, comparable=comparable, quality=quality)]
+    rows = oval_compare.recorded_summary(a, b, comparable=comparable, quality=quality)
+    if comparable and quality is not None:
+        quality.record_timing(same_snapshot(before, after), before["report"].get("facts_captured_at"),
+                              after["report"].get("facts_captured_at"), rows)
+    return [{"asset": asset, **row} for row in rows]
 
 
 def compare_managed(db, project_id, older, newer):

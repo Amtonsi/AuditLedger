@@ -4,6 +4,13 @@ use crate::oval::RESULTS;
 use serde_json::{Value, json};
 
 const N: usize = RESULTS.len();
+const TIMING: [(&str, &str); 5] = [
+    ("same_source", "Один и тот же исходный снимок"),
+    ("reversed", "В позднем запуске данные старше"),
+    ("same_time", "Время сбора совпадает"),
+    ("undated", "Время сбора не подтверждено"),
+    ("forward", "В позднем запуске данные новее"),
+];
 const REASONS: [(&str, &str); 9] = [
     ("incomplete", "Неполный отчёт"),
     ("missing", "Нет ответов с одной стороны"),
@@ -26,6 +33,7 @@ const REASONS: [(&str, &str); 9] = [
 pub(crate) struct AnswerQuality {
     pairs: [[usize; N]; N],
     excluded: [[usize; 2]; REASONS.len()],
+    timing: [[u64; 2]; TIMING.len()],
 }
 
 fn state(value: &str) -> usize {
@@ -49,6 +57,42 @@ impl AnswerQuality {
         self.pairs[state(before)][state(after)] += 1;
     }
 
+    /// Compare original observations once per asset. Receipt time is not evidence
+    /// of a new observation. Store counts only, never the identifiers or dates.
+    pub(crate) fn record_timing(
+        &mut self,
+        shared: bool,
+        earlier: Option<&str>,
+        later: Option<&str>,
+        rows: &[Value],
+    ) {
+        use crate::snapshot_storage::capture_instant;
+        let sum = |name: &str| -> u64 { rows.iter().filter_map(|row| row[name].as_u64()).sum() };
+        let matched = sum("matched");
+        if matched == 0 {
+            return;
+        }
+        let code = if shared {
+            "same_source"
+        } else {
+            match (
+                earlier.and_then(capture_instant),
+                later.and_then(capture_instant),
+            ) {
+                (Some(a), Some(b)) if a < b => "forward",
+                (Some(a), Some(b)) if a > b => "reversed",
+                (Some(_), Some(_)) => "same_time",
+                _ => "undated",
+            }
+        };
+        let i = TIMING
+            .iter()
+            .position(|(name, _)| *name == code)
+            .expect("known timing");
+        self.timing[i][0] += matched;
+        self.timing[i][1] += sum("changed");
+    }
+
     pub(crate) fn summary(&self) -> Value {
         let matched: usize = self.pairs.iter().flatten().sum();
         let equal: usize = (0..N).map(|i| self.pairs[i][i]).sum();
@@ -68,6 +112,16 @@ impl AnswerQuality {
                 })
             })
             .collect();
+        let timing: Vec<_> = TIMING
+            .iter()
+            .zip(self.timing.iter())
+            .filter(|(_, counts)| counts[0] > 0)
+            .map(|((code, label), counts)| {
+                json!({
+                    "code":code, "label":label, "matched":counts[0], "changed":counts[1]
+                })
+            })
+            .collect();
         json!({
             "matched":matched, "equal":equal, "changed":matched-equal,
             "boolean_equal":n("true","true")+n("false","false"),
@@ -75,7 +129,7 @@ impl AnswerQuality {
             "to_unknown":n("true","unknown")+n("false","unknown"),
             "to_not_evaluated":n("true","not evaluated")+n("false","not evaluated"),
             "same_unknown":n("unknown","unknown"),
-            "columns":RESULTS, "matrix":matrix, "excluded":excluded,
+            "columns":RESULTS, "matrix":matrix, "excluded":excluded, "timing":timing,
         })
     }
 }
