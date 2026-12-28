@@ -97,6 +97,22 @@ impl AnswerQuality {
         let matched: usize = self.pairs.iter().flatten().sum();
         let equal: usize = (0..N).map(|i| self.pairs[i][i]).sum();
         let n = |a, b| self.pairs[state(a)][state(b)];
+        // A true in another pair must not cancel a change away from true.
+        let kept = n("true", "true");
+        let mut changed = 0;
+        let mut gained = 0;
+        let mut destinations = Vec::new();
+        for &status in RESULTS {
+            if status == "true" {
+                continue;
+            }
+            gained += n(status, "true");
+            let count = n("true", status);
+            if count > 0 {
+                changed += count;
+                destinations.push(json!({"state":status,"count":count}));
+            }
+        }
         let matrix: Vec<_> = RESULTS
             .iter()
             .zip(self.pairs.iter())
@@ -127,6 +143,12 @@ impl AnswerQuality {
             "boolean_equal":n("true","true")+n("false","false"),
             "opposite":n("true","false")+n("false","true"),
             "to_unknown":n("true","unknown")+n("false","unknown"),
+            "unknown_after_true":n("true","unknown"),
+            "unknown_after_false":n("false","unknown"),
+            "true_answers":{
+                "before":kept+changed,"after":kept+gained,"kept":kept,
+                "changed":changed,"gained":gained,"destinations":destinations
+            },
             "to_not_evaluated":n("true","not evaluated")+n("false","not evaluated"),
             "same_unknown":n("unknown","unknown"),
             "columns":RESULTS, "matrix":matrix, "excluded":excluded, "timing":timing,
@@ -162,9 +184,34 @@ mod tests {
         assert_eq!(q["boolean_equal"], 57529);
         assert_eq!(q["opposite"], 19);
         assert_eq!(q["to_unknown"], 38108);
+        assert_eq!(q["unknown_after_true"], 71);
+        assert_eq!(q["unknown_after_false"], 38037);
+        assert_eq!(
+            q["true_answers"],
+            json!({
+                "before":1343,"after":1263,"kept":1257,"changed":86,"gained":6,
+                "destinations":[{"state":"false","count":13},{"state":"unknown","count":71},
+                                {"state":"not evaluated","count":2}]
+            })
+        );
         assert_eq!(q["to_not_evaluated"], 355);
         assert_eq!(q["same_unknown"], 28);
         assert_eq!(q["matrix"][state("true")]["cells"][state("unknown")], 71);
         assert_eq!(q["matrix"][state("unknown")]["cells"][state("false")], 139);
+    }
+
+    #[test]
+    fn gains_and_unpaired_rows_do_not_cancel_changed_answers() {
+        let mut q = AnswerQuality::default();
+        for source in ["false", "unknown", "error"] {
+            q.record(source, "true");
+        }
+        q.exclude("missing", 127, 0);
+        assert_eq!(
+            q.summary()["true_answers"],
+            json!({
+                "before":0,"after":3,"kept":0,"changed":0,"gained":3,"destinations":[]
+            })
+        );
     }
 }

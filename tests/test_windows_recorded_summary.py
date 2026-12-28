@@ -175,6 +175,11 @@ class RecordedWindowsTests(unittest.TestCase):
         self.assertEqual(q["equal"] + q["changed"], q["matched"])
         self.assertEqual(q["opposite"], 9)
         self.assertEqual(q["to_unknown"], 12)
+        self.assertEqual((q["unknown_after_true"], q["unknown_after_false"]), (3, 9))
+        self.assertEqual(q["true_answers"], {
+            "before": 21, "after": 96, "kept": 1, "changed": 20, "gained": 95,
+            "destinations": [{"state": state, "count": i} for i, state in enumerate(STATES[1:], 2)],
+        })
         self.assertEqual(q["same_unknown"], 15)
         self.assertFalse(q["excluded"])
         self.assertNotIn("private", json.dumps(q))
@@ -196,6 +201,22 @@ class RecordedWindowsTests(unittest.TestCase):
         self.assertEqual((q["boolean_equal"], q["opposite"]), (57529, 19))
         self.assertEqual((q["to_unknown"], q["same_unknown"], q["to_not_evaluated"]), (38108, 28, 355))
         self.assertEqual(sum(q["matrix"][0]["cells"][1:]), 86)
+        self.assertEqual((q["unknown_after_true"], q["unknown_after_false"]), (71, 38037))
+        self.assertEqual(q["true_answers"], {
+            "before": 1343, "after": 1263, "kept": 1257, "changed": 86, "gained": 6,
+            "destinations": [{"state": "false", "count": 13}, {"state": "unknown", "count": 71},
+                             {"state": "not evaluated", "count": 2}],
+        })
+
+    def test_new_true_answers_are_not_subtracted_from_changes_in_the_other_direction(self):
+        counts = AnswerQuality()
+        counts.record("false", "true")
+        counts.record("unknown", "true")
+        counts.record("error", "true")
+        counts.exclude("missing", 127, 0)
+        self.assertEqual(counts.summary()["true_answers"], {
+            "before": 0, "after": 3, "kept": 0, "changed": 0, "gained": 3, "destinations": [],
+        })
 
     def test_invalid_duplicate_missing_and_conflict_counts_are_disjoint(self):
         a = row("alpha", 1, "true")

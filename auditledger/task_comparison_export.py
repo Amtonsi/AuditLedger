@@ -139,12 +139,25 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
             start = len(story)
             story.append(paragraph("Как изменились ответы"))
             if quality["matched"]:
+                detail = ""
+                if quality["to_unknown"] and "unknown_after_true" in quality:
+                    detail = (f" Переходов в unknown из true — {quality['unknown_after_true']}, "
+                              f"из false — {quality['unknown_after_false']}.")
                 story.append(paragraph(
                     f"Совпало {quality['equal']} из {quality['matched']} пар. Одинаковые true или false — "
                     f"{quality['boolean_equal']}. В обоих запусках unknown — {quality['same_unknown']}. "
                     f"Противоположных ответов — {quality['opposite']}. После true или false стало "
-                    f"unknown — {quality['to_unknown']}, not evaluated — {quality['to_not_evaluated']}."
+                    f"unknown — {quality['to_unknown']}, not evaluated — {quality['to_not_evaluated']}.{detail}"
                 ))
+                summary = quality.get("true_answers")
+                if summary and (summary["before"] or summary["after"]):
+                    destinations = ", ".join(f"{d['state']} — {d['count']}" for d in summary["destinations"])
+                    suffix = f" ({destinations})" if destinations else ""
+                    story.append(paragraph(
+                        f"Ответы true в сопоставленных парах. В раннем запуске — {summary['before']}, "
+                        f"в позднем — {summary['after']}. Сохранили true — {summary['kept']}, "
+                        f"перешли в true — {summary['gained']}. Переходов из true — {summary['changed']}{suffix}."
+                    ))
                 story.append(paragraph("Число пар по всем профилям. Строка — ранний запуск, столбец — поздний."))
                 story.append(table(
                     ("Ранее / позже", *quality["columns"]),

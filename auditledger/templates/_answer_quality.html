@@ -8,7 +8,16 @@
 <p>Противоположных ответов — <strong>{{ q.opposite }}</strong>.
   Вместо <code>true</code> или <code>false</code> стало
   <code>unknown</code> в <strong>{{ q.to_unknown }}</strong> парах,
-  <code>not evaluated</code> в <strong>{{ q.to_not_evaluated }}</strong> парах.</p>
+  <code>not evaluated</code> в <strong>{{ q.to_not_evaluated }}</strong> парах.
+  {% if q.to_unknown and q.unknown_after_true is defined %}
+  Переходов в unknown из true — {{ q.unknown_after_true }}, из false — {{ q.unknown_after_false }}.
+  {% endif %}</p>
+{% set t = q.true_answers %}
+{% if t and (t.before or t.after) %}
+<p>Ответы true в сопоставленных парах. В раннем запуске — {{ t.before }}, в позднем — {{ t.after }}.
+  Сохранили true — {{ t.kept }}, перешли в true — {{ t.gained }}.
+  <strong>Переходов из true — {{ t.changed }}</strong>{% if t.destinations %} ({% for item in t.destinations %}{{ item.state }} — {{ item.count }}{% if not loop.last %}, {% endif %}{% endfor %}){% endif %}.</p>
+{% endif %}
 <div class="scroll" role="region" aria-labelledby="answer-quality" tabindex="0">
   <table class="coverage-table">
     <caption>Число пар по всем профилям. Строка — ранний запуск, столбец — поздний.</caption>

@@ -71,6 +71,13 @@ class AnswerQuality:
         decisions = ("true", "false")
         equal = sum(pairs[key, key] for key in STATES)
         opposite = pairs["true", "false"] + pairs["false", "true"]
+        # Keep the directions separate. A new true in a different pair must not
+        # cancel a true that became false or unknown.
+        kept = pairs["true", "true"]
+        destinations = [{"state": key, "count": pairs["true", key]}
+                        for key in STATES if key != "true" and pairs["true", key]]
+        changed = sum(row["count"] for row in destinations)
+        gained = sum(pairs[key, "true"] for key in STATES if key != "true")
         return {
             "matched": matched,
             "equal": equal,
@@ -78,6 +85,12 @@ class AnswerQuality:
             "boolean_equal": sum(pairs[key, key] for key in decisions),
             "opposite": opposite,
             "to_unknown": sum(pairs[key, "unknown"] for key in decisions),
+            "unknown_after_true": pairs["true", "unknown"],
+            "unknown_after_false": pairs["false", "unknown"],
+            "true_answers": {
+                "before": kept + changed, "after": kept + gained, "kept": kept,
+                "changed": changed, "gained": gained, "destinations": destinations,
+            },
             "to_not_evaluated": sum(pairs[key, "not evaluated"] for key in decisions),
             "same_unknown": pairs["unknown", "unknown"],
             "columns": list(STATES),

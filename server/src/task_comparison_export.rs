@@ -120,11 +120,43 @@ fn quality_items(items: &mut Vec<TextPdfItem>, quality: &Value) {
     };
     items.push(TextPdfItem::Section("Как изменились ответы".into()));
     if matched > 0 {
+        let detail = if quality["to_unknown"].as_u64().unwrap_or_default() > 0
+            && quality["unknown_after_true"].is_u64()
+        {
+            format!(
+                " Переходов в unknown из true — {}, из false — {}.",
+                quality["unknown_after_true"], quality["unknown_after_false"]
+            )
+        } else {
+            String::new()
+        };
         items.push(TextPdfItem::Text(format!(
-            "Совпало {} из {matched} пар. Одинаковые true или false — {}. В обоих запусках unknown — {}. Противоположных ответов — {}. После true или false стало unknown — {}, not evaluated — {}.",
+            "Совпало {} из {matched} пар. Одинаковые true или false — {}. В обоих запусках unknown — {}. Противоположных ответов — {}. После true или false стало unknown — {}, not evaluated — {}.{detail}",
             quality["equal"], quality["boolean_equal"], quality["same_unknown"], quality["opposite"],
             quality["to_unknown"], quality["to_not_evaluated"],
         )));
+        let summary = &quality["true_answers"];
+        if ["before", "after"]
+            .iter()
+            .any(|k| summary[*k].as_u64().unwrap_or_default() > 0)
+        {
+            let destinations = summary["destinations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|d| format!("{} — {}", dash(&d["state"]), d["count"]))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let suffix = if destinations.is_empty() {
+                String::new()
+            } else {
+                format!(" ({destinations})")
+            };
+            items.push(TextPdfItem::Text(format!(
+                "Ответы true в сопоставленных парах. В раннем запуске — {}, в позднем — {}. Сохранили true — {}, перешли в true — {}. Переходов из true — {}{suffix}.",
+                summary["before"],summary["after"],summary["kept"],summary["gained"],summary["changed"]
+            )));
+        }
         items.push(TextPdfItem::Text(
             "Число пар по всем профилям. Строка — ранний запуск, столбец — поздний.".into(),
         ));
@@ -518,6 +550,82 @@ mod tests {
             payload: json!({}),
             result: json!({}),
         }
+    }
+
+    #[test]
+    fn directions_are_never_netted_in_the_export() {
+        let mut stats = crate::oval_compare::AnswerQuality::default();
+        let mut rows = Vec::new();
+        for (i, (a, b)) in [
+            ("true", "true"),
+            ("true", "unknown"),
+            ("true", "not evaluated"),
+            ("true", "false"),
+            ("false", "true"),
+            ("false", "unknown"),
+            ("false", "unknown"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let make = |answer: &str| {
+                json!({
+                    "evaluation":{"parts":[{"profile":"alpha", "rules_sha256":"a".repeat(64)}]},
+                    "results":[{"source_profile":"alpha","id":"oval:fixture:def:1","source_instance":"1",
+                                "version":"1","result":answer}]
+                })
+            };
+            rows.extend(crate::oval_compare::recorded_summary(
+                &format!("host-{i}"),
+                &make(a),
+                &make(b),
+                true,
+                &mut stats,
+            ));
+        }
+        let old = run("old", "Ранний");
+        let new = run("new", "Поздний");
+        let mut delta = json!({
+            "managed":true,"same_scope":true,"complete":true,"paired":7,"skipped":0,"nodes":[],
+            "findings":[],"oval":{},"windows_oval_comparison":rows,"windows_oval_quality":stats.summary()
+        });
+        let html = String::from_utf8(render(&delta, &old, &new, "html").unwrap().0).unwrap();
+        let items = pdf_items(&context(&delta, &old, &new).unwrap());
+        let text = items
+            .iter()
+            .filter_map(|v| match v {
+                TextPdfItem::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        for view in [&html, &text] {
+            assert!(view.contains("Переходов в unknown из true — 1, из false — 2"));
+            assert!(view.contains("В раннем запуске — 4, в позднем — 2"));
+            assert!(view.contains("Сохранили true — 1, перешли в true — 1"));
+            assert!(view.contains("Переходов из true — 3"));
+            assert!(view.contains("(false — 1, unknown — 1, not evaluated — 1)"));
+        }
+        for k in [
+            "timing",
+            "true_answers",
+            "unknown_after_true",
+            "unknown_after_false",
+        ] {
+            delta["windows_oval_quality"]
+                .as_object_mut()
+                .unwrap()
+                .remove(k);
+        }
+        let legacy = String::from_utf8(render(&delta, &old, &new, "html").unwrap().0).unwrap();
+        assert!(!legacy.contains("Переходов в unknown из true"));
+        assert!(!legacy.contains("Переходов из true"));
+        assert!(
+            render(&delta, &old, &new, "pdf")
+                .unwrap()
+                .0
+                .starts_with(b"%PDF-")
+        );
     }
 
     #[test]

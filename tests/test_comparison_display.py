@@ -54,6 +54,42 @@ def pages(row, *, windows=None, unpaired=False, coverage=None):
 
 
 class ComparisonDisplayTests(unittest.TestCase):
+    def test_directions_and_unknown_origins_are_visible_without_netting(self):
+        from auditledger.answer_quality import AnswerQuality
+        stats = AnswerQuality()
+        for a, b in [("true", "true"), ("true", "unknown"), ("true", "not evaluated"),
+                     ("true", "false"), ("false", "true"), ("false", "unknown"), ("false", "unknown")]:
+            stats.record(a, b)
+        data = {"asset": "192.0.2.15", "profile": "alpha", "before": 7, "after": 7, "matched": 7,
+                "changed": 6, "opposite": 2, "unresolved": 4, "unpaired_before": 0, "unpaired_after": 0}
+        outputs, _ = pages(comparison_row("alpha", "1"), windows=[data],
+                           coverage={"windows_oval_quality": stats.summary()})
+        for name in ("task", "html", "pdf_text"):
+            with self.subTest(view=name):
+                text = outputs[name]
+                self.assertIn("Переходов в unknown из true — 1, из false — 2", text)
+                self.assertIn("В раннем запуске — 4, в позднем — 2", text)
+                self.assertIn("Сохранили true — 1, перешли в true — 1", text)
+                self.assertIn("Переходов из true — 3", text)
+                self.assertIn("(false — 1, unknown — 1, not evaluated — 1)", text)
+
+    def test_previous_summary_without_timing_or_direction_keys_still_exports(self):
+        from auditledger.answer_quality import AnswerQuality
+        stats = AnswerQuality()
+        stats.record("false", "unknown")
+        old = stats.summary()
+        for k in ("timing", "true_answers", "unknown_after_true", "unknown_after_false"):
+            del old[k]
+        data = {"asset": "192.0.2.15", "profile": "alpha", "before": 1, "after": 1, "matched": 1,
+                "changed": 1, "opposite": 0, "unresolved": 1, "unpaired_before": 0, "unpaired_after": 0}
+        outputs, pdf = pages(comparison_row("alpha", "1"), windows=[data],
+                             coverage={"windows_oval_quality": old})
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        for name in ("task", "html", "pdf_text"):
+            self.assertNotIn("Переходов из true", outputs[name])
+            self.assertNotIn("Когда собраны данные", outputs[name])
+            self.assertNotIn("Переходов в unknown из true", outputs[name])
+
     def test_export_run_times_use_utc_across_midnight_and_preserve_input_offsets(self):
         old = {"id": "early", "name": "Старое задание",
                "created_at": datetime(2026, 12, 2, 0, 0, 1, 123456, tzinfo=timezone(timedelta(hours=8)))}
