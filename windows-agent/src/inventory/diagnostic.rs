@@ -331,7 +331,7 @@ where
         let inventory = collect(options.deep_local_inventory)?;
         let json = serde_json::to_vec_pretty(&inventory)
             .map_err(|_| "failed to encode inventory".to_string())?;
-        std::fs::write(&options.output, json)
+        crate::write_local_output(&options.output, &json)
             .map_err(|_| "failed to write inventory output".to_string())
     })
 }

@@ -106,7 +106,8 @@ fn inventory_once(arguments: &[String]) -> Result<(), String> {
         auditledger_windows_agent::inventory::basic::collect_once(deep_local_inventory)?;
     let json = serde_json::to_vec_pretty(&inventory)
         .map_err(|_| "failed to encode inventory".to_string())?;
-    std::fs::write(&arguments[2], json).map_err(|_| "failed to write inventory output".to_string())
+    auditledger_windows_agent::write_local_output(std::path::Path::new(&arguments[2]), &json)
+        .map_err(|_| "failed to write inventory output".to_string())
 }
 
 fn full_inventory_once(arguments: &[String]) -> Result<(), String> {

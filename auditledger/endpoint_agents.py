@@ -281,6 +281,7 @@ def accept(agent, request_id, data, *, channel="https"):
                 datetime.now(timezone.utc) + timedelta(minutes=2)
             ):
                 raise CatalogError("Время сбора не согласуется с запросом агента.")
+            snapshot_storage.validate_report(report)
             report["agent_channel"] = channel
             digest = sha256(canonical(report))
             key = snapshot_storage.load_key()

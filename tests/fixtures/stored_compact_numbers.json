@@ -1,0 +1,11 @@
+{
+  "canonical": "{\"label\":\"\\u041f\\u0440\\u0438\\u043c\\u0435\\u0440 \\u007f\",\"numbers\":[5.960464477539062e-7,0.00001,1e-6,1e+16,-0.0,18446744073709551615]}",
+  "stored": {
+    "_at_rest": "aes-256-gcm-v1",
+    "data": [
+      "ViPuDuSZNcfuwkBuZ+yE/U/tzLixLf3R/4FwFBUpWsoBDv585wr5diwgqH+iT5OvDSzpikefgl+Xe46Acr9kJ/f94YSNkYR/ec4d4qQjPZb/dBx4hKs28qUo2u7DT60cGW+zM0hG3Wk1CrkQSOgsVrx13gVUB1CS56+Kcyc2PQ=="
+    ],
+    "encoding": "zlib-v1",
+    "nonce": "NDQ0NDQ0NDQ0NDQ0"
+  }
+}

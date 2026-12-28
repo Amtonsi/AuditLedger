@@ -1633,6 +1633,11 @@ def snapshot_list_rows(rows):
 
 
 def store_batch(db, operation, result, batch, catalog=None, topology=None, bdu_cards=(), *, origin=None):
+    # Reject a malformed envelope before mutating outcomes or inserting any member of the batch.
+    batch = tuple(batch)
+    for _, report, _ in batch:
+        if report is not None:
+            snapshot_storage.validate_report(report)
     storage_key = snapshot_storage.load_key()
     fallback = {}
     for outcome, report, profile in batch:

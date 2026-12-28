@@ -46,7 +46,17 @@ pub(crate) struct Snapshot {
     captured_at: String,
     os_release: String,
     architecture: String,
+    #[serde(deserialize_with = "unique_facts")]
     facts: BTreeMap<String, Fact>,
+}
+
+// Ordinary map deserialization overwrites an earlier field with the same
+// decoded name. Check the raw object before constructing either input form.
+fn unique_facts<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<String, Fact>, D::Error> {
+    let value = crate::applicability::StrictJson::deserialize(deserializer)?.0;
+    serde_json::from_value(value).map_err(serde::de::Error::custom)
 }
 
 #[derive(Deserialize)]
@@ -136,4 +146,44 @@ fn machine_label(value: &str, max: usize, symbols: &[u8]) -> bool {
 
 fn invalid(message: &str) -> AuthError {
     AuthError::InvalidInput(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn example(fields: &str) -> String {
+        format!(
+            r#"{{"schema_version":1,"platform":"windows","collector":"synthetic-test/1",
+                "captured_at":"2000-01-01T12:00:00Z","os_release":"Sample",
+                "architecture":"example","facts":{{{fields}}}}}"#
+        )
+    }
+
+    #[test]
+    fn file_and_wrapped_json_do_not_overwrite_duplicate_names() {
+        for fields in [
+            r#""item":{"state":"error"},"item":{"state":"denied"}"#,
+            r#""item":{"state":"error"},"it\u0065m":{"state":"error"}"#,
+            r#""item":{"state":"error","state":"denied"}"#,
+        ] {
+            let file = example(fields);
+            assert!(serde_json::from_str::<Snapshot>(&file).is_err());
+            let wrapped = format!(r#"{{"asset_id":"example","snapshot":{file}}}"#);
+            assert!(serde_json::from_str::<RunInput>(&wrapped).is_err());
+        }
+    }
+
+    #[test]
+    fn distinct_plain_values_survive_decoding() {
+        let doc = example(
+            r#""one":{"state":"observed","value":false},"two":{"state":"observed","value":0}"#,
+        );
+        let parsed: Snapshot = serde_json::from_str(&doc).unwrap();
+        assert_eq!(parsed.facts.len(), 2);
+        assert_eq!(parsed.facts["one"].value, Some(Value::Bool(false)));
+        assert_eq!(parsed.facts["two"].value, Some(Value::from(0)));
+        let empty: Snapshot = serde_json::from_str(&example("")).unwrap();
+        assert!(empty.facts.is_empty());
+    }
 }

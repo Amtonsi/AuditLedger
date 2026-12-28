@@ -1881,8 +1881,17 @@ def asset_api(project_id: UUID, user: User, payload: AssetInput, csrf: CSRF = No
         return insert_asset(db, project_id, user["id"], payload)
 
 
+async def run_payload(request: Request, payload: RunInput) -> RunInput:
+    # FastAPI has decoded the model already. The cached body still contains duplicate names.
+    try:
+        RunInput.check_json_names(await request.body())
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
+    return payload
+
+
 @app.post("/api/v1/projects/{project_id}/runs", status_code=201)
-def run_api(project_id: UUID, user: User, payload: RunInput, csrf: CSRF = None):
+def run_api(project_id: UUID, user: User, payload: Annotated[RunInput, Depends(run_payload)], csrf: CSRF = None):
     auth.csrf_check(user, csrf)
     with connect() as db:
         auth.access(db, user, project_id, auth.WRITERS)

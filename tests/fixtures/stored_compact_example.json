@@ -1,0 +1,12 @@
+{
+  "_at_rest": "aes-256-gcm-v1",
+  "data": [
+    "qhOug2FqlfkSFGPny/Wu6vJ7AHzy0lCM",
+    "xJ2kaL3eAnL4tJ6llCStyQlncjGEwb47",
+    "PMT+B06Oyjnok3wHJu1yEhtptkx29kxc",
+    "ipiDwRIuwMGPBWRHBLkLugTHiMcgLk0k",
+    "sR3CrqmZVB6uubYzocuD"
+  ],
+  "encoding": "zlib-v1",
+  "nonce": "KioqKioqKioqKioq"
+}

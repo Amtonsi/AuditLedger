@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
+from pydantic import (
+    BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator, model_validator,
+)
 
 
 def canonical(value):
@@ -38,7 +40,38 @@ class Fact(StrictModel):
         return self
 
 
-class Snapshot(StrictModel):
+def _check_snapshot_names(pairs):
+    """Check decoded names separately for every object, before any dict can overwrite them."""
+    seen = set()
+    for name, _ in pairs:
+        if name in seen:
+            raise ValueError("Duplicate snapshot field")
+        seen.add(name)
+
+
+class _SnapshotInput(StrictModel):
+    @classmethod
+    def check_json_names(cls, json_data):
+        # Field validators see only the last occurrence of each key after JSON decoding.
+        try:
+            json.loads(json_data, object_pairs_hook=_check_snapshot_names)
+        except (ValueError, RecursionError) as error:
+            raise ValidationError.from_exception_data(
+                cls.__name__,
+                [{"type": "json_invalid", "loc": (), "input": None, "ctx": {"error": str(error)}}],
+                input_type="json",
+            ) from error
+
+    @classmethod
+    def model_validate_json(cls, json_data, **options):
+        if isinstance(json_data, bytearray):
+            json_data = bytes(json_data)
+        if isinstance(json_data, (str, bytes)):
+            cls.check_json_names(json_data)
+        return super().model_validate_json(json_data, **options)
+
+
+class Snapshot(_SnapshotInput):
     schema_version: Literal[1]
     platform: Literal["windows", "linux"]
     collector: Literal["auditledger-local/1", "synthetic-test/1"]
@@ -46,6 +79,13 @@ class Snapshot(StrictModel):
     os_release: str = Field(pattern=r"^[a-zA-Z0-9._ +()-]{1,100}$")
     architecture: str = Field(pattern=r"^[a-zA-Z0-9._-]{1,32}$")
     facts: dict[FactKey, Fact] = Field(max_length=5)
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def integer_version(cls, value):
+        if type(value) is not int:
+            raise ValueError("Snapshot version must be an integer")
+        return value
 
     @model_validator(mode="after")
     def check_facts(self):
@@ -69,7 +109,7 @@ class AssetInput(StrictModel):
     label: str = Field(min_length=1, max_length=120)
 
 
-class RunInput(StrictModel):
+class RunInput(_SnapshotInput):
     asset_id: UUID
     snapshot: Snapshot
     disabled: list[str] = Field(default_factory=list, max_length=20)

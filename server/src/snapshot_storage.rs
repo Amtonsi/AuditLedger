@@ -169,6 +169,20 @@ fn seal_with_nonce(
     Ok(envelope)
 }
 
+fn decompress_report(data: &[u8]) -> Result<Vec<u8>, AuthError> {
+    let mut canonical = Vec::new();
+    let mut decoder = ZlibDecoder::new(data);
+    decoder
+        .read_to_end(&mut canonical)
+        .map_err(|_| invalid_snapshot())?;
+    // A successful read can stop at the first stream and leave a suffix.
+    // total_in discounts decoder read-ahead, unlike the reader's position.
+    if decoder.total_in() != data.len() as u64 {
+        return Err(invalid_snapshot());
+    }
+    Ok(canonical)
+}
+
 fn open_with_key(
     stored: &Value,
     project: &str,
@@ -177,8 +191,7 @@ fn open_with_key(
     expected_digest: &str,
     key: Option<&[u8; 32]>,
 ) -> Result<Value, AuthError> {
-    let mut report = stored.clone();
-    if stored.get(MARKER).is_some() {
+    let report = if stored.get(MARKER).is_some() {
         if stored.get(MARKER).and_then(Value::as_str) != Some(SCHEME) {
             return Err(AuthError::InvalidInput(
                 "Версия шифрования снимка не поддерживается.".into(),
@@ -208,7 +221,10 @@ fn open_with_key(
                 "Не удалось проверить или расшифровать снимок.".into(),
             ));
         }
-        let encoding = stored.get("encoding").and_then(Value::as_str);
+        let encoding = stored
+            .get("encoding")
+            .map(|value| value.as_str().ok_or_else(invalid_snapshot))
+            .transpose()?;
         let data = match encoding {
             None => decode("data")?,
             Some(ENCODING) => {
@@ -219,9 +235,13 @@ fn open_with_key(
                     .ok_or_else(invalid_snapshot)?;
                 let mut data = Vec::new();
                 for chunk in chunks {
-                    let encoded = chunk.as_str().ok_or_else(invalid_snapshot)?;
-                    let decoded = STANDARD.decode(encoded).map_err(|_| invalid_snapshot())?;
-                    data.extend_from_slice(&decoded);
+                    let encoded = chunk
+                        .as_str()
+                        .filter(|text| !text.is_empty())
+                        .ok_or_else(invalid_snapshot)?;
+                    STANDARD
+                        .decode_vec(encoded, &mut data)
+                        .map_err(|_| invalid_snapshot())?;
                 }
                 data
             }
@@ -237,21 +257,24 @@ fn open_with_key(
                 },
             )
             .map_err(|_| invalid_snapshot())?;
+        drop(data);
         let canonical = if encoding == Some(ENCODING) {
-            let mut canonical = Vec::new();
-            ZlibDecoder::new(decrypted.as_slice())
-                .read_to_end(&mut canonical)
-                .map_err(|_| invalid_snapshot())?;
-            canonical
+            let uncompressed = decompress_report(&decrypted)?;
+            drop(decrypted);
+            uncompressed
         } else {
             decrypted
         };
-        report = serde_json::from_slice(&canonical).map_err(|_| invalid_snapshot())?;
+        serde_json::from_slice::<crate::applicability::StrictJson>(&canonical)
+            .map_err(|_| invalid_snapshot())?
+            .0
     } else if key.is_some() {
         return Err(AuthError::InvalidInput(
             "Снимок требует переноса в зашифрованное хранилище.".into(),
         ));
-    }
+    } else {
+        stored.clone()
+    };
     if !report.is_object() || canonical::digest(&report) != expected_digest {
         return Err(AuthError::InvalidInput(
             "Контрольная сумма сохранённого снимка не совпала.".into(),
@@ -267,6 +290,13 @@ pub(crate) fn seal(
     asset: &str,
     digest: &str,
 ) -> Result<Value, AuthError> {
+    // A successful plain write must never produce something the reader
+    // interprets as a storage envelope. The restriction is root-only.
+    if !report.is_object() || report.get(MARKER).is_some() {
+        return Err(AuthError::InvalidInput(
+            "Ожидается объект снимка без служебного поля _at_rest в корне.".into(),
+        ));
+    }
     if let Some(key) = load_key(false)? {
         let mut nonce = Zeroizing::new([0u8; 12]);
         getrandom::fill(nonce.as_mut()).map_err(|_| AuthError::Unavailable)?;
@@ -300,6 +330,124 @@ pub(crate) fn open(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compact_json_uses_one_complete_stream() {
+        for length in [0, 32_768, 32_769, 200_000] {
+            let input = canonical::encode(&json!({"label": "x".repeat(length)}));
+            let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+            encoder.write_all(&input).unwrap();
+            let data = encoder.finish().unwrap();
+            assert_eq!(decompress_report(&data).unwrap(), input);
+            assert!(
+                decompress_report(&data[..data.len() - 1]).is_err(),
+                "truncated"
+            );
+            assert!(
+                decompress_report(&[&data[..], b"suffix"].concat()).is_err(),
+                "trailing"
+            );
+            assert!(decompress_report(&data.repeat(2)).is_err(), "two streams");
+        }
+    }
+
+    #[test]
+    fn invalid_top_level_fields_fail_before_storage() {
+        for report in [
+            json!(null),
+            json!([]),
+            json!(false),
+            json!({"_at_rest":null}),
+            json!({"_at_rest":"sample"}),
+        ] {
+            assert!(matches!(
+                seal(&report, "example", "job", "sample", "digest"),
+                Err(AuthError::InvalidInput(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn compact_storage_example_for_both_readers() {
+        let _guard = crate::test_env::ENVIRONMENT.lock().unwrap();
+        let mut restore = crate::test_env::EnvRestore::new();
+        restore.set("AUDIT_TEST_SNAPSHOT_JSONB_STRING_BYTES", "32");
+        let key = [21u8; 32];
+        let nonce = [42u8; 12];
+        let report = json!({
+            "label":"Пример 📦",
+            "items":[false, 0, null, "", {"_at_rest":"nested"}]
+        });
+        let digest = canonical::digest(&report);
+        let stored =
+            seal_with_nonce(&report, "example", "job", "sample", &digest, &key, nonce).unwrap();
+        assert!(stored["data"].as_array().unwrap().len() > 1);
+        assert_eq!(
+            open_with_key(&stored, "example", "job", "sample", &digest, Some(&key)).unwrap(),
+            report
+        );
+        // Pin one existing file without depending on a particular compressor's byte output.
+        let example: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/stored_compact_example.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            open_with_key(&example, "example", "job", "sample", &digest, Some(&key)).unwrap(),
+            report
+        );
+        let mut extra = example;
+        extra["data"].as_array_mut().unwrap().insert(0, json!(""));
+        assert!(open_with_key(&extra, "example", "job", "sample", &digest, Some(&key)).is_err());
+    }
+
+    #[test]
+    fn compact_numeric_example_agrees_with_both_readers() {
+        let report = json!({
+            "label": "Пример \u{7f}",
+            "numbers": [5.960464477539062e-7, 1.0e-5, 1.0e-6, 1.0e16, -0.0, u64::MAX]
+        });
+        let canonical = canonical::encode(&report);
+        let digest = canonical::digest(&report);
+        let key = [53u8; 32];
+        let stored = seal_with_nonce(
+            &report, "example", "job", "sample", &digest, &key, [52u8; 12],
+        )
+        .unwrap();
+        let example: Value = serde_json::from_str(include_str!(
+            "../../tests/fixtures/stored_compact_numbers.json"
+        ))
+        .unwrap();
+        assert_eq!(canonical, example["canonical"].as_str().unwrap().as_bytes());
+        assert_eq!(
+            open_with_key(
+                &example["stored"],
+                "example",
+                "job",
+                "sample",
+                &digest,
+                Some(&key)
+            )
+            .unwrap(),
+            report
+        );
+        assert_eq!(
+            open_with_key(&stored, "example", "job", "sample", &digest, Some(&key)).unwrap(),
+            report
+        );
+    }
+
+    #[test]
+    fn legacy_representation_has_no_encoding_field() {
+        let key = [26u8; 32];
+        let report = json!({"example": "plain"});
+        let digest = canonical::digest(&report);
+        let mut old =
+            legacy_seal_with_nonce(&report, "sample", "job", "entry", &digest, &key, [19u8; 12]);
+        for unsupported in [json!(null), json!(false), json!(0), json!("other")] {
+            old["encoding"] = unsupported;
+            assert!(open_with_key(&old, "sample", "job", "entry", &digest, Some(&key)).is_err());
+        }
+    }
 
     #[test]
     fn timestamp_parts_preserve_exact_instant_across_second_boundaries() {
