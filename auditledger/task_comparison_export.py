@@ -1,5 +1,6 @@
 """Формирует сравнение двух сохранённых запусков с исходными материалами."""
 
+from datetime import timezone
 from html import escape
 from io import BytesIO
 
@@ -13,6 +14,14 @@ from . import coverage, managed_inventory, oval_compare, report_theme
 from .oval_export import pdf_font
 
 
+def _export_run(run):
+    """Use the same instant as the native UTC server, never infer a missing zone."""
+    created = run["created_at"]
+    if created.utcoffset() is None:
+        return run
+    return {**run, "created_at": created.astimezone(timezone.utc)}
+
+
 def context(delta, older, newer):
     collected = {key: value[1] for key, value in coverage.STATUSES.items()}
     if delta.get("managed"):
@@ -23,7 +32,7 @@ def context(delta, older, newer):
             evidence = row.get(side + "_provenance")
             if evidence:
                 sources[evidence["id"]] = evidence
-    return {"delta": delta, "older": older, "newer": newer, "sources": list(sources.values()),
+    return {"delta": delta, "older": _export_run(older), "newer": _export_run(newer), "sources": list(sources.values()),
             "statuses": oval_compare.LABELS, "coverage_labels": collected,
             "empty_findings": ("Вывод об отсутствии изменений сделать нельзя." if delta.get("windows_audit_incomplete") else
                                "В сопоставленных данных изменений находок не обнаружено." if delta["paired"] else
@@ -64,9 +73,10 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
             ]))
         return result
 
-    story = [paragraph("Сравнение запусков", title)]
+    story = [paragraph("Сравнение запусков AuditLedger", title)]
     for name, run in (("Ранний запуск", older), ("Поздний запуск", newer)):
-        story.append(paragraph(f"{name} · {run['name']} · {run['created_at'].isoformat(timespec='seconds')} · {run['id']}"))
+        story.append(paragraph(f"{name} · {run['name']}"))
+        story.append(paragraph(f"{run['created_at'].isoformat(timespec='seconds')} · {run['id']}"))
     if delta["paired"] or delta["findings"]:
         story.append(paragraph(" · ".join(f"{statuses[key][1]} {delta['oval'].get(key, 0)}"
                                          for key in ("introduced", "resolved", "inconclusive", "persistent"))))

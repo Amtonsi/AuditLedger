@@ -229,7 +229,7 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
     {
         let created_at = timestamp_seconds(&run["created_at"]);
         items.push(TextPdfItem::Text(format!(
-            "{label} · {} · {} · {}",
+            "{label} · {}\n{} · {}",
             run["name"].as_str().unwrap_or(""),
             created_at,
             run["id"].as_str().unwrap_or("")
@@ -739,6 +739,9 @@ mod tests {
             "{first_text}"
         );
         assert!(!first_text.contains("123456"), "{first_text}");
+        assert!(first_text.contains("\n2026-12-17T03:04:05+00:00 · old"));
+        let html = String::from_utf8(render(&delta, &older, &newer, "html").unwrap().0).unwrap();
+        assert!(html.contains("2026-12-17T03:04:05Z"));
         let tables = items
             .iter()
             .filter_map(|item| match item {

@@ -26,8 +26,11 @@
 </style>
 <main>
   <header><h1>Сравнение запусков</h1>
-    <p>Ранний запуск · {{ older.name }} · <time>{{ older.created_at.isoformat(timespec='seconds') }}</time> · <code>{{ older.id }}</code></p>
-    <p>Поздний запуск · {{ newer.name }} · <time>{{ newer.created_at.isoformat(timespec='seconds') }}</time> · <code>{{ newer.id }}</code></p>
+    {% for label, run in [('Ранний запуск', older), ('Поздний запуск', newer)] %}
+    {% set stamp = run.created_at.isoformat(timespec='seconds') | replace('+00:00', 'Z') %}
+    <p><strong>{{ label }}</strong> · {{ run.name }}<br>
+      <time datetime="{{ stamp }}">{{ stamp }}</time> · <code>{{ run.id }}</code></p>
+    {% endfor %}
   </header>
   {% if delta.paired or delta.findings %}<dl class="metrics">
     {% for key in ('introduced', 'resolved', 'inconclusive', 'persistent') %}<div><dt>{{ statuses[key][1] }}</dt><dd>{{ delta.oval.get(key, 0) }}</dd></div>{% endfor %}

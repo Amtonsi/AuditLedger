@@ -1,5 +1,5 @@
 """Comparison pages and exports must identify the original OVAL instance."""
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 import unittest
 from unittest.mock import patch
@@ -54,6 +54,28 @@ def pages(row, *, windows=None, unpaired=False, coverage=None):
 
 
 class ComparisonDisplayTests(unittest.TestCase):
+    def test_export_run_times_use_utc_across_midnight_and_preserve_input_offsets(self):
+        old = {"id": "early", "name": "Старое задание",
+               "created_at": datetime(2026, 12, 2, 0, 0, 1, 123456, tzinfo=timezone(timedelta(hours=8)))}
+        new = {"id": "later", "name": "Новое задание",
+               "created_at": datetime(2026, 12, 1, 13, 30, 2, tzinfo=timezone(timedelta(hours=-3, minutes=-30)))}
+        delta = {"managed": True, "paired": 0, "findings": [], "oval": {}, "nodes": [],
+                 "same_scope": True, "complete": True, "skipped": 0, "finding_count": 0}
+        html = task_comparison_export.render(delta, old, new, "html")
+        with patch.object(task_comparison_export, "Paragraph", wraps=Paragraph) as paragraph:
+            pdf = task_comparison_export.render(delta, old, new, "pdf")
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        values = [call.args[0] for call in paragraph.call_args_list]
+        self.assertIn("2026-12-01T16:00:01Z", html)
+        self.assertIn("2026-12-01T17:00:02Z", html)
+        self.assertIn("2026-12-01T16:00:01+00:00 · early", values)
+        self.assertIn("2026-12-01T17:00:02+00:00 · later", values)
+        self.assertNotIn("123456", html)
+        self.assertEqual(old["created_at"].utcoffset(), timedelta(hours=8))
+        self.assertEqual(new["created_at"].utcoffset(), timedelta(hours=-3, minutes=-30))
+        naive = dict(old, created_at=datetime(2026, 12, 2, 0, 0, 1))
+        self.assertIsNone(task_comparison_export.context(delta, naive, new)["older"]["created_at"].tzinfo)
+
     def test_unreadable_metadata_keeps_the_warning_even_without_any_rows(self):
         outputs, pdf = pages(comparison_row("alpha", "1"), windows=[], coverage={
             "findings": [], "finding_count": 0, "windows_audit_incomplete": {"before": 2, "after": 1},
