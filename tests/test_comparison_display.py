@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 from jinja2 import Environment, PackageLoader, select_autoescape
-from reportlab.platypus import Paragraph
+from reportlab.platypus import LongTable, Paragraph
 
 from auditledger import oval, oval_compare, task_compare, task_comparison_export
 
@@ -54,6 +54,29 @@ def pages(row, *, windows=None, unpaired=False, coverage=None):
 
 
 class ComparisonDisplayTests(unittest.TestCase):
+    def test_short_profile_rows_stay_on_one_page_with_one_header_per_page(self):
+        # A row with a valid 63-character profile always fits on a fresh page.
+        # An in-row split can otherwise repeat the header in the previous page's tail.
+        seen = []
+
+        class ObservedTable(LongTable):
+            def drawOn(table, canvas, *args, **kwargs):
+                if table._ncols == 5:
+                    seen.append((canvas.getPageNumber(), table._nrows - 1))
+                return super().drawOn(canvas, *args, **kwargs)
+
+        sample = {"asset": "192.0.2.233", "before": 1, "after": 1, "matched": 1,
+                  "changed": 0, "opposite": 0, "unresolved": 0, "unpaired_before": 0,
+                  "unpaired_after": 0}
+        rows = [dict(sample, profile=f"z{i:04d}x-" + ("m" if i % 3 else "i") * 54 + "-e")
+                for i in range(153)]
+        with patch.object(task_comparison_export, "LongTable", ObservedTable):
+            _, pdf = pages(comparison_row("alpha", "1"), windows=rows)
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        self.assertGreater(len(seen), 2)
+        self.assertEqual(len(seen), len({page for page, _ in seen}))
+        self.assertEqual(sum(count for _, count in seen), len(rows))
+
     def test_export_labels_source_order_and_received_times_without_mutating_reports(self):
         stamp = "2026-12-01T09:00:00Z"
 

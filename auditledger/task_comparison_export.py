@@ -73,10 +73,10 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
     def paragraph(value, style=body):
         return Paragraph(escape(str(value)), style)
 
-    def table(columns, rows, widths, *, compact=False):
+    def table(columns, rows, widths, *, compact=False, whole_rows=False):
         parts = [[paragraph(key, header) for key in columns]]
         parts.extend([paragraph(value) for value in row] for row in rows)
-        result = LongTable(parts, colWidths=widths, repeatRows=1, splitInRow=1)
+        result = LongTable(parts, colWidths=widths, repeatRows=1, splitInRow=0 if whole_rows else 1)
         result.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), report_theme.GRAPHITE),
             ("LINEBELOW", (0, 0), (-1, 0), 1, report_theme.GOLD),
@@ -216,7 +216,9 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
               f"{row['matched']} · Иной ответ · {row['unresolved']}",
               f"{row['changed']} · true ↔ false · {row['opposite']}",
               f"{row['unpaired_before']} → {row['unpaired_after']}") for row in comparisons],
-            (124, 82, 104, 104, 82)))
+            # A profile row only contains a host, a bounded profile and counters.
+            # Let it move to the next page. Free-form findings may still span pages.
+            (124, 82, 104, 104, 82), whole_rows=True))
         story.append(paragraph("«Иной ответ» означает, что хотя бы один результат в паре отличается от true и false. "
                                "Такие пары тоже могут измениться. Без пары остаются в том числе несовместимые "
                                "и неоднозначные записи."))
