@@ -82,6 +82,17 @@ def build_linux(staging, output, server):
     output.chmod(0o755)
 
 
+def package_metadata(platform):
+    # Windows has its own crate and release cycle. Linux follows the server.
+    component, suffix = {
+        "windows": ("windows-agent", "Windows-Setup.exe"),
+        "linux": ("server", "Linux-Setup.run"),
+    }[platform]
+    with (ROOT / component / "Cargo.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["package"]["version"]
+    return version, f"AuditLedger-Agent-{version}-{suffix}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=lambda value: Path(value).resolve())
@@ -90,22 +101,20 @@ def main():
     parser.add_argument("--platform", choices=("all", "windows", "linux"), default="all")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    version = tomllib.loads((ROOT / "server" / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-    windows = f"AuditLedger-Agent-{version}-Windows-Setup.exe"
-    linux = f"AuditLedger-Agent-{version}-Linux-Setup.run"
     guide = "AuditLedger-Agent-Guide.md"
     platforms = ("windows", "linux") if args.platform == "all" else (args.platform,)
-    names = tuple({"windows": windows, "linux": linux}[platform] for platform in platforms) + (guide,)
+    packages = {platform: package_metadata(platform) for platform in platforms}
+    names = tuple(name for _, name in packages.values()) + (guide,)
     if any((args.output / name).exists() for name in (*names, "SHA256SUMS.txt")):
         parser.error("Choose an output directory without previously built agent installers.")
 
     with TemporaryDirectory(prefix="auditledger-agents-") as temp:
         root = Path(temp)
-        for platform in platforms:
+        for platform, (version, name) in packages.items():
             if platform == "windows":
-                build_windows(root / "windows", root / windows, version, args.nsis, args.server)
+                build_windows(root / "windows", root / name, version, args.nsis, args.server)
             else:
-                build_linux(root / "linux", root / linux, args.server)
+                build_linux(root / "linux", root / name, args.server)
         (root / guide).write_bytes((HERE / "README.md").read_bytes())
         checksums = []
         for name in names:
@@ -113,8 +122,8 @@ def main():
             checksums.append(f"{sha256(contents).hexdigest()}  {name}\n")
             with (args.output / name).open("xb") as artifact:
                 artifact.write(contents)
-        if "linux" in platforms:
-            (args.output / linux).chmod(0o755)
+        if "linux" in packages:
+            (args.output / packages["linux"][1]).chmod(0o755)
         with (args.output / "SHA256SUMS.txt").open("x", encoding="ascii", newline="\n") as hashes:
             hashes.writelines(checksums)
     for name in names:

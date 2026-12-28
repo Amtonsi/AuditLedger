@@ -44,6 +44,85 @@ impl Drop for Sandbox {
 const BEFORE: &[u8] = br#"{"rows":[{"id":"A"}]}"#;
 const AFTER: &[u8] = br#"{"rows":[]}"#;
 
+fn synthetic_snapshot(id: &str, repeat: usize) -> serde_json::Value {
+    serde_json::json!({
+        "collector": "synthetic-test/1",
+        "version": env!("CARGO_PKG_VERSION"),
+        "id": id,
+        "captured_at": "2001-01-01T00:00:00.123456789Z",
+        "rows": [
+            {"label": "Сводка 📦\r\n\"пример\"".repeat(repeat)},
+            {"values": [false, true, null, 0, "", [], {}, u64::MAX, 1.0e-6]}
+        ]
+    })
+}
+
+#[test]
+fn synthetic_snapshots_round_trip_exact_bytes_and_json_types() {
+    let dir = Sandbox::new();
+    let path = dir.file();
+    for (id, repeat) in [("large", 65_536), ("short", 0), ("next", 3)] {
+        let snapshot = synthetic_snapshot(id, repeat);
+        let encoded = serde_json::to_vec_pretty(&snapshot).unwrap();
+        if id == "large" {
+            assert!(encoded.len() > 1024 * 1024);
+        }
+        write_local_output(&path, &encoded).unwrap();
+        let saved = fs::read(&path).unwrap();
+        assert_eq!(saved.len(), encoded.len());
+        assert!(saved == encoded, "snapshot bytes changed: {id}");
+        let decoded: serde_json::Value = serde_json::from_slice(&saved).unwrap();
+        assert!(decoded == snapshot, "snapshot values changed: {id}");
+        assert_eq!(dir.count(), 1);
+    }
+}
+
+#[test]
+fn reader_sees_previous_snapshot_until_complete_replacement() {
+    let dir = Sandbox::new();
+    let path = dir.file();
+    let old = serde_json::to_vec_pretty(&synthetic_snapshot("old", 1)).unwrap();
+    let new = serde_json::to_vec_pretty(&synthetic_snapshot("new", 64)).unwrap();
+    write_local_output(&path, &old).unwrap();
+    replace_with(&path, |file| {
+        let (first, last) = new.split_at(new.len() / 2);
+        file.write_all(first)?;
+        assert_eq!(fs::read(&path)?, old);
+        file.write_all(last)?;
+        assert_eq!(fs::read(&path)?, old);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), new);
+    assert_eq!(dir.count(), 1);
+}
+
+#[test]
+fn interrupted_snapshot_can_be_retried_without_publishing_a_partial_file() {
+    let dir = Sandbox::new();
+    let path = dir.file();
+    let old = serde_json::to_vec_pretty(&synthetic_snapshot("old", 2)).unwrap();
+    let new = serde_json::to_vec_pretty(&synthetic_snapshot("new", 512)).unwrap();
+    write_local_output(&path, &old).unwrap();
+    let inside_utf8 = new.iter().position(|b| !b.is_ascii()).unwrap() + 1;
+    for offset in [0, inside_utf8, new.len() / 2, new.len() - 1, new.len()] {
+        let failure = replace_with(&path, |file| {
+            file.write_all(&new[..offset])?;
+            Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "test interruption",
+            ))
+        })
+        .unwrap_err();
+        assert_eq!(failure.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(fs::read(&path).unwrap(), old);
+        assert_eq!(dir.count(), 1);
+    }
+    write_local_output(&path, &new).unwrap();
+    assert!(fs::read(&path).unwrap() == new);
+    assert_eq!(dir.count(), 1);
+}
+
 #[cfg(windows)]
 #[test]
 fn stream_paths_cannot_replace_existing_bytes() {
