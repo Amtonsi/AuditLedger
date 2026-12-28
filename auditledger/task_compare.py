@@ -6,6 +6,7 @@ from uuid import UUID
 
 from . import node_sources, oval, oval_compare, snapshot_storage, windows_audit
 from .answer_quality import AnswerQuality
+from .snapshot_time import instant_key
 from .sources.base import CatalogError
 from .topology import address_key
 
@@ -239,6 +240,22 @@ def _damaged_audit(report):
     return False
 
 
+def _source_time_kind(snapshot):
+    """Label a saved source without changing its original comparison timestamp."""
+    if snapshot["platform"] != "windows":
+        return "recorded"
+    report = snapshot["report"]
+    stamp = report.get("facts_captured_at")
+    if stamp in (None, "") and "facts_time_source" not in report:
+        return "recorded"
+    instant = instant_key(stamp)
+    if not instant or len(instant[1]) > 9:
+        return "unverified"
+    if report.get("facts_time_source") == "received":
+        return "received"
+    return "observed" if _observation_stamp(report) else "unverified"
+
+
 def provenance(snapshot):
     if snapshot is None:
         return None
@@ -246,6 +263,7 @@ def provenance(snapshot):
     oval = report.get("linux_oval") or {}
     fallback = report.get("linux_cpe") or {}
     return {"id": str(snapshot["id"]), "sha256": snapshot.get("sha256"),
+            "time_kind": _source_time_kind(snapshot),
             "captured_at": report.get("facts_captured_at") or snapshot.get("captured_at"),
             "origin_id": str(snapshot["origin_snapshot_id"]) if snapshot.get("origin_snapshot_id") else None,
             "revisions": catalog_fingerprint(report) if snapshot["platform"] == "windows" else

@@ -22,16 +22,33 @@ def _export_run(run):
     return {**run, "created_at": created.astimezone(timezone.utc)}
 
 
+def _source(evidence, side):
+    kind = evidence.get("time_kind", "recorded")
+    label = {"observed": "Время сбора", "received": "Снимок принят",
+             "recorded": "Время в отчёте"}.get(kind)
+    stamp = evidence.get("captured_at")
+    if not label:
+        time_text = "Время сбора не подтверждено"
+    else:
+        time_text = f"{label} · {stamp}" if stamp else ""
+    return {**evidence, "source_side": side, "time_text": time_text}
+
+
 def context(delta, older, newer):
     collected = {key: value[1] for key, value in coverage.STATUSES.items()}
     if delta.get("managed"):
         collected.update(managed_inventory.LABELS)
     sources = {}
     for row in delta["findings"]:
-        for side in ("before", "after"):
+        for side, label in (("before", "Ранний запуск"), ("after", "Поздний запуск")):
             evidence = row.get(side + "_provenance")
-            if evidence:
-                sources[evidence["id"]] = evidence
+            if not evidence or not evidence.get("id"):
+                continue
+            key = evidence["id"]
+            if key not in sources:
+                sources[key] = _source(evidence, label)
+            elif sources[key]["source_side"] != label:
+                sources[key]["source_side"] = "Оба запуска"
     return {"delta": delta, "older": _export_run(older), "newer": _export_run(newer), "sources": list(sources.values()),
             "statuses": oval_compare.LABELS, "coverage_labels": collected,
             "empty_findings": ("Вывод об отсутствии изменений сделать нельзя." if delta.get("windows_audit_incomplete") else
@@ -206,10 +223,19 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
         if quality and len(comparisons) <= 3:
             story[profile_start:] = [KeepTogether(story[profile_start:])]
     if sources:
-        story.extend((Spacer(1, 9), paragraph("Происхождение данных")))
-        for item in sources:
-            rule = ", ".join(f"{name.upper()} {revision}" for name, revision in item.get("revisions", {}).items() if revision)
-            fields = (item["id"], item.get("captured_at"), item.get("sha256"), item.get("origin_id"), rule)
-            story.append(paragraph(" · ".join(str(value) for value in fields if value)))
+        for index, item in enumerate(sources):
+            block = [Spacer(1, 9)]
+            if not index:
+                block.append(paragraph("Происхождение данных"))
+            block.append(paragraph(f"{item['source_side']} · {item['id']}"))
+            if item["time_text"]:
+                block.append(paragraph(item["time_text"]))
+            for key, label in (("sha256", "SHA-256"), ("origin_id", "Исходный снимок")):
+                if item.get(key):
+                    block.append(paragraph(f"{label} · {item[key]}"))
+            for name, revision in sorted(item.get("revisions", {}).items()):
+                if revision:
+                    block.append(paragraph(f"{name.upper()} · {revision}"))
+            story.append(KeepTogether(block))
     SimpleDocTemplate(output, pagesize=A4, leftMargin=42, rightMargin=42, title="Сравнение запусков AuditLedger").build(story)
     return output.getvalue()

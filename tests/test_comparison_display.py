@@ -54,6 +54,36 @@ def pages(row, *, windows=None, unpaired=False, coverage=None):
 
 
 class ComparisonDisplayTests(unittest.TestCase):
+    def test_export_labels_source_order_and_received_times_without_mutating_reports(self):
+        stamp = "2026-12-01T09:00:00Z"
+
+        def source(key, **fields):
+            return task_compare.provenance({"id": key, "platform": "windows",
+                                            "report": {"facts_captured_at": stamp, **fields}})
+
+        early = source("z-first", facts_time_source="received")
+        late = source("a-last", facts_time_source="agent")
+        unknown = source("shared", facts_time_source="unknown", facts_captured_at="private-value")
+        self.assertEqual(unknown["captured_at"], "private-value")
+        row = comparison_row("alpha", "1")
+        row.update(before_provenance=early, after_provenance=late)
+        outputs, _ = pages(row)
+        for name in ("html", "pdf_text"):
+            section = outputs[name].split("Происхождение данных")[-1]
+            self.assertLess(section.index("Ранний запуск"), section.index("Поздний запуск"))
+            self.assertLess(section.index("z-first"), section.index("a-last"))
+            self.assertIn("Снимок принят", section)
+            self.assertIn("Время сбора", section)
+            self.assertEqual(section.count(stamp), 2)
+        self.assertNotIn("source_side", early)
+        row.update(before_provenance=unknown, after_provenance=unknown)
+        outputs, _ = pages(row)
+        for name in ("html", "pdf_text"):
+            section = outputs[name].split("Происхождение данных")[-1]
+            self.assertEqual(section.count("Оба запуска"), 1)
+            self.assertIn("Время сбора не подтверждено", section)
+            self.assertNotIn("private-value", outputs[name])
+
     def test_directions_and_unknown_origins_are_visible_without_netting(self):
         from auditledger.answer_quality import AnswerQuality
         stats = AnswerQuality()

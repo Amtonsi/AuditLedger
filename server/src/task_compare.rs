@@ -653,6 +653,32 @@ fn catalog_fingerprint(report: &Value) -> BTreeMap<String, String> {
         .collect()
 }
 
+// Label the source in exports without changing its original comparison timestamp.
+fn source_time_kind(snapshot: &Value) -> &'static str {
+    if snapshot["platform"] != "windows" {
+        return "recorded";
+    }
+    let report = &snapshot["report"];
+    let stamp = &report["facts_captured_at"];
+    if (stamp.is_null() || stamp == "") && report.get("facts_time_source").is_none() {
+        return "recorded";
+    }
+    if stamp
+        .as_str()
+        .and_then(crate::snapshot_storage::capture_instant)
+        .is_none()
+    {
+        return "unverified";
+    }
+    if report["facts_time_source"] == "received" {
+        "received"
+    } else if observation_stamp(report).is_some() {
+        "observed"
+    } else {
+        "unverified"
+    }
+}
+
 fn provenance(snapshot: Option<&Value>) -> Value {
     let Some(snapshot) = snapshot else {
         return Value::Null;
@@ -662,6 +688,7 @@ fn provenance(snapshot: Option<&Value>) -> Value {
     let fallback = &report["linux_cpe"];
     json!({
         "id": snapshot["id"], "sha256": snapshot["sha256"],
+        "time_kind": source_time_kind(snapshot),
         "captured_at": nonempty(&report["facts_captured_at"]).or_else(|| nonempty(&snapshot["captured_at"])),
         "origin_id": snapshot["origin_snapshot_id"],
         "revisions": if snapshot["platform"] == "windows" {
@@ -1560,6 +1587,25 @@ mod tests {
             json!(["example-record", "example-reference"])
         );
         assert!(!rows[0].to_string().contains("private"));
+    }
+
+    #[test]
+    fn saved_source_times_distinguish_receipt_from_observation() {
+        let mut snap = recorded_snapshot("true");
+        snap["report"]["facts_captured_at"] = json!("2026-12-01T09:00:00Z");
+        for (marker, kind) in [
+            ("received", "received"),
+            ("agent", "observed"),
+            ("other", "unverified"),
+            ("reported", "observed"),
+        ] {
+            snap["report"]["facts_time_source"] = json!(marker);
+            assert_eq!(provenance(Some(&snap))["time_kind"], kind);
+        }
+        snap["report"]["facts_captured_at"] = json!("private-value");
+        let source = provenance(Some(&snap));
+        assert_eq!(source["captured_at"], "private-value");
+        assert_eq!(source["time_kind"], "unverified");
     }
 
     #[test]

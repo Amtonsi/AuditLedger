@@ -3,6 +3,24 @@ use std::collections::BTreeMap;
 
 use crate::{auth::AuthError, oval_export::TextPdfItem, task_compare::SavedRun};
 
+fn export_source(evidence: &Value, label: &str) -> Value {
+    let mut item = evidence.clone();
+    item["source_side"] = json!(label);
+    let time_label = match evidence["time_kind"].as_str() {
+        Some("observed") => Some("Время сбора"),
+        Some("received") => Some("Снимок принят"),
+        Some("recorded") | None => Some("Время в отчёте"),
+        _ => None,
+    };
+    let text = match (time_label, evidence["captured_at"].as_str()) {
+        (None, _) => "Время сбора не подтверждено".to_string(),
+        (Some(name), Some(stamp)) if !stamp.is_empty() => format!("{name} · {stamp}"),
+        _ => String::new(),
+    };
+    item["time_text"] = json!(text);
+    item
+}
+
 fn context(delta: &Value, older: &SavedRun, newer: &SavedRun) -> Result<Value, AuthError> {
     let coverage_labels = serde_json::from_str::<Value>(crate::coverage::STATUSES)
         .map_err(|_| AuthError::Unavailable)?
@@ -29,18 +47,29 @@ fn context(delta: &Value, older: &SavedRun, newer: &SavedRun) -> Result<Value, A
     } else {
         coverage_labels
     };
-    let mut sources = BTreeMap::new();
+    // Preserve the first occurrence in the comparison, not UUID sort order.
+    let mut positions = BTreeMap::<&str, usize>::new();
+    let mut sources: Vec<Value> = Vec::new();
     for row in delta["findings"].as_array().into_iter().flatten() {
-        for side in ["before", "after"] {
+        for (side, label) in [("before", "Ранний запуск"), ("after", "Поздний запуск")]
+        {
             let evidence = &row[format!("{side}_provenance")];
-            if let Some(id) = evidence["id"].as_str() {
-                sources.insert(id.to_string(), evidence.clone());
+            let Some(id) = evidence["id"].as_str().filter(|id| !id.is_empty()) else {
+                continue;
+            };
+            if let Some(&i) = positions.get(id) {
+                if sources[i]["source_side"] != label {
+                    sources[i]["source_side"] = json!("Оба запуска");
+                }
+            } else {
+                positions.insert(id, sources.len());
+                sources.push(export_source(evidence, label));
             }
         }
     }
     Ok(json!({
         "delta":delta, "older":older, "newer":newer,
-        "sources":sources.into_values().collect::<Vec<_>>(),
+        "sources":sources,
         "statuses":crate::reports::comparison_labels(), "coverage_labels":coverage_labels,
         "empty_findings":if delta["windows_audit_incomplete"].is_object() {
             "Вывод об отсутствии изменений сделать нельзя."
@@ -479,39 +508,36 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
             "«Иной ответ» означает, что хотя бы один результат в паре отличается от true и false. Такие пары тоже могут измениться. Без пары остаются в том числе несовместимые и неоднозначные записи.".into(),
         ));
     }
-    let sources = context["sources"].as_array().cloned().unwrap_or_default();
-    if !sources.is_empty() {
+    if let Some(sources) = context["sources"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+    {
         items.push(TextPdfItem::Section("Происхождение данных".into()));
         for item in sources {
-            let rule = item["revisions"]
+            let mut lines = vec![format!(
+                "{} · {}",
+                item["source_side"].as_str().unwrap_or(""),
+                item["id"].as_str().unwrap_or("")
+            )];
+            if let Some(text) = item["time_text"].as_str().filter(|s| !s.is_empty()) {
+                lines.push(text.to_string());
+            }
+            for (key, name) in [("sha256", "SHA-256"), ("origin_id", "Исходный снимок")]
+            {
+                if let Some(value) = item[key].as_str().filter(|s| !s.is_empty()) {
+                    lines.push(format!("{name} · {value}"));
+                }
+            }
+            for (name, revision) in item["revisions"]
                 .as_object()
                 .into_iter()
-                .flat_map(|rows| rows.iter())
-                .filter(|(_, revision)| revision.as_str().is_some_and(|value| !value.is_empty()))
-                .map(|(name, revision)| {
-                    format!(
-                        "{} {}",
-                        name.to_uppercase(),
-                        revision.as_str().unwrap_or("")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let fields = [
-                item["id"].clone(),
-                item["captured_at"].clone(),
-                item["sha256"].clone(),
-                item["origin_id"].clone(),
-                json!(rule),
-            ];
-            items.push(TextPdfItem::Text(
-                fields
-                    .into_iter()
-                    .filter(|value| value.as_str().is_some_and(|value| !value.is_empty()))
-                    .map(|value| value.as_str().unwrap_or("").to_string())
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-            ));
+                .flat_map(|map| map.iter())
+            {
+                if let Some(value) = revision.as_str().filter(|s| !s.is_empty()) {
+                    lines.push(format!("{} · {value}", name.to_uppercase()));
+                }
+            }
+            items.push(TextPdfItem::Text(lines.join("\n")));
         }
     }
     items
@@ -804,6 +830,54 @@ mod tests {
         assert_eq!(tables[1][0][4], "13 → 15");
         assert_eq!(tables[1][1][0], "192.0.2.11\nПрофиль не указан");
         assert!(render_pdf(&data).unwrap().starts_with(b"%PDF-"));
+    }
+
+    #[test]
+    fn source_order_and_receipt_times_are_labelled_without_changing_the_input() {
+        let older = run("old", "Ранний");
+        let newer = run("new", "Поздний");
+        let early =
+            json!({"id":"z-first", "captured_at":"2026-12-01T09:00:00Z", "time_kind":"received"});
+        let late =
+            json!({"id":"a-last", "captured_at":"2026-12-02T09:00:00Z", "time_kind":"observed"});
+        let shared =
+            json!({"id":"shared", "captured_at":"private-value", "time_kind":"unverified"});
+        let delta = json!({
+            "managed":true, "same_scope":true, "complete":true, "paired":2, "skipped":0,
+            "finding_count":2, "oval":{"resolved":2}, "nodes":[],
+            "findings":[
+                {"before_provenance":early,"after_provenance":late, "status":"resolved","asset":"example","id":"1"},
+                {"before_provenance":shared,"after_provenance":shared, "status":"resolved","asset":"example","id":"2"}
+            ]
+        });
+        let data = context(&delta, &older, &newer).unwrap();
+        assert!(
+            data["delta"]["findings"][0]["before_provenance"]
+                .get("source_side")
+                .is_none()
+        );
+        assert_eq!(data["sources"].as_array().unwrap().len(), 3);
+        assert_eq!(data["sources"][0]["id"], "z-first");
+        assert_eq!(data["sources"][1]["id"], "a-last");
+        let pdf = pdf_items(&data)
+            .into_iter()
+            .filter_map(|item| {
+                if let TextPdfItem::Text(value) = item {
+                    Some(value)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let html = String::from_utf8(render(&delta, &older, &newer, "html").unwrap().0).unwrap();
+        for view in [&html, &pdf] {
+            assert!(view.contains("Снимок принят"));
+            assert!(view.contains("Время сбора"));
+            assert!(view.contains("Время сбора не подтверждено"));
+            assert_eq!(view.matches("Оба запуска").count(), 1);
+            assert!(!view.contains("private-value"));
+        }
     }
 
     #[test]

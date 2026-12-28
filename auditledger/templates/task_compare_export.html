@@ -115,7 +115,8 @@
   {% endif %}
   {% if sources %}<section><h2>Происхождение данных</h2>
   {% for item in sources %}<details class="source" id="source-{{ item.id }}" open>
-    <summary><code>{{ item.id }}</code>{% if item.captured_at %} · {{ item.captured_at }}{% endif %}</summary>
+    <summary>{{ item.source_side }} · <code>{{ item.id }}</code></summary>
+    {% if item.time_text %}<div>{{ item.time_text }}</div>{% endif %}
     {% if item.sha256 %}<div>SHA-256 · <code>{{ item.sha256 }}</code></div>{% endif %}
     {% if item.origin_id %}<div>Исходный снимок · <code>{{ item.origin_id }}</code></div>{% endif %}
     {% for name, revision in item.get('revisions', {}).items() %}{% if revision %}<div>{{ name | upper }} · <code>{{ revision }}</code></div>{% endif %}{% endfor %}
