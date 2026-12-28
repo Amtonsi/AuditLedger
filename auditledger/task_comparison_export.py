@@ -113,7 +113,7 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
             findings.append((row["asset"], finding,
                              f"{statuses[row['status']][1]} · {row['reason']}", ids))
         story.append(table(("Узел", "Находка и версии", "Результат и основание", "Идентификаторы источников"), findings,
-                           (80, 132, 140, 144)))
+                           (70, 116, 134, 176)))
     else:
         story.append(paragraph(empty_findings))
     if delta["finding_count"] > len(delta["findings"]):

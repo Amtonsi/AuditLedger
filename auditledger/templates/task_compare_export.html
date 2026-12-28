@@ -20,9 +20,20 @@
   th, td { padding: .65rem .8rem; vertical-align: top; }
   thead { background: var(--report-graphite); color: #fff; }
   tbody tr:nth-child(even) { background: var(--report-stripe); }
-  code { overflow-wrap: anywhere; }
+  header p, th, td, code, .source { overflow-wrap: anywhere; }
   tbody small { display: block; max-width: 44ch; overflow-wrap: anywhere; font-weight: 400; }
   .source { margin: .5rem 0; }
+  @media print {
+    main { padding: 0; }
+    .scroll { overflow: visible; border: 0; }
+    table { font-size: 9pt; }
+    th, td { padding: 3pt; }
+    tr, .source, .metrics, .alert, #answer-quality + p { break-inside: avoid; }
+    h2, h3, caption { break-after: avoid; }
+    thead { display: table-header-group; }
+    header, thead { background: white; color: var(--report-ink); }
+    header { padding: 0; border-radius: 0; }
+  }
 </style>
 <main>
   <header><h1>Сравнение запусков</h1>

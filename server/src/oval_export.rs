@@ -1,11 +1,13 @@
-use std::{fmt::Write as _, fs::File, path::PathBuf};
+use std::{fmt::Write as _, path::PathBuf};
 
 use printpdf::{Color, Line, Mm, PdfDocument, PdfLayerIndex, PdfPageIndex, Point, Rgb};
 use serde_json::{Value, json};
 
 use crate::auth::AuthError;
 
+mod pdf_layout;
 mod pdf_unicode;
+use pdf_layout::Metrics;
 
 const RESULT_ORDER: [&str; 6] = [
     "true",
@@ -655,33 +657,6 @@ fn pdf_story(report: &Value) -> Vec<(PdfStyle, String)> {
     story
 }
 
-fn wrap_pdf(value: &str, limit: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    for character in value.chars() {
-        if character == '\n' {
-            lines.push(current.trim().into());
-            current.clear();
-            continue;
-        }
-        current.push(character);
-        if current.chars().count() >= limit {
-            if let Some(space) = current.rfind(char::is_whitespace) {
-                let remainder = current[space..].trim().to_owned();
-                lines.push(current[..space].trim().into());
-                current = remainder;
-            } else {
-                lines.push(current.clone());
-                current.clear();
-            }
-        }
-    }
-    if !current.trim().is_empty() || lines.is_empty() {
-        lines.push(current.trim().into());
-    }
-    lines
-}
-
 fn pdf_font_path() -> Option<PathBuf> {
     let windows = std::env::var_os("WINDIR")
         .map(PathBuf::from)
@@ -737,12 +712,76 @@ fn pdf_footer(
     );
 }
 
-fn pdf_table_cells(cells: &[String], widths: &[f32]) -> Vec<Vec<String>> {
+const BODY_MM: f32 = 177.0;
+const BODY_SIZE: f32 = 10.0;
+const BODY_LEADING: f32 = 4.8;
+const CELL_SIZE: f32 = 8.0;
+const CELL_LEADING: f32 = 4.2;
+const CELL_SPACE: f32 = 1.5;
+
+fn table_widths(widths: &[f32]) -> Option<Vec<f32>> {
+    let total = widths.iter().sum::<f32>();
+    if !total.is_finite() || total <= 0.0 || widths.iter().any(|width| *width <= 0.0) {
+        return None;
+    }
+    Some(widths.iter().map(|width| width / total * 178.0).collect())
+}
+
+fn pdf_table_cells(cells: &[String], widths: &[f32], metrics: &Metrics<'_>) -> Vec<Vec<String>> {
     cells
         .iter()
         .zip(widths)
-        .map(|(value, width)| wrap_pdf(value, ((*width * 0.7) as usize).max(8)))
+        .map(|(value, width)| metrics.lines(value, (width - 2.0).max(1.0), CELL_SIZE))
         .collect()
+}
+
+fn row_lines(cells: &[Vec<String>]) -> usize {
+    cells.iter().map(Vec::len).max().unwrap_or(1)
+}
+
+// Look only as far as a short section. Longer tables may continue on the next
+// page, but their caption and first row must stay together when possible.
+fn section_space(blocks: &[PdfBlock], metrics: &Metrics<'_>) -> f32 {
+    const SHORT: f32 = 105.;
+    let mut span = 0.0f32;
+    let mut minimum = 10.0f32;
+    for block in blocks {
+        match block {
+            PdfBlock::Text(PdfStyle::Body, value) => {
+                if value.len() > 8192 {
+                    return minimum;
+                }
+                span += metrics.lines(value, BODY_MM, BODY_SIZE).len() as f32 * BODY_LEADING;
+            }
+            PdfBlock::Table {
+                columns,
+                rows,
+                widths,
+            } => {
+                let Some(widths) = table_widths(widths) else {
+                    return minimum;
+                };
+                for (i, row) in std::iter::once(columns).chain(rows).enumerate() {
+                    if row.iter().any(|v| v.len() > 8192) {
+                        return minimum;
+                    }
+                    let cells = pdf_table_cells(row, &widths, metrics);
+                    span += row_lines(&cells) as f32 * CELL_LEADING + CELL_SPACE;
+                    if i == 1 {
+                        minimum = span.clamp(10., 55.);
+                    }
+                    if span > SHORT {
+                        return minimum;
+                    }
+                }
+            }
+            _ => break,
+        }
+        if span > SHORT {
+            return minimum;
+        }
+    }
+    span.max(minimum)
 }
 
 fn draw_pdf_table_line(
@@ -760,7 +799,7 @@ fn draw_pdf_table_line(
         if let Some(value) = cell.get(line) {
             doc.get_page(page)
                 .get_layer(layer)
-                .use_text(value, 8.0, Mm(x), Mm(y), font);
+                .use_text(value, CELL_SIZE, Mm(x), Mm(y), font);
         }
         x += width;
     }
@@ -772,6 +811,7 @@ fn render_pdf_table(
     mut page: PdfPageIndex,
     mut layer: PdfLayerIndex,
     font: &printpdf::IndirectFontRef,
+    metrics: &Metrics<'_>,
     page_number: &mut usize,
     y: &mut f32,
     columns: Vec<String>,
@@ -784,17 +824,9 @@ fn render_pdf_table(
     {
         return Err(AuthError::Unavailable);
     }
-    let total = widths.iter().sum::<f32>();
-    if !total.is_finite() || total <= 0.0 || widths.iter().any(|width| *width <= 0.0) {
-        return Err(AuthError::Unavailable);
-    }
-    let widths = widths
-        .into_iter()
-        .map(|width| width * 178.0 / total)
-        .collect::<Vec<_>>();
-    let header = pdf_table_cells(&columns, &widths);
-    let height = |cells: &[Vec<String>]| cells.iter().map(Vec::len).max().unwrap_or(1);
-    let header_height = height(&header) as f32 * 4.2 + 1.5;
+    let widths = table_widths(&widths).ok_or(AuthError::Unavailable)?;
+    let header = pdf_table_cells(&columns, &widths, metrics);
+    let header_height = row_lines(&header) as f32 * CELL_LEADING + CELL_SPACE;
     let page_capacity = 280.0 - 20.0 - header_height;
     if page_capacity < 0.0 {
         return Err(AuthError::Unavailable);
@@ -802,13 +834,13 @@ fn render_pdf_table(
     let draw_header = |page, layer, y: &mut f32| {
         let band = doc.get_page(page).get_layer(layer);
         band.set_fill_color(ink(13, 82, 103));
-        for line in 0..height(&header) {
+        for line in 0..row_lines(&header) {
             draw_pdf_table_line(doc, page, layer, font, &header, &widths, line, *y);
-            *y -= 4.2;
+            *y -= CELL_LEADING;
         }
         divider(&band, *y + 2.6);
         band.set_fill_color(ink(26, 39, 48));
-        *y -= 1.5;
+        *y -= CELL_SPACE;
     };
     let new_page = |page, layer, page_number: &mut usize, y: &mut f32| {
         pdf_footer(doc, page, layer, font, *page_number);
@@ -825,9 +857,9 @@ fn render_pdf_table(
     }
     let mut first = true;
     for row in rows {
-        let cells = pdf_table_cells(&row, &widths);
-        let lines = height(&cells);
-        let span = (lines.saturating_sub(1)) as f32 * 4.2;
+        let cells = pdf_table_cells(&row, &widths, metrics);
+        let lines = row_lines(&cells);
+        let span = (lines.saturating_sub(1)) as f32 * CELL_LEADING;
         // Keep ordinary rows together. Exceptionally tall rows can span pages.
         let minimum = if span <= page_capacity { span } else { 0.0 };
         let needed = minimum + if first { header_height } else { 0.0 };
@@ -845,43 +877,51 @@ fn render_pdf_table(
                 draw_header(page, layer, y);
             }
             draw_pdf_table_line(doc, page, layer, font, &cells, &widths, line, *y);
-            *y -= 4.2;
+            *y -= CELL_LEADING;
         }
-        *y -= 1.5;
+        *y -= CELL_SPACE;
     }
     Ok((page, layer))
 }
 
 fn render_pdf_blocks(title: &str, blocks: Vec<PdfBlock>) -> Result<Vec<u8>, AuthError> {
     let font_path = pdf_font_path().ok_or(AuthError::Unavailable)?;
+    let bytes = std::fs::read(font_path).map_err(|_| AuthError::Unavailable)?;
+    let metrics = Metrics::new(&bytes).ok_or(AuthError::Unavailable)?;
     let (doc, mut page, mut layer) = PdfDocument::new(title, Mm(210.0), Mm(297.0), "Report");
     let font = doc
-        .add_external_font(File::open(font_path).map_err(|_| AuthError::Unavailable)?)
+        .add_external_font(bytes.as_slice())
         .map_err(|_| AuthError::Unavailable)?;
     let mut y = 280.0;
     let mut page_number = 1;
-    for block in blocks {
+    let mut blocks = blocks.into_iter();
+    while let Some(block) = blocks.next() {
         match block {
             PdfBlock::Text(style, value) => {
-                let (size, indent, leading, limit) = match style {
-                    PdfStyle::Title => (20.0, 16.0, 9.0, 48),
-                    PdfStyle::Section => (13.0, 16.0, 7.0, 78),
-                    PdfStyle::Finding => (11.0, 16.0, 5.5, 92),
-                    PdfStyle::Body => (10.0, 16.0, 4.8, 102),
-                    PdfStyle::Detail => (9.0, 20.0, 4.5, 112),
+                let (size, indent, leading) = match style {
+                    PdfStyle::Title => (20.0, 16.0, 9.0),
+                    PdfStyle::Section => (13.0, 16.0, 7.0),
+                    PdfStyle::Finding => (11.0, 16.0, 5.5),
+                    PdfStyle::Body => (BODY_SIZE, 16.0, BODY_LEADING),
+                    PdfStyle::Detail => (9.0, 20.0, 4.5),
                 };
-                let heading = matches!(style, PdfStyle::Title | PdfStyle::Section);
-                let lines = wrap_pdf(&value, limit);
+                let lines = metrics.lines(&value, BODY_MM - (indent - 16.0), size);
+                let reserve = match style {
+                    PdfStyle::Section => {
+                        lines.len() as f32 * leading + section_space(blocks.as_slice(), &metrics)
+                    }
+                    PdfStyle::Title => lines.len() as f32 * leading + 10.,
+                    PdfStyle::Body if lines.len() <= 6 => {
+                        (lines.len().saturating_sub(1)) as f32 * leading
+                    }
+                    _ => 0.,
+                }
+                .min(260.);
                 if matches!(style, PdfStyle::Section) && y < 280.0 {
                     y -= 3.0;
                 }
                 for (i, line) in lines.iter().enumerate() {
-                    // Reserve a normal header and at least the start of its content.
-                    let reserve = if heading && i == 0 {
-                        (lines.len() as f32 * leading + 10.0).min(260.0)
-                    } else {
-                        0.0
-                    };
+                    let reserve = if i == 0 { reserve } else { 0. };
                     if y < 20.0 + reserve && y < 280.0 {
                         pdf_footer(&doc, page, layer, &font, page_number);
                         (page, layer) = doc.add_page(Mm(210.0), Mm(297.0), "Report");
@@ -911,6 +951,7 @@ fn render_pdf_blocks(title: &str, blocks: Vec<PdfBlock>) -> Result<Vec<u8>, Auth
                     page,
                     layer,
                     &font,
+                    &metrics,
                     &mut page_number,
                     &mut y,
                     columns,
@@ -1009,6 +1050,7 @@ mod tests {
 
     #[test]
     fn pdf_line_breaks_respect_utf8_whitespace_boundaries() {
+        let wrap_pdf = |value: &str, limit| pdf_layout::wrap(value, limit, |_| 1);
         for separator in [' ', '\t', '\u{a0}', '\u{202f}', '\u{3000}'] {
             assert_eq!(wrap_pdf(&format!("А{separator}Б"), 3), ["А", "Б"]);
             assert_eq!(

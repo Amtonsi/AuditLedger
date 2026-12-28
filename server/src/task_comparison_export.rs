@@ -101,19 +101,6 @@ fn timestamp_seconds(value: &Value) -> String {
         .unwrap_or_else(|_| crate::templates::isoformat(value, true))
 }
 
-// The shared PDF renderer wraps by character count. Long unbroken profile
-// names with wide letters can otherwise extend into the neighbouring column.
-fn pdf_profile(profile: &str) -> String {
-    let mut text = String::new();
-    for (index, letter) in profile.chars().enumerate() {
-        if index > 0 && index % 14 == 0 {
-            text.push('\n');
-        }
-        text.push(letter);
-    }
-    text
-}
-
 fn quality_items(items: &mut Vec<TextPdfItem>, quality: &Value) {
     let Some(matched) = quality["matched"].as_u64() else {
         return;
@@ -361,7 +348,7 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
                     if identification != id && title != id {
                         finding.push_str(&format!("\n{id}"));
                     }
-                    finding.push_str(&format!("\nПрофиль {}", pdf_profile(profile)));
+                    finding.push_str(&format!("\nПрофиль {profile}"));
                     if let Some(instance) = ["source_instance", "instance"]
                         .iter()
                         .filter_map(|key| row[*key].as_str())
@@ -405,7 +392,7 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
             .map(str::to_owned)
             .collect(),
             rows,
-            widths: vec![80.0, 132.0, 140.0, 144.0],
+            widths: vec![70.0, 116.0, 134.0, 176.0],
         });
     }
     if delta["finding_count"].as_u64().unwrap_or(0) > findings.len() as u64 {
@@ -476,8 +463,7 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
                     let profile = row["profile"]
                         .as_str()
                         .filter(|name| !name.is_empty())
-                        .map(pdf_profile)
-                        .unwrap_or_else(|| "Профиль не указан".to_owned());
+                        .unwrap_or("Профиль не указан");
                     vec![
                         format!("{}\n{profile}", dash(&row["asset"])),
                         format!("{} → {}", row["before"], row["after"]),
