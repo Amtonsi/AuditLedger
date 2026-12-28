@@ -156,8 +156,13 @@ def oval_provenance(row):
 
 
 def identity(snapshot):
-    host = snapshot["report"].get("host") or snapshot.get("hostname", "")
-    return host.casefold().rstrip("."), snapshot["platform"]
+    host = snapshot["report"].get("host")
+    # Only a missing legacy name may use the stored column. A malformed
+    # explicit value must not be treated as evidence of the same computer.
+    if host is None or host == "":
+        host = snapshot.get("hostname")
+    name = host.strip().rstrip(".").lower() if isinstance(host, str) else ""
+    return name, snapshot["platform"]
 
 
 def same_snapshot(before, after):

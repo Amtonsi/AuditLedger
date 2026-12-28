@@ -37,6 +37,31 @@ def compare(before, after, same_scope=True):
 
 
 class RecordedWindowsTests(unittest.TestCase):
+    def test_broken_parent_name_excludes_only_its_pairs_even_with_a_stored_hostname(self):
+        baseline = sample(row("alpha", 1, "true"))
+        for value in (17, True, False, [], ["private"], {}, {"name": "private"}, "  ", "..."):
+            with self.subTest(value=value):
+                later = sample(row("alpha", 1, "false"), host=value)
+                later["hostname"] = "device.example"
+                result, = compare(baseline, later)
+                self.assertEqual((result["matched"], result["unpaired_before"], result["unpaired_after"]),
+                                 (0, 1, 1))
+                summary = self.inventory_delta(baseline["report"], later["report"])["windows_oval_quality"]
+                self.assertEqual(summary["excluded"][0]["code"], "context")
+                self.assertNotIn("private", str(summary))
+
+    def test_parent_name_uses_same_normalization_as_embedded_name(self):
+        first = sample(row("alpha", 1, "unknown"), host="  СТЕНД.example. ")
+        first["report"]["windows_oval"]["host"] = "стенд.example"
+        for saved in ("СТЕНД.EXAMPLE.", "", None):
+            later = sample(row("alpha", 1, "unknown"), host=saved)
+            later["hostname"] = "стенд.example"
+            self.assertEqual(compare(first, later)[0]["matched"], 1)
+        # Case folding must not merge two distinct names in saved reports.
+        first = sample(row("alpha", 1, "true"), host="straße.example")
+        second = sample(row("alpha", 1, "true"), host="strasse.example")
+        self.assertEqual(compare(first, second)[0]["matched"], 0)
+
     def test_invalid_values_never_enter_quality_totals(self):
         stats = AnswerQuality()
         for result in (None, [], "TRUE", "unavailable"):

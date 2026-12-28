@@ -603,11 +603,18 @@ fn compare(
 }
 
 fn snapshot_identity(snapshot: &Value) -> (String, String) {
-    let host = nonempty(&snapshot["report"]["host"])
-        .or_else(|| nonempty(&snapshot["hostname"]))
-        .unwrap_or("");
+    // Only missing legacy names may fall back to the stored column.
+    let name = &snapshot["report"]["host"];
+    let host = if name.is_null() || name.as_str() == Some("") {
+        snapshot["hostname"].as_str()
+    } else {
+        name.as_str()
+    };
     (
-        host.trim_end_matches('.').to_ascii_lowercase(),
+        host.unwrap_or("")
+            .trim()
+            .trim_end_matches('.')
+            .to_lowercase(),
         snapshot["platform"].as_str().unwrap_or("").to_string(),
     )
 }
@@ -1505,6 +1512,43 @@ mod tests {
                 "instance":"1","source_instance":"1","version":"1","result":"error"}],
         });
         snap
+    }
+
+    #[test]
+    fn saved_parent_name_rejects_non_text_and_matches_the_embedded_normalization() {
+        let mut first = recorded_snapshot("true");
+        first["report"]["host"] = json!("  СТЕНД.example. ");
+        first["report"]["windows_oval"]["host"] = json!("стенд.example");
+        let mut second = recorded_snapshot("false");
+        second["hostname"] = json!("стенд.example");
+        for name in [json!("СТЕНД.EXAMPLE."), json!(""), Value::Null] {
+            second["report"]["host"] = name;
+            let mut quality = crate::oval_compare::AnswerQuality::default();
+            windows_oval_summary("fixture", Some(&first), Some(&second), true, &mut quality);
+            assert_eq!(quality.summary()["matched"], 3);
+        }
+        first["report"]["host"] = json!("стенд.example");
+        for invalid in [
+            json!(17),
+            json!(true),
+            json!(false),
+            json!([]),
+            json!(["private"]),
+            json!({}),
+            json!({"name":"private"}),
+            json!("  "),
+            json!("..."),
+        ] {
+            second["report"]["host"] = invalid;
+            let mut quality = crate::oval_compare::AnswerQuality::default();
+            windows_oval_summary("fixture", Some(&first), Some(&second), true, &mut quality);
+            let q = quality.summary();
+            assert_eq!(q["matched"], 0);
+            assert_eq!(q["excluded"][0]["code"], "context");
+            assert_eq!(q["excluded"][0]["before"], 3);
+            assert_eq!(q["excluded"][0]["after"], 3);
+            assert!(!q.to_string().contains("private"));
+        }
     }
 
     #[test]
