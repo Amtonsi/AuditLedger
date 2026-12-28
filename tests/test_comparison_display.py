@@ -54,6 +54,36 @@ def pages(row, *, windows=None, unpaired=False, coverage=None):
 
 
 class ComparisonDisplayTests(unittest.TestCase):
+    def test_summary_and_exclusions_survive_all_three_comparison_views(self):
+        from auditledger.answer_quality import AnswerQuality
+        counts = AnswerQuality()
+        counts.record("false", "unknown")
+        counts.record("unknown", "unknown")
+        counts.exclude("profile", 1, 2)
+        data = {"asset": "192.0.2.15", "profile": "alpha", "before": 3, "after": 4, "matched": 2,
+                "changed": 1, "opposite": 0, "unresolved": 2, "unpaired_before": 1, "unpaired_after": 2}
+        outputs, pdf = pages(comparison_row("alpha", "1"), windows=[data],
+                             coverage={"windows_oval_quality": counts.summary()})
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        for name in ("task", "html", "pdf_text"):
+            with self.subTest(name=name):
+                self.assertIn("Как изменились ответы", outputs[name])
+                self.assertIn("not evaluated", outputs[name])
+                self.assertIn("Почему строки остались без пары", outputs[name])
+                self.assertIn("Не подтверждена общая редакция профиля", outputs[name])
+
+    def test_zero_pairs_never_imply_agreement(self):
+        from auditledger.answer_quality import AnswerQuality
+        quality = AnswerQuality()
+        quality.exclude("missing", 0, 1)
+        data = {"asset": "192.0.2.15", "profile": "alpha", "before": 0, "after": 1, "matched": 0,
+                "changed": 0, "opposite": 0, "unresolved": 0, "unpaired_before": 0, "unpaired_after": 1}
+        outputs, _ = pages(comparison_row("alpha", "1"), windows=[data], unpaired=True,
+                           coverage={"windows_oval_quality": quality.summary()})
+        for name in ("task", "html", "pdf_text"):
+            self.assertIn("Нет сопоставимых ответов Windows OVAL.", outputs[name])
+            self.assertNotIn("Число пар по всем профилям", outputs[name])
+
     def test_coverage_needs_common_nodes_and_zero_counts_are_not_callable(self):
         row = comparison_row("alpha", "1")
         for same, known, common in ((True, [0, 0], 0), (False, [1, 1], 0), (True, [2, 2], 2)):

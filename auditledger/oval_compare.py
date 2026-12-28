@@ -5,6 +5,7 @@ from calendar import monthrange
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
+from .answer_quality import AnswerQuality
 from .oval import DEFINITION_ID, POLICY_CLASSES, POSITIVE, RESULT_LABELS, is_vulnerability
 from .oval_profiles import PROFILE
 
@@ -211,12 +212,13 @@ def _recorded_index(report):
     return counts, unique
 
 
-def recorded_summary(baseline, current, *, comparable):
+def recorded_summary(baseline, current, *, comparable, quality=None):
     """Summarize stored Windows answers, independently of BDU/CVE findings."""
     before, left = _recorded_index(baseline)
     after, right = _recorded_index(current)
     old_parts, new_parts = revisions(baseline), revisions(current)
-    comparable = comparable and compatible_hosts(baseline, current) and compatible_revisions(baseline, current)
+    if quality is None:
+        quality = AnswerQuality()
     rows, shared_output = {}, set()
     for profile in sorted(before.keys() | after.keys()):
         rows[profile] = dict(profile=profile, before=before[profile], after=after[profile], matched=0,
@@ -225,25 +227,49 @@ def recorded_summary(baseline, current, *, comparable):
         first, second = old_parts.get(profile), new_parts.get(profile)
         if first and second and first[1] and first[1] == second[1]:
             shared_output.add(profile)
-    if comparable:
-        for key, old in left.items():
-            profile = key[0]
-            new = right.get(key)
-            if not old or not new or old[0] != new[0]:
-                continue
-            first, second = old_parts.get(profile), new_parts.get(profile)
-            if not first or not second or first[0] != second[0]:
-                continue
-            a, b = old[1], new[1]
-            if a != b and profile in shared_output:
-                continue
-            row = rows[profile]
-            row["matched"] += 1
-            row["unpaired_before"] -= 1
-            row["unpaired_after"] -= 1
-            row["changed"] += int(a != b)
-            row["opposite"] += int({a, b} == {"true", "false"})
-            row["unresolved"] += int(a not in ("true", "false") or b not in ("true", "false"))
+    # A single reason owns each excluded row. Never infer a result for a missing side.
+    blocked = None
+    if not complete_results(baseline) or not complete_results(current):
+        blocked = "incomplete"
+    elif not before or not after:
+        blocked = "missing"
+    elif not comparable or not compatible_hosts(baseline, current):
+        blocked = "context"
+    elif not compatible_revisions(baseline, current):
+        blocked = "catalog"
+    if blocked:
+        quality.exclude(blocked, sum(before.values()), sum(after.values()))
+        return list(rows.values())
+    valid_left = sum(value is not None for value in left.values())
+    valid_right = sum(value is not None for value in right.values())
+    quality.exclude("invalid", sum(before.values()) - valid_left, sum(after.values()) - valid_right)
+    shared_keys = 0
+    for key, old in left.items():
+        new = right.get(key)
+        if not old or not new:
+            continue
+        shared_keys += 1
+        profile = key[0]
+        first, second = old_parts.get(profile), new_parts.get(profile)
+        a, b = old[1], new[1]
+        if old[0] != new[0]:
+            quality.exclude("class", 1, 1)
+            continue
+        if not first or not second or first[0] != second[0]:
+            quality.exclude("profile", 1, 1)
+            continue
+        if a != b and profile in shared_output:
+            quality.exclude("conflict", 1, 1)
+            continue
+        quality.record(a, b)
+        row = rows[profile]
+        row["matched"] += 1
+        row["unpaired_before"] -= 1
+        row["unpaired_after"] -= 1
+        row["changed"] += int(a != b)
+        row["opposite"] += int({a, b} == {"true", "false"})
+        row["unresolved"] += int(a not in ("true", "false") or b not in ("true", "false"))
+    quality.exclude("unmatched", valid_left - shared_keys, valid_right - shared_keys)
     return list(rows.values())
 
 

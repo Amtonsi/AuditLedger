@@ -7,7 +7,7 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
-from reportlab.platypus import LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
+from reportlab.platypus import KeepTogether, LongTable, Paragraph, SimpleDocTemplate, Spacer, TableStyle
 
 from . import coverage, managed_inventory, oval_compare, report_theme
 from .oval_export import pdf_font
@@ -46,7 +46,7 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
     def paragraph(value, style=body):
         return Paragraph(escape(str(value)), style)
 
-    def table(columns, rows, widths):
+    def table(columns, rows, widths, *, compact=False):
         parts = [[paragraph(key, header) for key in columns]]
         parts.extend([paragraph(value) for value in row] for row in rows)
         result = LongTable(parts, colWidths=widths, repeatRows=1, splitInRow=1)
@@ -56,6 +56,11 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
             ("VALIGN", (0, 0), (-1, -1), "TOP"),
             ("ROWBACKGROUNDS", (0, 1), (-1, -1), (colors.white, report_theme.STRIPE)),
         ]))
+        if compact:
+            result.setStyle(TableStyle([
+                ("TOPPADDING", (0, 1), (-1, -1), 2),
+                ("BOTTOMPADDING", (0, 1), (-1, -1), 2),
+            ]))
         return result
 
     story = [paragraph("Сравнение запусков", title)]
@@ -110,6 +115,37 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
         story.append(paragraph(f"Неполный отчёт Windows OVAL. {issue['asset']} · {side}. "
                                f"{declared}, доступно — {issue['observed']}.{detail}"))
     if comparisons:
+        quality = delta.get("windows_oval_quality")
+        if quality:
+            start = len(story)
+            story.append(paragraph("Как изменились ответы"))
+            if quality["matched"]:
+                story.append(paragraph(
+                    f"Совпало {quality['equal']} из {quality['matched']} пар. Одинаковые true или false — "
+                    f"{quality['boolean_equal']}. В обоих запусках unknown — {quality['same_unknown']}. "
+                    f"Противоположных ответов — {quality['opposite']}. После true или false стало "
+                    f"unknown — {quality['to_unknown']}, not evaluated — {quality['to_not_evaluated']}."
+                ))
+                story.append(paragraph("Число пар по всем профилям. Строка — ранний запуск, столбец — поздний."))
+                story.append(table(
+                    ("Ранее / позже", *quality["columns"]),
+                    [(row["state"], *row["cells"]) for row in quality["matrix"]],
+                    (84, 43, 48, 72, 51, 98, 100), compact=True))
+            else:
+                story.append(paragraph("Нет сопоставимых ответов Windows OVAL. Оценить изменения нельзя."))
+            # These blocks are bounded by six states and nine reasons. Do not
+            # strand their captions or split a small matrix across two pages.
+            story[start:] = [KeepTogether(story[start:])]
+            if quality["excluded"]:
+                start = len(story)
+                story.append(paragraph("Почему строки остались без пары"))
+                story.append(table(
+                    ("Причина", "Ранний запуск", "Поздний запуск"),
+                    [(row["label"], row["before"], row["after"]) for row in quality["excluded"]],
+                    (296, 100, 100), compact=True))
+                story[start:] = [KeepTogether(story[start:])]
+            profile_start = len(story)
+            story.append(paragraph("По узлам и профилям"))
         story.append(paragraph("Стрелка → показывает число ответов в раннем и позднем запусках. "
                                "Ответы Windows OVAL учитываются отдельно от БДУ и CVE. "
                                "Изменение ответа само по себе не подтверждает появление или устранение уязвимости."))
@@ -124,6 +160,8 @@ def render_pdf(delta, older, newer, sources, statuses, coverage_labels, empty_fi
         story.append(paragraph("«Иной ответ» означает, что хотя бы один результат в паре отличается от true и false. "
                                "Такие пары тоже могут измениться. Без пары остаются в том числе несовместимые "
                                "и неоднозначные записи."))
+        if quality and len(comparisons) <= 3:
+            story[profile_start:] = [KeepTogether(story[profile_start:])]
     if sources:
         story.extend((Spacer(1, 9), paragraph("Происхождение данных")))
         for item in sources:

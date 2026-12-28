@@ -5,6 +5,7 @@ from itertools import chain, groupby
 from uuid import UUID
 
 from . import node_sources, oval, oval_compare, snapshot_storage, windows_audit
+from .answer_quality import AnswerQuality
 from .sources.base import CatalogError
 from .topology import address_key
 
@@ -322,7 +323,7 @@ def _stored_windows_oval(snapshot):
     return {}
 
 
-def windows_oval_summary(asset, before, after, *, same_scope):
+def windows_oval_summary(asset, before, after, *, same_scope, quality=None):
     a, b = _stored_windows_oval(before), _stored_windows_oval(after)
     if not a and not b:
         return []
@@ -330,7 +331,8 @@ def windows_oval_summary(asset, before, after, *, same_scope):
     if comparable:
         host = identity(before)[0]
         comparable = oval_compare.host_matches(a, host) and oval_compare.host_matches(b, host)
-    return [{"asset": asset, **row} for row in oval_compare.recorded_summary(a, b, comparable=comparable)]
+    return [{"asset": asset, **row}
+            for row in oval_compare.recorded_summary(a, b, comparable=comparable, quality=quality)]
 
 
 def compare_managed(db, project_id, older, newer):
@@ -340,6 +342,7 @@ def compare_managed(db, project_id, older, newer):
     complete = not any(run.get("window_closed") or run.get("checked") != run.get("scheduled") for run in (first, second))
     findings, compared_hosts = [], set()
     recorded, incomplete = [], []
+    quality = AnswerQuality()
     skipped = 0
     with db.cursor(name="task_comparison_snapshots") as cursor:
         cursor.itersize = 2
@@ -356,7 +359,7 @@ def compare_managed(db, project_id, older, newer):
             if b:
                 b["status"] = right.get(asset)
             comparable_scope = same_scope or same_snapshot(a, b)
-            recorded.extend(windows_oval_summary(asset, a, b, same_scope=comparable_scope))
+            recorded.extend(windows_oval_summary(asset, a, b, same_scope=comparable_scope, quality=quality))
             for side, snapshot in (("before", a), ("after", b)):
                 if issue := oval_compare.recorded_incomplete(_stored_windows_oval(snapshot)):
                     incomplete.append({"asset": asset, "side": side, **issue})
@@ -384,5 +387,6 @@ def compare_managed(db, project_id, older, newer):
             "coverage_shared": len(left.keys() & right.keys()),
             "node_count": len(nodes), "nodes": nodes, "oval": dict(counts),
             "windows_oval_comparison": recorded,
+            **({"windows_oval_quality": quality.summary()} if recorded else {}),
             **({"windows_oval_incomplete": incomplete} if incomplete else {}),
             "finding_count": len(findings), "findings": findings}

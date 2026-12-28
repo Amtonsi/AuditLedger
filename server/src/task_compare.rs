@@ -1005,11 +1005,19 @@ fn stored_windows_oval(snapshot: Option<&Value>) -> Option<&Value> {
         .filter(|v| v.is_object())
 }
 
+#[derive(Default)]
+struct RecordedComparison {
+    rows: Vec<Value>,
+    incomplete: Vec<Value>,
+    quality: crate::oval_compare::AnswerQuality,
+}
+
 fn windows_oval_summary(
     asset: &str,
     before: Option<&Value>,
     after: Option<&Value>,
     same_scope: bool,
+    quality: &mut crate::oval_compare::AnswerQuality,
 ) -> Vec<Value> {
     let first = stored_windows_oval(before);
     let second = stored_windows_oval(after);
@@ -1029,6 +1037,7 @@ fn windows_oval_summary(
         first.unwrap_or(&Value::Null),
         second.unwrap_or(&Value::Null),
         comparable,
+        quality,
     )
 }
 
@@ -1042,8 +1051,7 @@ fn append_managed_pair(
     right: &BTreeMap<String, String>,
     same_scope: bool,
     findings: &mut Vec<Value>,
-    recorded: &mut Vec<Value>,
-    incomplete: &mut Vec<Value>,
+    recorded: &mut RecordedComparison,
     compared_hosts: &mut BTreeSet<String>,
     skipped: &mut usize,
 ) {
@@ -1055,11 +1063,12 @@ fn append_managed_pair(
         snapshot["status"] = json!(right.get(asset));
     }
     let comparable_scope = same_scope || same_snapshot(a.as_ref(), b.as_ref());
-    recorded.extend(windows_oval_summary(
+    recorded.rows.extend(windows_oval_summary(
         asset,
         a.as_ref(),
         b.as_ref(),
         comparable_scope,
+        &mut recorded.quality,
     ));
     for (side, snapshot) in [("before", a.as_ref()), ("after", b.as_ref())] {
         if let Some(mut issue) =
@@ -1067,7 +1076,7 @@ fn append_managed_pair(
         {
             issue["asset"] = json!(asset);
             issue["side"] = json!(side);
-            incomplete.push(issue);
+            recorded.incomplete.push(issue);
         }
     }
     if matches!((&a, &b), (Some(first), Some(second)) if first["platform"] == second["platform"]) {
@@ -1125,8 +1134,7 @@ fn compare_managed(
     let mut pair = BTreeMap::<String, Value>::new();
     let mut current_asset: Option<String> = None;
     let mut findings = Vec::new();
-    let mut recorded = Vec::new();
-    let mut incomplete = Vec::new();
+    let mut recorded = RecordedComparison::default();
     let mut compared_hosts = BTreeSet::new();
     let mut skipped = 0usize;
     while let Some(row) = rows.next()? {
@@ -1145,7 +1153,6 @@ fn compare_managed(
                 same_scope,
                 &mut findings,
                 &mut recorded,
-                &mut incomplete,
                 &mut compared_hosts,
                 &mut skipped,
             );
@@ -1181,7 +1188,6 @@ fn compare_managed(
             same_scope,
             &mut findings,
             &mut recorded,
-            &mut incomplete,
             &mut compared_hosts,
             &mut skipped,
         );
@@ -1208,12 +1214,15 @@ fn compare_managed(
         "managed":true, "same_scope":same_scope, "complete":complete,
         "known":[first["discovered"], second["discovered"]], "received":[first["received"], second["received"]],
         "paired":compared_hosts.len(), "compared_hosts":compared_hosts.len(), "skipped":skipped,
-        "windows_oval_comparison":recorded,
+        "windows_oval_comparison":recorded.rows,
         "coverage_shared":left.keys().filter(|key| right.contains_key(*key)).count(),
         "node_count":nodes.len(), "nodes":nodes, "oval":counts, "finding_count":finding_count, "findings":findings,
     });
-    if !incomplete.is_empty() {
-        delta["windows_oval_incomplete"] = Value::Array(incomplete);
+    if !recorded.rows.is_empty() {
+        delta["windows_oval_quality"] = recorded.quality.summary();
+    }
+    if !recorded.incomplete.is_empty() {
+        delta["windows_oval_incomplete"] = Value::Array(recorded.incomplete);
     }
     Ok(delta)
 }
@@ -1511,7 +1520,9 @@ mod tests {
         ] {
             a["report"]["windows_oval"]["host"] = left;
             b["report"]["windows_oval"]["host"] = right;
-            for row in windows_oval_summary("fixture", Some(&a), Some(&b), true) {
+            for row in
+                windows_oval_summary("fixture", Some(&a), Some(&b), true, &mut Default::default())
+            {
                 assert_eq!(row["matched"], 0);
                 assert_eq!(row["opposite"], 0);
                 assert_eq!(row["unpaired_before"], row["before"]);
@@ -1520,7 +1531,7 @@ mod tests {
         }
         a["report"]["windows_oval"]["host"] = json!("SYSTEM.TEST.");
         assert_eq!(
-            windows_oval_summary("fixture", Some(&a), Some(&b), true)[0]["opposite"],
+            windows_oval_summary("fixture", Some(&a), Some(&b), true, &mut Default::default())[0]["opposite"],
             1
         );
     }
@@ -1550,9 +1561,12 @@ mod tests {
             result: json!({}),
         };
         let pair = BTreeMap::from([("a".into(), a), ("b".into(), b)]);
-        let (mut findings, mut answers, mut compared, mut skipped) =
-            (Vec::new(), Vec::new(), BTreeSet::new(), 0);
-        let mut incomplete = Vec::new();
+        let (mut findings, mut answers, mut compared, mut skipped) = (
+            Vec::new(),
+            RecordedComparison::default(),
+            BTreeSet::new(),
+            0,
+        );
         append_managed_pair(
             asset,
             &pair,
@@ -1563,12 +1577,12 @@ mod tests {
             true,
             &mut findings,
             &mut answers,
-            &mut incomplete,
             &mut compared,
             &mut skipped,
         );
-        assert_eq!(answers, expected);
-        assert!(incomplete.is_empty());
+        assert_eq!(answers.rows, expected);
+        assert!(answers.incomplete.is_empty());
+        assert_eq!(answers.quality.summary()["opposite"], 1);
         assert_eq!((compared.len(), skipped, findings.len()), (1, 0, 0));
     }
 
@@ -1595,7 +1609,7 @@ mod tests {
             ("a".into(), snapshot(json!([]))),
             ("b".into(), snapshot(json!([item("one"), item("two")]))),
         ]);
-        let (mut answers, mut incomplete) = (Vec::new(), Vec::new());
+        let mut answers = RecordedComparison::default();
         append_managed_pair(
             asset,
             &pair,
@@ -1606,18 +1620,18 @@ mod tests {
             true,
             &mut Vec::new(),
             &mut answers,
-            &mut incomplete,
             &mut BTreeSet::new(),
             &mut 0,
         );
-        assert_eq!(answers.len(), 2);
+        assert_eq!(answers.rows.len(), 2);
         assert!(
             answers
+                .rows
                 .iter()
                 .all(|r| r["before"] == 0 && r["after"] == 1 && r["matched"] == 0)
         );
         assert_eq!(
-            incomplete,
+            answers.incomplete,
             vec![
                 json!({"asset":asset,"side":"before","declared":3,"observed":0,"invalid_rows":false}),
                 json!({"asset":asset,"side":"after","declared":3,"observed":2,"invalid_rows":false}),
@@ -1628,7 +1642,9 @@ mod tests {
     #[test]
     fn recorded_windows_summary_keeps_inconsistent_or_incomplete_rows_unpaired() {
         let a = recorded_snapshot("true");
-        let summary = |b: &Value| windows_oval_summary("sample", Some(&a), Some(b), true);
+        let summary = |b: &Value| {
+            windows_oval_summary("sample", Some(&a), Some(b), true, &mut Default::default())
+        };
         for (field, value) in [
             ("version", json!("2")),
             ("version", json!(1)),
@@ -1671,15 +1687,17 @@ mod tests {
         b["report"]["host"] = json!("other");
         assert!(summary(&b).iter().all(|r| r["matched"] == 0));
         assert!(
-            windows_oval_summary("sample", Some(&a), Some(&a), false)
+            windows_oval_summary("sample", Some(&a), Some(&a), false, &mut Default::default())
                 .iter()
                 .all(|r| r["matched"] == 0)
         );
         assert_eq!(
-            windows_oval_summary("sample", None, Some(&a), true)[0]["unpaired_after"],
+            windows_oval_summary("sample", None, Some(&a), true, &mut Default::default())[0]["unpaired_after"],
             2
         );
-        assert!(windows_oval_summary("sample", None, None, true).is_empty());
+        assert!(
+            windows_oval_summary("sample", None, None, true, &mut Default::default()).is_empty()
+        );
     }
 
     #[test]
@@ -1689,7 +1707,9 @@ mod tests {
         part["results_sha256"] = json!("c".repeat(64));
         let mut b = a.clone();
         b["report"]["windows_oval"]["results"][0]["result"] = json!("false");
-        let summary = |b: &Value| windows_oval_summary("sample", Some(&a), Some(b), true);
+        let summary = |b: &Value| {
+            windows_oval_summary("sample", Some(&a), Some(b), true, &mut Default::default())
+        };
         let rows = summary(&b);
         assert_eq!(rows[0]["matched"], 1);
         assert_eq!(rows[0]["opposite"], 0);
@@ -2089,6 +2109,10 @@ mod tests {
             let stored_answers = |html: &str| {
                 assert!(html.contains("Сверка сохранённых ответов Windows OVAL"));
                 assert!(html.contains("true ↔ false · 1"));
+                assert!(html.contains("Как изменились ответы"));
+                assert!(html.contains("совпало 2 из 3 ответов"));
+                assert!(html.contains("Противоположных ответов — <strong>1</strong>"));
+                assert!(!html.contains("Почему строки остались без пары"));
                 assert!(html.contains("alpha") && html.contains("beta"));
                 assert!(!html.contains("private title"));
             };
@@ -2158,6 +2182,7 @@ mod tests {
                 "{body}"
             );
             assert!(!body.contains("windows-oval-title"));
+            assert!(!body.contains("Как изменились ответы"));
             for format in ["html", "pdf"] {
                 let response = app
                     .clone()

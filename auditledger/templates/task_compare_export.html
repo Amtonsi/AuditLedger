@@ -70,6 +70,8 @@
       {% if issue.declared is none %}Заявленное число строк неизвестно{% else %}Заявлено строк — {{ issue.declared }}{% endif %}, доступно — {{ issue.observed }}.{% if issue.invalid_rows %} Повреждён список ответов.{% endif %}</p>
     {% endfor %}
     {% if delta.windows_oval_comparison %}
+    {% include "_answer_quality.html" %}
+    <h3>По узлам и профилям</h3>
     <p>Стрелка → показывает число ответов в раннем и позднем запусках. Ответы Windows OVAL учитываются отдельно от БДУ и CVE.
       Изменение ответа само по себе не подтверждает появление или устранение уязвимости.</p>
     <div class="scroll" role="region" aria-labelledby="windows-oval-title" tabindex="0"><table>

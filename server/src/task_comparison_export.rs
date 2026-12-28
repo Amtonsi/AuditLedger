@@ -112,6 +112,83 @@ fn pdf_profile(profile: &str) -> String {
     text
 }
 
+fn quality_items(items: &mut Vec<TextPdfItem>, quality: &Value) {
+    let Some(matched) = quality["matched"].as_u64() else {
+        return;
+    };
+    items.push(TextPdfItem::Section("Как изменились ответы".into()));
+    if matched > 0 {
+        items.push(TextPdfItem::Text(format!(
+            "Совпало {} из {matched} пар. Одинаковые true или false — {}. В обоих запусках unknown — {}. Противоположных ответов — {}. После true или false стало unknown — {}, not evaluated — {}.",
+            quality["equal"], quality["boolean_equal"], quality["same_unknown"], quality["opposite"],
+            quality["to_unknown"], quality["to_not_evaluated"],
+        )));
+        items.push(TextPdfItem::Text(
+            "Число пар по всем профилям. Строка — ранний запуск, столбец — поздний.".into(),
+        ));
+        let mut columns = vec!["Ранее / позже".to_string()];
+        columns.extend(
+            quality["columns"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|s| dash(s).to_owned()),
+        );
+        let rows = quality["matrix"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| {
+                let mut fields = vec![dash(&row["state"]).to_string()];
+                fields.extend(
+                    row["cells"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(Value::to_string),
+                );
+                fields
+            })
+            .collect();
+        items.push(TextPdfItem::Table {
+            columns,
+            rows,
+            widths: vec![84.0, 43.0, 48.0, 72.0, 51.0, 98.0, 100.0],
+        });
+    } else {
+        items.push(TextPdfItem::Text(
+            "Нет сопоставимых ответов Windows OVAL. Оценить изменения нельзя.".into(),
+        ));
+    }
+    if let Some(excluded) = quality["excluded"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+    {
+        items.push(TextPdfItem::Section(
+            "Почему строки остались без пары".into(),
+        ));
+        items.push(TextPdfItem::Table {
+            columns: vec![
+                "Причина".into(),
+                "Ранний запуск".into(),
+                "Поздний запуск".into(),
+            ],
+            rows: excluded
+                .iter()
+                .map(|row| {
+                    vec![
+                        dash(&row["label"]).to_string(),
+                        row["before"].to_string(),
+                        row["after"].to_string(),
+                    ]
+                })
+                .collect(),
+            widths: vec![296.0, 100.0, 100.0],
+        });
+    }
+    items.push(TextPdfItem::Section("По узлам и профилям".into()));
+}
+
 fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
     let delta = &context["delta"];
     let older = &context["older"];
@@ -301,6 +378,7 @@ fn pdf_items(context: &Value) -> Vec<TextPdfItem> {
         )));
     }
     if let Some(comparisons) = comparisons {
+        quality_items(&mut items, &delta["windows_oval_quality"]);
         items.push(TextPdfItem::Text(
             "Стрелка → показывает число ответов в раннем и позднем запусках. Ответы Windows OVAL учитываются отдельно от БДУ и CVE. Изменение ответа само по себе не подтверждает появление или устранение уязвимости.".into(),
         ));
@@ -395,6 +473,64 @@ mod tests {
             payload: json!({}),
             result: json!({}),
         }
+    }
+
+    #[test]
+    fn quality_in_html_and_pdf_uses_the_same_aggregate_as_the_comparison() {
+        let make = |status: &str| {
+            json!({
+                "evaluation":{"parts":[{"profile":"alpha", "rules_sha256":"a".repeat(64)}]},
+                "results":[{"source_profile":"alpha","id":"oval:fixture:def:1","source_instance":"1",
+                            "version":"1","result":status,"title":"private title"}]
+            })
+        };
+        let mut quality = crate::oval_compare::AnswerQuality::default();
+        let mut rows = crate::oval_compare::recorded_summary(
+            "host",
+            &make("false"),
+            &make("unknown"),
+            true,
+            &mut quality,
+        );
+        rows.extend(crate::oval_compare::recorded_summary(
+            "other",
+            &make("true"),
+            &Value::Null,
+            false,
+            &mut quality,
+        ));
+        let delta = json!({
+            "managed":true,"same_scope":true,"complete":true,"paired":1,"skipped":1,"nodes":[],
+            "findings":[],"oval":{},"windows_oval_comparison":rows,"windows_oval_quality":quality.summary()
+        });
+        let early = run("old", "Ранний");
+        let late = run("new", "Поздний");
+        let html = String::from_utf8(render(&delta, &early, &late, "html").unwrap().0).unwrap();
+        let data = context(&delta, &early, &late).unwrap();
+        let items = pdf_items(&data);
+        assert!(items.iter().any(
+            |item| matches!(item, TextPdfItem::Table { columns, rows, .. }
+            if columns.len() == 7 && rows.len() == 6 && rows[1][3] == "1")
+        ));
+        let text = items
+            .iter()
+            .filter_map(|v| match v {
+                TextPdfItem::Section(s) | TextPdfItem::Text(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        for view in [&text, &html] {
+            assert!(view.contains("Как изменились ответы"));
+            assert!(view.contains("Почему строки остались без пары"));
+            assert!(!view.contains("private title"));
+        }
+        assert!(
+            render(&delta, &early, &late, "pdf")
+                .unwrap()
+                .0
+                .starts_with(b"%PDF-")
+        );
     }
 
     #[test]

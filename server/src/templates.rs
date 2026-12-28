@@ -227,6 +227,10 @@ fn environment() -> Result<Environment<'static>, Error> {
         include_str!("../../auditledger/templates/tasks.html"),
     )?;
     env.add_template(
+        "_answer_quality.html",
+        include_str!("../../auditledger/templates/_answer_quality.html"),
+    )?;
+    env.add_template(
         "task_compare.html",
         include_str!("../../auditledger/templates/task_compare.html"),
     )?;

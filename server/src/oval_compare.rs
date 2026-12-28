@@ -3,6 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::DateTime;
 use serde_json::{Value, json};
 
+mod quality;
+pub(crate) use quality::AnswerQuality;
+
 const ORDER: &[&str] = &[
     "introduced",
     "persistent",
@@ -311,6 +314,7 @@ pub(crate) fn recorded_summary(
     baseline: &Value,
     current: &Value,
     comparable: bool,
+    quality: &mut AnswerQuality,
 ) -> Vec<Value> {
     let (before, left) = recorded_index(baseline);
     let (after, right) = recorded_index(current);
@@ -320,16 +324,46 @@ pub(crate) fn recorded_summary(
     for &name in before.keys().chain(after.keys()) {
         counts.entry(name).or_insert_with(RecordedCounts::default);
     }
-    if comparable && compatible_hosts(baseline, current) && compatible_revisions(baseline, current)
-    {
+    // Give each excluded input row a single reason, even for broken reports.
+    let blocked = if !complete_results(baseline) || !complete_results(current) {
+        Some("incomplete")
+    } else if before.is_empty() || after.is_empty() {
+        Some("missing")
+    } else if !comparable || !compatible_hosts(baseline, current) {
+        Some("context")
+    } else if !compatible_revisions(baseline, current) {
+        Some("catalog")
+    } else {
+        None
+    };
+    let a_total: usize = before.values().sum();
+    let b_total: usize = after.values().sum();
+    if let Some(reason) = blocked {
+        quality.exclude(reason, a_total, b_total);
+    } else {
+        let valid_left = left.values().flatten().count();
+        let valid_right = right.values().flatten().count();
+        quality.exclude("invalid", a_total - valid_left, b_total - valid_right);
+        let mut shared_keys = 0;
         for (key, old) in left {
             let (Some((old_kind, a)), Some(&Some((new_kind, b)))) = (old, right.get(&key)) else {
                 continue;
             };
             let (same_rules, same_output) = profile_revisions(first.get(key.0), second.get(key.0));
-            if old_kind != new_kind || !same_rules || (a != b && same_output) {
+            shared_keys += 1;
+            if old_kind != new_kind {
+                quality.exclude("class", 1, 1);
                 continue;
             }
+            if !same_rules {
+                quality.exclude("profile", 1, 1);
+                continue;
+            }
+            if a != b && same_output {
+                quality.exclude("conflict", 1, 1);
+                continue;
+            }
+            quality.record(a, b);
             let row = counts
                 .get_mut(key.0)
                 .expect("the index contains only counted profiles");
@@ -339,6 +373,11 @@ pub(crate) fn recorded_summary(
             row.unresolved +=
                 usize::from(!matches!(a, "true" | "false") || !matches!(b, "true" | "false"));
         }
+        quality.exclude(
+            "unmatched",
+            valid_left - shared_keys,
+            valid_right - shared_keys,
+        );
     }
     counts
         .into_iter()
@@ -576,6 +615,119 @@ mod tests {
     }
 
     #[test]
+    fn quality_counts_all_ordered_transitions_without_exposing_row_data() {
+        let mut before = Vec::new();
+        let mut after = Vec::new();
+        for (i, a) in crate::oval::RESULTS.iter().enumerate() {
+            for (j, b) in crate::oval::RESULTS.iter().enumerate() {
+                for _ in 0..=(6 * i + j) {
+                    let id = format!("oval:fixture:def:{}", before.len() + 1);
+                    let mut row = profiled("alpha", "1", a);
+                    row["id"] = json!(id);
+                    before.push(row.clone());
+                    row["result"] = json!(b);
+                    after.push(row);
+                }
+            }
+        }
+        after.reverse();
+        let mut quality = super::AnswerQuality::default();
+        let rows = super::recorded_summary(
+            "host",
+            &combined(before),
+            &combined(after),
+            true,
+            &mut quality,
+        );
+        let summary = quality.summary();
+        assert_eq!(summary["matched"], 666);
+        assert_eq!(summary["changed"], rows[0]["changed"]);
+        assert_eq!(summary["opposite"], 9);
+        assert_eq!(summary["to_unknown"], 12);
+        assert_eq!(summary["same_unknown"], 15);
+        assert_eq!(summary["excluded"], json!([]));
+        for (i, row) in summary["matrix"].as_array().unwrap().iter().enumerate() {
+            assert_eq!(row["state"], summary["columns"][i]);
+            for j in 0..6 {
+                assert_eq!(row["cells"][j], 6 * i + j + 1);
+            }
+        }
+        assert!(!summary.to_string().contains("fixture"));
+    }
+
+    #[test]
+    fn quality_exclusions_are_counted_once_per_side_and_keep_valid_pairs() {
+        let a = profiled("alpha", "1", "unknown");
+        let b = profiled("beta", "2", "false");
+        let old = combined(vec![a.clone(), a.clone(), b.clone()]);
+        let new = combined(vec![a, b]);
+        let mut quality = super::AnswerQuality::default();
+        let rows = super::recorded_summary("x", &old, &new, true, &mut quality);
+        let q = quality.summary();
+        assert_eq!(q["matched"], 1);
+        assert_eq!(q["excluded"][0]["code"], "invalid");
+        assert_eq!(q["excluded"][1]["code"], "unmatched");
+        assert_eq!(q["excluded"][0]["before"], 2);
+        assert_eq!(q["excluded"][1]["after"], 1);
+        for side in ["before", "after"] {
+            let total: u64 = q["excluded"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| r[side].as_u64().unwrap())
+                .sum();
+            assert_eq!(
+                total,
+                rows.iter()
+                    .map(|r| r[format!("unpaired_{side}")].as_u64().unwrap())
+                    .sum::<u64>()
+            );
+        }
+    }
+
+    #[test]
+    fn quality_explains_incompatible_reports_without_assigning_a_verdict() {
+        let a = combined(vec![profiled("alpha", "1", "true")]);
+        for code in [
+            "incomplete",
+            "missing",
+            "context",
+            "catalog",
+            "class",
+            "profile",
+            "conflict",
+        ] {
+            let mut old = a.clone();
+            let mut next = combined(vec![profiled("alpha", "1", "false")]);
+            match code {
+                "incomplete" => next["total"] = json!(2),
+                "missing" => next["results"] = json!([]),
+                "context" => (),
+                "catalog" => next["evaluation"]["definitions_sha256"] = json!("b".repeat(64)),
+                "class" => next["results"][0]["class"] = json!("inventory"),
+                "profile" => next["evaluation"]["parts"][0]["rules_sha256"] = json!("c".repeat(64)),
+                "conflict" => {
+                    for r in [&mut old, &mut next] {
+                        r["evaluation"]["parts"][0]["results_sha256"] = json!("d".repeat(64));
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let mut quality = super::AnswerQuality::default();
+            super::recorded_summary("x", &old, &next, code != "context", &mut quality);
+            let summary = quality.summary();
+            assert_eq!(summary["matched"], 0);
+            assert_eq!(summary["excluded"].as_array().unwrap().len(), 1);
+            assert_eq!(summary["excluded"][0]["code"], code);
+            assert_eq!(summary["excluded"][0]["before"], 1);
+            assert_eq!(
+                summary["excluded"][0]["after"],
+                usize::from(code != "missing")
+            );
+        }
+    }
+
+    #[test]
     fn recorded_cross_class_conflict_is_limited_to_the_original_source() {
         for (field, kind) in [("policy_results", "patch"), ("results", "inventory")] {
             let mut a = combined(vec![
@@ -633,7 +785,10 @@ mod tests {
             super::recorded_incomplete(&empty),
             Some(json!({"declared":3, "observed":0, "invalid_rows":false}))
         );
-        assert!(super::recorded_summary("sample", &empty, &empty, true).is_empty());
+        assert!(
+            super::recorded_summary("sample", &empty, &empty, true, &mut Default::default())
+                .is_empty()
+        );
     }
 
     #[test]
@@ -657,7 +812,8 @@ mod tests {
                 assert_eq!(counts["inconclusive"], 1);
                 assert_eq!(rows[0]["reason"], reason);
                 assert_eq!(
-                    super::recorded_summary("test", first, second, true)[0]["matched"],
+                    super::recorded_summary("test", first, second, true, &mut Default::default())
+                        [0]["matched"],
                     0
                 );
             }
@@ -687,7 +843,7 @@ mod tests {
             assert_eq!(rows[0]["title"], "");
             assert_eq!(rows[0]["references"], json!([]));
             assert_eq!(
-                super::recorded_summary("sample", &a, &b, true)[0]["matched"],
+                super::recorded_summary("sample", &a, &b, true, &mut Default::default())[0]["matched"],
                 0
             );
         }

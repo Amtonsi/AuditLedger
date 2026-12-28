@@ -1,0 +1,42 @@
+{% if delta.windows_oval_quality %}
+{% set q = delta.windows_oval_quality %}
+<h3 id="answer-quality">Как изменились ответы</h3>
+{% if q.matched %}
+<p>В сопоставленных парах совпало {{ q.equal }} из {{ q.matched }} ответов.
+  Из них {{ q.boolean_equal }} — одинаковые <code>true</code> или <code>false</code>,
+  {{ q.same_unknown }} — <code>unknown</code> в обоих запусках.</p>
+<p>Противоположных ответов — <strong>{{ q.opposite }}</strong>.
+  Вместо <code>true</code> или <code>false</code> стало
+  <code>unknown</code> в <strong>{{ q.to_unknown }}</strong> парах,
+  <code>not evaluated</code> в <strong>{{ q.to_not_evaluated }}</strong> парах.</p>
+<div class="scroll" role="region" aria-labelledby="answer-quality" tabindex="0">
+  <table class="coverage-table">
+    <caption>Число пар по всем профилям. Строка — ранний запуск, столбец — поздний.</caption>
+    <thead><tr><th scope="col">Раньше ↓ / Позже →</th>
+      {% for state in q.columns %}<th scope="col"><code>{{ state }}</code></th>{% endfor %}
+    </tr></thead>
+    <tbody>{% for row in q.matrix %}<tr>
+      <th scope="row"><code>{{ row.state }}</code></th>
+      {% for count in row.cells %}<td>{% if count %}<strong>{{ count }}</strong>{% else %}0{% endif %}</td>{% endfor %}
+    </tr>{% endfor %}</tbody>
+  </table>
+</div>
+<p class="operations-note"><code>unknown</code> — недостаточно данных,
+  <code>error</code> — ошибка, <code>not evaluated</code> — проверка пропущена,
+  <code>not applicable</code> — условие неприменимо. Единица подсчёта — пара ответов.</p>
+{% else %}
+<p class="operations-note">Нет сопоставимых ответов Windows OVAL. Оценить изменения нельзя.</p>
+{% endif %}
+{% if q.excluded %}
+<h3 id="unpaired-reasons">Почему строки остались без пары</h3>
+<div class="scroll" role="region" aria-labelledby="unpaired-reasons" tabindex="0">
+  <table class="coverage-table">
+    <caption>Каждая исключённая строка учитывается один раз со своей стороны.</caption>
+    <thead><tr><th scope="col">Причина</th><th scope="col">Ранний запуск</th><th scope="col">Поздний запуск</th></tr></thead>
+    <tbody>{% for reason in q.excluded %}<tr>
+      <th scope="row">{{ reason.label }}</th><td>{{ reason.before }}</td><td>{{ reason.after }}</td>
+    </tr>{% endfor %}</tbody>
+  </table>
+</div>
+{% endif %}
+{% endif %}

@@ -1,9 +1,13 @@
 """Compare stored Windows answers separately from vulnerability findings."""
 from copy import deepcopy
+import itertools
+import json
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 import unittest
 
 from auditledger import task_compare
+from auditledger.answer_quality import AnswerQuality, STATES
 
 
 def row(profile, number, answer, *, instance="1", source="1", version="1", kind=None):
@@ -33,6 +37,100 @@ def compare(before, after, same_scope=True):
 
 
 class RecordedWindowsTests(unittest.TestCase):
+    def test_invalid_values_never_enter_quality_totals(self):
+        stats = AnswerQuality()
+        for result in (None, [], "TRUE", "unavailable"):
+            with self.assertRaises(ValueError):
+                stats.record(result, "true")
+            with self.assertRaises(ValueError):
+                stats.record("true", result)
+        for reason, n in (("invalid", -1), ("missing", True), ("other", 1)):
+            with self.assertRaises(ValueError):
+                stats.exclude(reason, 1, n)
+        self.assertEqual(stats.summary(), AnswerQuality().summary())
+
+    def test_quality_keeps_every_direction_and_never_contains_titles(self):
+        # A different weight per cell catches transposition as well as lost answers.
+        left, right = [], []
+        for weight, (a, b) in enumerate(itertools.product(STATES, repeat=2), 1):
+            for _ in range(weight):
+                n = len(left) + 1
+                left.append(row("alpha", n, a))
+                right.append(row("alpha", n, b))
+        source = sample(*left)["report"]
+        target = sample(*reversed(right))["report"]
+        delta = self.inventory_delta(source, target)
+        q = delta["windows_oval_quality"]
+        self.assertEqual(q["columns"], list(STATES))
+        self.assertEqual([r["state"] for r in q["matrix"]], list(STATES))
+        self.assertEqual([v for r in q["matrix"] for v in r["cells"]], list(range(1, 37)))
+        self.assertEqual(q["matched"], 666)
+        self.assertEqual(q["equal"] + q["changed"], q["matched"])
+        self.assertEqual(q["opposite"], 9)
+        self.assertEqual(q["to_unknown"], 12)
+        self.assertEqual(q["same_unknown"], 15)
+        self.assertFalse(q["excluded"])
+        self.assertNotIn("private", json.dumps(q))
+        self.assertNotIn("oval:fixture", json.dumps(q))
+        self.assertEqual(delta["findings"], [])
+
+    def test_archived_totals_distinguish_unknown_from_loss_of_a_boolean_answer(self):
+        # Aggregate counts only. No source system, identifier or vulnerability input is needed.
+        path = Path(__file__).resolve().parents[1] / "docs/acceptance/scanoval-matrix-qa33.json"
+        archive = json.loads(path.read_text(encoding="utf-8-sig"))
+        self.assertFalse(archive["same_state_proven"])
+        stats = AnswerQuality()
+        for a, counts in archive["total"]["independent_snapshot"]["matrix"].items():
+            for b, count in counts.items():
+                for _ in range(count):
+                    stats.record(a, b)
+        q = stats.summary()
+        self.assertEqual((q["matched"], q["equal"], q["changed"]), (96178, 57557, 38621))
+        self.assertEqual((q["boolean_equal"], q["opposite"]), (57529, 19))
+        self.assertEqual((q["to_unknown"], q["same_unknown"], q["to_not_evaluated"]), (38108, 28, 355))
+        self.assertEqual(sum(q["matrix"][0]["cells"][1:]), 86)
+
+    def test_invalid_duplicate_missing_and_conflict_counts_are_disjoint(self):
+        a = row("alpha", 1, "true")
+        invalid = dict(row("alpha", 2, "true"), result="malformed")
+        old = sample(a, a, invalid, row("alpha", 3, "false"), row("beta", 4, "true"))["report"]
+        new = sample(a, row("alpha", 2, "true"), row("alpha", 3, "false", kind="inventory"),
+                     row("beta", 4, "unknown"))["report"]
+        for x in old, new:
+            x["windows_oval"]["evaluation"]["parts"][1]["results_sha256"] = "d" * 64
+        for left, right, reverse in ((old, new, False), (new, old, True)):
+            delta = self.inventory_delta(left, right)
+            q = delta["windows_oval_quality"]
+            self.assertEqual(q["matched"], 0)
+            reasons = {r["code"]: (r["before"], r["after"]) for r in q["excluded"]}
+            expected = {"invalid": (3, 0), "unmatched": (0, 2), "class": (1, 1), "conflict": (1, 1)}
+            self.assertEqual(reasons, {k: v[::-1] if reverse else v for k, v in expected.items()})
+            for side in ("before", "after"):
+                self.assertEqual(sum(r[side] for r in q["excluded"]),
+                                 sum(r["unpaired_" + side] for r in delta["windows_oval_comparison"]))
+
+    def test_report_level_reasons_do_not_turn_exclusions_into_transitions(self):
+        baseline = sample(row("alpha", 1, "true"))["report"]
+        for code in ("context", "incomplete", "profile", "catalog", "missing"):
+            with self.subTest(code=code):
+                target = deepcopy(baseline)
+                report = target["windows_oval"]
+                if code == "context":
+                    report["host"] = "another.example"
+                elif code == "incomplete":
+                    report["total"] = 3
+                elif code == "profile":
+                    report["evaluation"]["parts"][0]["rules_sha256"] = "c" * 64
+                elif code == "catalog":
+                    report["evaluation"]["definitions_sha256"] = "c" * 64
+                else:
+                    target.clear()
+                q = self.inventory_delta(baseline, target)["windows_oval_quality"]
+                self.assertEqual(q["matched"], 0)
+                self.assertEqual([r["code"] for r in q["excluded"]], [code])
+                self.assertEqual(q["excluded"][0]["before"], 1)
+                self.assertEqual(q["excluded"][0]["after"], int(code != "missing"))
+
     def inventory_delta(self, before, after):
         # In-memory rows only. Neither storage nor a database is opened.
         db = MagicMock()
@@ -192,6 +290,9 @@ class RecordedWindowsTests(unittest.TestCase):
         self.assertEqual((delta["finding_count"], delta["oval"], delta["findings"]), (0, {}, []))
         self.assertEqual((delta["paired"], delta["skipped"]), (1, 1))
         first, second = delta["windows_oval_comparison"]
+        quality = delta["windows_oval_quality"]
+        self.assertEqual((quality["matched"], quality["opposite"]), (1, 1))
+        self.assertEqual(quality["excluded"][0]["after"], 1)
         self.assertEqual((first["matched"], first["opposite"]), (1, 1))
         self.assertEqual((second["asset"], second["unpaired_after"]), ("192.0.2.101", 1))
         self.assertNotIn("private", str(delta))

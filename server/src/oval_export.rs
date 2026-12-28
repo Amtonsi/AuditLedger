@@ -5,6 +5,8 @@ use serde_json::{Value, json};
 
 use crate::auth::AuthError;
 
+mod pdf_unicode;
+
 const RESULT_ORDER: [&str; 6] = [
     "true",
     "false",
@@ -928,12 +930,13 @@ fn pdf_with_title(mut bytes: Vec<u8>, title: &str) -> Result<Vec<u8>, AuthError>
 
     // printpdf 0.7 writes raw UTF-8 into the Info dictionary. PDF 1.3
     // readers treat a text string without a BOM as PDFDocEncoding.
-    if title.is_ascii() {
-        return Ok(bytes);
-    }
     // Edit only our own newly rendered document. Let the PDF writer rebuild
     // object offsets so that embedded fonts and page streams stay intact.
     let mut doc = Document::load_mem(&bytes).map_err(|_| AuthError::Unavailable)?;
+    let changed = pdf_unicode::fix_font_maps(&mut doc)?;
+    if title.is_ascii() && !changed {
+        return Ok(bytes);
+    }
     let info = doc
         .trailer
         .get(b"Info")
