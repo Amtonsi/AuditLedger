@@ -1430,7 +1430,8 @@ mod tests {
     fn empty_and_unavailable_facts_stay_explicit() {
         let empty = json!({"asset": "192.0.2.6", "report": {}});
         let html = String::from_utf8(render_html(&empty).unwrap()).unwrap();
-        assert!(html.contains("Совпадений по проверенным версиям нет."));
+        assert!(html.contains("Оценка по каталогу CVE не подтверждена."));
+        assert!(!html.contains("Совпадений по проверенным версиям нет."));
         assert!(html.contains("Полная инвентаризация ПО"));
 
         let mut unavailable = rich_snapshot();
@@ -1440,6 +1441,26 @@ mod tests {
         let html = String::from_utf8(render_html(&unavailable).unwrap()).unwrap();
         assert!(html.contains("SSH · Недоступно"));
         assert!(!html.contains("SSH · Собрано</td>"));
+    }
+
+    #[test]
+    fn html_distinguishes_unavailable_catalog_from_evaluated_empty_results() {
+        for status in ["unavailable", "evaluated"] {
+            let snapshot = json!({"report":{"audit":{"catalog_status":status}}});
+            let html = String::from_utf8(render_html(&snapshot).unwrap()).unwrap();
+            let evaluated = status == "evaluated";
+            for label in [
+                "Совпадений по проверенным версиям нет.",
+                "Карточки уязвимостей по версиям ПО и ОС · 0",
+                "class=\"chart\"",
+            ] {
+                assert_eq!(html.contains(label), evaluated, "{status}: {label}");
+            }
+            assert_eq!(
+                html.contains("Для этого снимка редакция CVE недоступна."),
+                !evaluated
+            );
+        }
     }
 
     #[test]

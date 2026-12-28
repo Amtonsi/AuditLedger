@@ -401,6 +401,12 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
     value = lambda name: _report_section(sections, name)
     build = value("build")
     cve_matches = audit.get("vulnerability_matches", [])
+    catalog_status = audit.get("catalog_status")
+    catalog_notice = ""
+    if catalog_status == "unavailable":
+        catalog_notice = "Для этого снимка редакция CVE недоступна."
+    elif catalog_status != "evaluated":
+        catalog_notice = "Оценка по каталогу CVE не подтверждена."
     order = FindingOrder(audit, anchor_prefix)
     matches = order.matches
     assessment_for = inventory_assessment(audit)
@@ -507,7 +513,7 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
          report.get("facts_captured_at") or snapshot.get("captured_at")),
         *provenance,
         ("Доступ", "Подписанный снимок из папки" if offline else f"{snapshot['transport'].upper()} · {snapshot['identity']}"),
-        ("CVE по диапазонам версий", num(len(cve_matches)) if audit.get("catalog_status") == "evaluated" else "Каталог недоступен"),
+        ("CVE по диапазонам версий", num(len(cve_matches)) if cve_matches or not catalog_notice else catalog_notice),
         ("БДУ без присвоенной CVE", num(len(audit.get("bdu_only", [])))),
     ], (123, 380))
     brief("Результаты CVE показывают совпадение диапазонов поставщика. Проверяемая функция может зависеть от конфигурации узла. Цвет обозначает уровень, который также подписан текстом.")
@@ -837,8 +843,10 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
                                               for url, label in links), detail))
 
     app_matches = [item for item in matches if not windows_finding(item)]
-    if not app_matches:
+    if not app_matches and not catalog_notice:
         brief("В этом снимке нет совпадений CVE по версиям приложений.")
+    elif catalog_notice:
+        brief(catalog_notice)
     for item in app_matches:
         cve_detail(item)
     if exclusions := audit.get("platform_exclusions"):
@@ -885,8 +893,8 @@ def pdf_story(snapshot, *, anchor_prefix="", include_toc=True):
               f"из {num(len(linked_bdu))} карточек БДУ.")
     table(["Источник", "Редакция", "Охват"], [(name.upper(), revision.get("revision_label"), revision.get("coverage"))
           for name, revision in sources.items()], (108, 282, 119))
-    if audit.get("catalog_status") != "evaluated":
-        brief("Активная редакция CVE недоступна для этого снимка. Результаты инвентаризации и проверок конфигурации сохранены.")
+    if catalog_notice:
+        brief(catalog_notice)
     linked = [item for item in matches if not item["id"].startswith("BDU:") and item.get("bdu_ids")]
     if linked:
         sub("Подтверждённые идентификаторы БДУ")

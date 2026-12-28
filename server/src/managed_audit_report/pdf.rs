@@ -361,7 +361,9 @@ fn linux_oval(out: &mut Story, snapshot: &Value) -> Result<(), AuthError> {
 
 fn overview(out: &mut Story, audit: &Value, matches: &[Value]) {
     out.section("Сводка рисков по версиям ПО и ОС");
-    if audit["catalog_status"] != "evaluated" {
+    if audit["catalog_status"] == "unavailable" {
+        out.text("Для этого снимка редакция CVE недоступна.");
+    } else if audit["catalog_status"] != "evaluated" {
         out.text("Оценка по каталогу CVE не подтверждена. Доступные результаты инвентаризации приведены ниже.");
     }
     if matches.is_empty() {
@@ -1012,10 +1014,14 @@ fn findings(out: &mut Story, report: &Value, matches: &[Value], tables: &AuditTa
             );
         }
     }
-    out.section(&format!(
-        "Карточки уязвимостей по версиям ПО и ОС · {}",
-        matches.len()
-    ));
+    if matches.is_empty() && audit["catalog_status"] != "evaluated" {
+        out.section("Карточки уязвимостей по версиям ПО и ОС · нет подтверждённой оценки CVE");
+    } else {
+        out.section(&format!(
+            "Карточки уязвимостей по версиям ПО и ОС · {}",
+            matches.len()
+        ));
+    }
     if oval_section(report, "windows_oval").is_some_and(Value::is_object) {
         out.text("Результаты Windows OVAL показаны отдельно и в число карточек не входят.");
     }
@@ -1358,6 +1364,21 @@ mod tests {
         let unavailable = story_text(&snapshot);
         assert!(unavailable.contains("Каталог NVD недоступен"));
         assert!(!unavailable.contains(no_matches));
+    }
+
+    #[test]
+    fn pdf_does_not_present_an_unconfirmed_catalog_as_zero_cards() {
+        for (audit, notice) in [
+            (json!({}), "Оценка по каталогу CVE не подтверждена."),
+            (
+                json!({"catalog_status":"unavailable"}),
+                "Для этого снимка редакция CVE недоступна.",
+            ),
+        ] {
+            let text = story_text(&json!({"report":{"audit":audit}}));
+            assert!(text.contains(notice));
+            assert!(!text.contains("Карточки уязвимостей по версиям ПО и ОС · 0"));
+        }
     }
 
     #[test]

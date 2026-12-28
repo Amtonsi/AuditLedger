@@ -193,6 +193,11 @@ class SnapshotUiTests(TestCase):
     def test_positive_oval_count_is_separate_from_zero_version_matches(self):
         saved = snapshot()
         saved["report"]["audit"].update(vulnerability_matches=[], bdu_only=[])
+        unconfirmed = managed_audit_report.render_html(saved)
+        self.assertIn("Уязвимость» · условие выполнено 1", SnapshotPage(unconfirmed).summary)
+        self.assertIn("Оценка по каталогу CVE не подтверждена.", unconfirmed)
+        self.assertNotIn("Карточки уязвимостей по версиям ПО и ОС · 0", unconfirmed)
+        saved["report"]["audit"]["catalog_status"] = "evaluated"
         html = managed_audit_report.render_html(saved)
         self.assertIn("Уязвимость» · условие выполнено 1", SnapshotPage(html).summary)
         self.assertIn("Карточки уязвимостей по версиям ПО и ОС · 0", html)

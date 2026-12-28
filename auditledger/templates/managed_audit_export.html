@@ -164,7 +164,17 @@
     {% if bdus %}<span>{% for code in bdus %}<a href="https://bdu.fstec.ru/vul/{{ code.split(':')[-1] }}">{{ code }}</a>{{ ", " if not loop.last }}{% endfor %}</span>{% if cves %}<br>{% endif %}{% endif %}
     {% if cves or not bdus %}<span>{% for code in cves %}<a href="https://www.cve.org/CVERecord?id={{ code }}">{{ code }}</a>{{ ", " if not loop.last }}{% else %}{{ fallback }}{% endfor %}</span>{% endif %}
   {% endmacro %}
-  <div class="top" id="overview">
+  {% set evaluated = audit.catalog_status == "evaluated" %}
+  <div id="overview">
+  {% if not evaluated %}
+  <section class="card">
+    <h2>Сводка рисков по версиям ПО и ОС</h2>
+    <p>{% if audit.catalog_status == "unavailable" %}Для этого снимка редакция CVE недоступна.{% else %}Оценка по каталогу CVE не подтверждена.{% endif %}</p>
+    {% if matches %}<p>Ниже показаны карточки, сохранённые в снимке.</p>{% endif %}
+  </section>
+  {% endif %}
+  {% if evaluated or matches %}
+  <div class="top">
     <section class="card">
       <h2>ПО с наивысшим риском</h2>
       <div class="scroll"><table><thead><tr><th>Продукт и версия</th><th>Макс. риск</th><th>БДУ / CVE</th></tr></thead><tbody>
@@ -179,6 +189,8 @@
       <div class="bar {{ level }}"><span>{{ label }}</span><meter min="0" max="{{ chart_max }}" value="{{ chart[level] }}" aria-label="{{ label }}"></meter><span>{{ chart[level] }}</span></div>
       {% endfor %}</div>
     </figure>
+  </div>
+  {% endif %}
   </div>
   {% if audit.catalogs and audit.catalogs.bdu %}<p class="muted">БДУ ФСТЭК · {{ "полная выгрузка" if audit.catalogs.bdu.coverage == "complete" else "выборка" }} · {{ audit.catalogs.bdu.record_count | default("—") }} карточек.</p>{% endif %}
   <details id="assignment">
@@ -199,7 +211,7 @@
     </tbody></table></div>
   </details>
   <details id="vulnerabilities">
-    <summary>Карточки уязвимостей по версиям ПО и ОС · {{ matches | length }}</summary>
+    <summary>Карточки уязвимостей по версиям ПО и ОС{% if evaluated or matches %} · {{ matches | length }}{% else %} · нет подтверждённой оценки CVE{% endif %}</summary>
     <div class="interior">
       {% if report.windows_oval %}<p class="muted">Результаты Windows OVAL показаны отдельно и в число карточек не входят.</p>{% endif %}
       <p class="muted">Карточка начинается с применимого БДУ. CVE проверяется дополнительно или используется самостоятельно, когда применимого БДУ нет.</p>

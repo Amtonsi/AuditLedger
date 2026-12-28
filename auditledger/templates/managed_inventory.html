@@ -187,8 +187,9 @@
     {% if cves or bdu_only or audit.catalog_status == "evaluated" %}
     <p>Карточки уязвимостей по версиям ПО и ОС · {{ cves + bdu_only }}. Перечень с уровнями риска доступен в HTML и PDF.</p>
     {% endif %}
-    {% if audit.catalog_status == "evaluated" or cves %}<p>Совпадений CVE по версиям · {{ cves }}.</p>
-    {% else %}<p>Для этого снимка редакция CVE недоступна.</p>{% endif %}
+    {% if audit.catalog_status == "evaluated" or cves %}<p>Совпадений CVE по версиям · {{ cves }}.</p>{% endif %}
+    {% if audit.catalog_status == "unavailable" %}<p>Для этого снимка редакция CVE недоступна.</p>
+    {% elif audit.catalog_status != "evaluated" %}<p>Оценка по каталогу CVE не подтверждена.</p>{% endif %}
     {% if bdu_only %}<p>БДУ без присвоенной CVE · {{ bdu_only }}.</p>{% endif %}
     {% if audit.os_catalog_note %}<p>{{ audit.os_catalog_note }}</p>{% endif %}
     {% if audit.applicability_counts %}<p>Подтверждено {{ audit.applicability_counts.get('confirmed', 0) }} · вероятно {{ audit.applicability_counts.get('probable', 0) }} · недостаточно данных {{ audit.applicability_counts.get('insufficient', 0) }} · неприменимо {{ audit.applicability_counts.get('not_applicable', 0) }}</p>{% endif %}

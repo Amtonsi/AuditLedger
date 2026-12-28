@@ -57,6 +57,11 @@ class SavedCatalogDisplayTests(TestCase):
                 self.assertIn("HTML и PDF", html)
                 self.assertEqual("Совпадений CVE по версиям · 0" in html, status == "evaluated")
                 self.assertEqual("редакция CVE недоступна" in html, status == "unavailable")
+                export = managed_audit_report.render_html(windows_snapshot(status=status))
+                self.assertEqual("редакция CVE недоступна" in export, status == "unavailable")
+                self.assertIn("Карточки уязвимостей по версиям ПО и ОС · 1", export)
+                self.assertIn("BDU:2099-90002", export)
+                self.assertNotIn("Совпадений по проверенным версиям нет.", export)
 
     def test_snapshot_missing_catalog_is_not_zero_matches(self):
         saved = snapshot()
@@ -64,6 +69,32 @@ class SavedCatalogDisplayTests(TestCase):
         html = card(saved)
         self.assertNotIn("Карточки уязвимостей по версиям ПО и ОС · 0", html)
         self.assertNotIn("Совпадений CVE по версиям · 0", html)
+
+    def test_empty_results_require_a_saved_catalog_evaluation(self):
+        for status, notice in (
+            ("unavailable", "Для этого снимка редакция CVE недоступна."),
+            (None, "Оценка по каталогу CVE не подтверждена."),
+            ("evaluated", ""),
+        ):
+            with self.subTest(status=status):
+                saved = snapshot()
+                if status:
+                    saved["report"]["audit"]["catalog_status"] = status
+                original = deepcopy(saved)
+                html = managed_audit_report.render_html(saved)
+                blocks = managed_audit_report.pdf_story(saved, include_toc=False)
+                pdf = "\n".join(p.getPlainText() for p in blocks if hasattr(p, "getPlainText"))
+                evaluated = status == "evaluated"
+                self.assertEqual("Совпадений по проверенным версиям нет." in html, evaluated)
+                self.assertEqual("Карточки уязвимостей по версиям ПО и ОС · 0" in html, evaluated)
+                self.assertEqual('class="chart"' in html, evaluated)
+                self.assertEqual("В этом снимке нет совпадений CVE по версиям приложений." in pdf, evaluated)
+                if notice:
+                    for view in (card(saved), html, pdf):
+                        self.assertIn(notice, view)
+                self.assertIn('id="overview"', html)
+                self.assertIn('id="vulnerabilities"', html)
+                self.assertEqual(saved, original)
 
     def test_linux_cpe_names_saved_source_and_preserves_its_link(self):
         saved = linux_snapshot(revision="fixture-r1", findings=[
