@@ -1158,6 +1158,46 @@ def _limit_software_coverage(coverage, rows, warnings, data):
                 coverage[source].update(scope=scopes[source], status="partial")
 
 
+def windows_lists(data, report, *, file_walk_scope=None, file_walk_previous=None, legacy=False):
+    """Validate the same inventory rows for WSH and current Windows snapshots."""
+    warnings = data.get("warnings")
+    report["warnings"] = list(dict.fromkeys(warning for warning in warnings if warning in (
+        "software_unavailable", "updates_unavailable", "software_truncated", "updates_truncated",
+        "software_rows_invalid", "updates_rows_invalid", "msi_ex_unavailable",
+    ))) if isinstance(warnings, list) else []
+    if data.get("format") == "auditledger-windows-legacy/1" and isinstance(data.get("coverage"), dict):
+        state = data["coverage"].get("updates")
+        if state in ("collected", "partial", "unavailable"):
+            report.setdefault("coverage", {})["updates"] = state
+            if state == "unavailable" and "updates_unavailable" not in report["warnings"]:
+                report["warnings"].append("updates_unavailable")
+    updates = sorted(set(_windows_rows(data, "updates", report["warnings"])))
+    software = _windows_rows(data, "software", report["warnings"])
+    # Keep all updates already accepted in flat, byte-limited legacy archives.
+    if not legacy and len(updates) > 4096:
+        if "updates_truncated" not in report["warnings"]:
+            report["warnings"].append("updates_truncated")
+        updates = updates[:4096]
+    report["updates"] = updates
+    with_sources = "software_coverage" in data
+    coverage = {}
+    if with_sources:
+        platform = windows_platform.from_report(report)
+        coverage = windows_coverage(data["software_coverage"], platform)
+        _limit_software_coverage(coverage, software, report["warnings"], data)
+        report["software_coverage"] = coverage
+    report["software"] = windows_software(
+        software, with_sources,
+        install_location_capability="install_location" in coverage.get("registry", {}).get("capabilities", ()),
+        modern_windows=not legacy and report["release"].startswith("10.0."),
+    )
+    if with_sources:
+        if file_walk_scope is not None:
+            file_inventory.apply_pass(report, data.get("file_walk_progress"), file_walk_previous, file_walk_scope)
+        if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):
+            report["warnings"].append("windows_software_incomplete")
+
+
 def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=False):
     data = json_document(raw)
     if not isinstance(data, dict) or data.get("platform") != "windows" or not text(data.get("os")):
@@ -1177,35 +1217,9 @@ def windows_report(raw, *, file_walk_scope=None, file_walk_previous=None, rpc=Fa
         report["installation_type"] = installation_type
     if display_version := text(data.get("display_version"), 32):
         report["display_version"] = display_version
-    warnings = data.get("warnings")
-    report["warnings"] = list(dict.fromkeys(warning for warning in warnings if warning in (
-        "software_unavailable", "updates_unavailable", "software_truncated", "updates_truncated",
-        "software_rows_invalid", "updates_rows_invalid", "msi_ex_unavailable",
-    ))) if isinstance(warnings, list) else []
-    updates = sorted(set(_windows_rows(data, "updates", report["warnings"])))
-    software = _windows_rows(data, "software", report["warnings"])
-    if len(updates) > 4096 and "updates_truncated" not in report["warnings"]:
-        report["warnings"].append("updates_truncated")
-    report["updates"] = updates[:4096]
+    windows_lists(data, report, file_walk_scope=file_walk_scope, file_walk_previous=file_walk_previous)
     if rpc and data.get("update_scope") == "wmi_qfe":
         report["update_scope"] = "wmi_qfe"
-    with_sources = "software_coverage" in data
-    coverage = {}
-    if with_sources:
-        platform = windows_platform.from_report(report)
-        coverage = windows_coverage(data["software_coverage"], platform)
-        _limit_software_coverage(coverage, software, report["warnings"], data)
-        report["software_coverage"] = coverage
-    report["software"] = windows_software(
-        software, with_sources,
-        install_location_capability="install_location" in coverage.get("registry", {}).get("capabilities", ()),
-        modern_windows=report["release"].startswith("10.0."),
-    )
-    if with_sources:
-        if file_walk_scope is not None:
-            file_inventory.apply_pass(report, data.get("file_walk_progress"), file_walk_previous, file_walk_scope)
-        if any(item["status"] in ("partial", "unavailable") for item in report["software_coverage"].values()):
-            report["warnings"].append("windows_software_incomplete")
     if report["host"]:
         report["node_identity"] = windows_node_identity(data, report["host"])
     if rpc:
@@ -1289,9 +1303,12 @@ def inventory_receipt(report, transport):
                                  .get(smb["status"], smb["status"]))
     if registry := report.get("wmi_registry"):
         sections["registry.wmi"] = {"complete": "collected"}.get(registry["status"], registry["status"])
-    if "updates" in report and report.get("os_source"):
-        partial = warnings & {"updates_rows_invalid", "updates_truncated"} or report.get("update_scope") == "wmi_qfe"
-        sections["updates"] = ("unavailable" if "updates_unavailable" in warnings else
+    coverage = report.get("coverage")
+    updates = coverage.get("updates") if isinstance(coverage, dict) else None
+    if "updates" in report and (report.get("os_source") or updates in ("collected", "partial", "unavailable")):
+        partial = (updates == "partial" or warnings & {"updates_rows_invalid", "updates_truncated"}
+                   or report.get("update_scope") == "wmi_qfe")
+        sections["updates"] = ("unavailable" if updates == "unavailable" or "updates_unavailable" in warnings else
                                "partial" if partial else "collected")
     receipt = {"protocol": managed_collectors.INVENTORY_PROTOCOL, "transport": transport, "sections": sections}
     sample = windows_audit.section_value(audit, "system_files")

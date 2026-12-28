@@ -47,30 +47,34 @@ def parse_capture(raw, *, assess_applications=False, oval_definitions=None, oval
     inventory = {field: managed_inventory.text(data[field]) for field in fields}
     inventory["platform"] = "windows"
     inventory["collector"] = COLLECTOR
-    inventory["updates"] = sorted({value for item in data["updates"] if (value := managed_inventory.text(item, 80))})
-    inventory["software"] = managed_inventory.windows_software(data["software"], True)
     inventory["product"] = profile.product
     inventory["service_pack"] = service_pack
     inventory["revision"] = profile.revision
     inventory["installation_type"] = profile.installation_type
-    inventory["coverage"] = coverage
-    software_coverage = data.get("software_coverage")
-    if isinstance(software_coverage, dict):
-        registry = [coverage[name] for name in ("registry32", "registry64") if name in coverage]
-        registry_status = ("complete" if all(value == "collected" for value in registry) else
-                           "unavailable" if all(value == "unavailable" for value in registry) else "partial")
-        registry_records = sum(isinstance(row, dict) and row.get("source") == "registry" for row in data["software"])
-        inventory["software_coverage"] = managed_inventory.windows_coverage({
-            "registry": {"status": registry_status, "records": registry_records},
-            "msi": software_coverage.get("msi"),
-            "user_registry": software_coverage.get("user_registry"),
-            "services": software_coverage.get("services"),
-            "files": software_coverage.get("files"),
-        }, profile)
+    inventory["coverage"] = coverage = coverage.copy()
     for section in ("services", "local_accounts"):
         if any(not isinstance(row, dict) for row in data[section]):
             raise CatalogError("Некорректная запись в разделе инвентаризации Windows.")
         inventory[section] = data[section]
+        if coverage[section] == "collected" and any(not managed_inventory.text(row.get("name")) for row in data[section]):
+            coverage[section] = "partial"
+    supplied = data.get("software_coverage")
+    if not isinstance(supplied, dict):
+        supplied = {}
+    registry = [coverage[name] for name in ("registry32", "registry64") if name in coverage]
+    registry_status = ("complete" if all(value == "collected" for value in registry) else
+                       "unavailable" if all(value == "unavailable" for value in registry) else "partial")
+    registry_records = sum(isinstance(row, dict) and row.get("source") == "registry" for row in data["software"])
+    services = {"status": "complete" if coverage["services"] == "collected" else coverage["services"],
+                "records": len(data["services"])}
+    sources = {
+        "registry": {"status": registry_status, "records": registry_records},
+        "msi": supplied.get("msi"),
+        "user_registry": supplied.get("user_registry"),
+        "services": supplied.get("services", services),
+        "files": supplied.get("files"),
+    }
+    managed_inventory.windows_lists({**data, "software_coverage": sources}, inventory, legacy=True)
     configuration = {}
     raw_config = data.get("configuration")
     if isinstance(raw_config, dict):

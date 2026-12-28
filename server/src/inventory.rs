@@ -937,7 +937,7 @@ fn check_input_rows(
     }
 }
 
-fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value) {
+fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value, input: &Value) {
     let warnings = report["warnings"].as_array().unwrap();
     let msi_limited = warnings.iter().any(|w| w == "msi_ex_unavailable");
     let failed = warnings.iter().any(|w| w == "software_unavailable");
@@ -949,7 +949,7 @@ fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value) {
     // Count before grouping. An omitted list supplies no rows to support
     // a positive count. Older sources may omit the count itself.
     let rows = data.get("software").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
-    if let Some(input) = data.get("software_coverage") {
+    if input.is_object() {
         let mut counts = std::collections::BTreeMap::new();
         for row in rows {
             if value_text(row.get("name"), 320).is_empty() {
@@ -1007,6 +1007,64 @@ fn restrict_incomplete_software(data: &Map<String, Value>, report: &mut Value) {
     }
 }
 
+pub(crate) fn check_windows_lists(
+    data: &Map<String, Value>,
+    report: &mut Value,
+    with_sources: bool,
+) {
+    let mut warnings = Vec::new();
+    for warning in data.get("warnings").and_then(Value::as_array).into_iter().flatten() {
+        if matches!(
+            warning.as_str(),
+            Some("software_unavailable" | "updates_unavailable" | "software_truncated"
+                | "updates_truncated" | "software_rows_invalid" | "updates_rows_invalid" | "msi_ex_unavailable")
+        ) && !warnings.contains(warning) {
+            warnings.push(warning.clone());
+        }
+    }
+    // WSH exports carry an explicit update state even without os_source.
+    // Preserve it in both flat and nested snapshots; an empty list is not a status.
+    if data.get("format").and_then(Value::as_str) == Some("auditledger-windows-legacy/1") {
+        if let Some(status @ ("collected" | "partial" | "unavailable")) = data
+            .get("coverage")
+            .and_then(|v| v.get("updates"))
+            .and_then(Value::as_str)
+        {
+            report["coverage"]["updates"] = json!(status);
+            if status == "unavailable" && !warnings.iter().any(|w| w == "updates_unavailable") {
+                warnings.push(json!("updates_unavailable"));
+            }
+        }
+    }
+    report["warnings"] = Value::Array(warnings);
+    check_input_rows(data, report, "updates", |row| {
+        !value_text(Some(row), 80).is_empty()
+    });
+    check_input_rows(data, report, "software", |row| {
+        !value_text(row.get("name"), 320).is_empty()
+            && (!with_sources || row["source"].as_str().is_some_and(supported_software_source))
+    });
+}
+
+pub(crate) fn apply_software_coverage(
+    data: &Map<String, Value>,
+    report: &mut Value,
+    input: &Value,
+    platform: Option<&crate::windows_platform::Platform>,
+) {
+    report["software_coverage"] = windows_coverage(Some(input), platform);
+    restrict_incomplete_software(data, report, input);
+    if report["software_coverage"].as_object().is_some_and(|rows| {
+        rows.values()
+            .any(|row| matches!(row["status"].as_str(), Some("partial" | "unavailable")))
+    }) {
+        report["warnings"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("windows_software_incomplete"));
+    }
+}
+
 pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
     let Some(data) = data
         .as_object()
@@ -1056,17 +1114,8 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
     if !display.is_empty() {
         report["display_version"] = json!(display);
     }
-    let mut warnings = Vec::new();
-    for warning in data.get("warnings").and_then(Value::as_array).into_iter().flatten() {
-        if matches!(
-            warning.as_str(),
-            Some("software_unavailable" | "updates_unavailable" | "software_truncated"
-                | "updates_truncated" | "software_rows_invalid" | "updates_rows_invalid" | "msi_ex_unavailable")
-        ) && !warnings.contains(warning) {
-            warnings.push(warning.clone());
-        }
-    }
-    report["warnings"] = Value::Array(warnings);
+    let with_sources = data.contains_key("software_coverage");
+    check_windows_lists(data, &mut report, with_sources);
     let updates: std::collections::BTreeSet<String> = data
         .get("updates")
         .and_then(Value::as_array)
@@ -1077,9 +1126,6 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
             if value.is_empty() { None } else { Some(value) }
         })
         .collect();
-    check_input_rows(data, &mut report, "updates", |row| {
-        !value_text(Some(row), 80).is_empty()
-    });
     if updates.len() > 4096 && !report["warnings"].as_array().unwrap().iter().any(|v| v == "updates_truncated") {
         report["warnings"]
             .as_array_mut()
@@ -1087,11 +1133,6 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
             .push(json!("updates_truncated"));
     }
     report["updates"] = Value::Array(updates.into_iter().take(4096).map(Value::String).collect());
-    let with_sources = data.contains_key("software_coverage");
-    check_input_rows(data, &mut report, "software", |row| {
-        !value_text(row.get("name"), 320).is_empty()
-            && (!with_sources || row["source"].as_str().is_some_and(supported_software_source))
-    });
     let install_location_capability = data
         .get("software_coverage")
         .and_then(|coverage| coverage.get("registry"))
@@ -1110,18 +1151,7 @@ pub(crate) fn windows_report(data: &Value) -> Result<Value, AuthError> {
     ));
     if with_sources {
         let platform = crate::windows_platform::from_report(&report);
-        report["software_coverage"] =
-            windows_coverage(data.get("software_coverage"), platform.as_ref());
-        restrict_incomplete_software(data, &mut report);
-        if report["software_coverage"].as_object().is_some_and(|rows| {
-            rows.values()
-                .any(|row| matches!(row["status"].as_str(), Some("partial" | "unavailable")))
-        }) {
-            report["warnings"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("windows_software_incomplete"));
-        }
+        apply_software_coverage(data, &mut report, &data["software_coverage"], platform.as_ref());
     }
     if let Some(facts) = registry_facts(data.get("registry_facts")) {
         report["registry_facts"] = facts;
@@ -1233,10 +1263,13 @@ pub(crate) fn inventory_receipt(report: &Value, transport: &str) -> Value {
             status
         });
     }
-    if report.get("updates").is_some() && report.get("os_source").is_some() {
-        sections["updates"] = json!(if warnings.contains("updates_unavailable") {
+    let updates = report.pointer("/coverage/updates").and_then(Value::as_str)
+        .filter(|v| matches!(*v, "collected" | "partial" | "unavailable"));
+    if report.get("updates").is_some() && (report.get("os_source").is_some() || updates.is_some()) {
+        sections["updates"] = json!(if updates == Some("unavailable") || warnings.contains("updates_unavailable") {
             "unavailable"
-        } else if warnings.contains("updates_truncated") || warnings.contains("updates_rows_invalid")
+        } else if updates == Some("partial") || warnings.contains("updates_truncated")
+            || warnings.contains("updates_rows_invalid")
             || report.get("update_scope").and_then(Value::as_str) == Some("wmi_qfe")
         {
             "partial"

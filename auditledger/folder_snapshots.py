@@ -88,7 +88,7 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
         raise CatalogError("Ожидается JSON-снимок сборщика Windows.")
     if doc.get("format") == windows_legacy.COLLECTOR:
         legacy = windows_legacy.parse_capture(raw)
-        report = {**legacy, "warnings": [], "manager": "registry"}
+        report = {**legacy, "manager": "registry"}
         role = legacy["role"]
         coverage = legacy["coverage"]
         sections = {"build": {"status": "partial", "value": {
@@ -98,9 +98,9 @@ def parse(raw, asset, expected_hostname=None, *, file_walk_scope=None, file_walk
                 "files": [row for row in doc.get("system_files", [])
                           if isinstance(row, dict) and isinstance(row.get("path"), str)]}}}
         services = [_legacy_service(row)
-                    for row in legacy["services"] if isinstance(row.get("name"), str) and row["name"]]
+                    for row in legacy["services"] if isinstance(row.get("name"), str) and row["name"].strip()]
         accounts = [_legacy_account(row)
-                    for row in legacy["local_accounts"] if isinstance(row.get("name"), str) and row["name"]]
+                    for row in legacy["local_accounts"] if isinstance(row.get("name"), str) and row["name"].strip()]
         sections["services"] = {"status": coverage["services"], "value": {"entries": services}}
         sections["local_accounts"] = {"status": coverage["local_accounts"], "value": {"accounts": accounts}}
         for name in ("smb", "remote_desktop"):

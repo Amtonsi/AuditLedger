@@ -14,7 +14,7 @@
 .\AuditLedger-Agent-1.1.1-Windows-Setup.exe /S /SERVER=192.168.152.1 /ACCEPTMIT=1
 ```
 
-Минимальные требования — Windows 7 SP1 x64 и Windows PowerShell 2.0. WMF 5.1 не требуется. Агент использует TLS 1.2. Для Windows XP установщика нет. Для данных XP предусмотрен отдельный импорт подписанных снимков.
+Минимальные требования — Windows 7 SP1 x64 и Windows PowerShell 2.0. WMF 5.1 не требуется. Агент использует TLS 1.2. Для Windows XP установщика нет. Для данных XP предусмотрен отдельный импорт подписанных снимков. [Памятка по XP и результаты проверки](https://github.com/Amtonsi/AuditLedger/blob/main/docs/acceptance/xp-import-1.1.1.md) · [Автономное дополнение в ZIP](https://github.com/Amtonsi/AuditLedger/releases/download/v1.1.1/AuditLedger-XP-1.1.1.zip).
 
 ## Linux
 

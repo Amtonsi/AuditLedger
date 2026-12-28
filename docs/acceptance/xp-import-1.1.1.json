@@ -1,0 +1,1291 @@
+{
+  "schema": "xp-offline-import/1",
+  "date": "2026-12-28",
+  "baseline_tag": "v1.1.1",
+  "baseline_commit": "5fb33046874f91c4a63be2fa9c9182126ea2aa95",
+  "candidate": "main source changes only, not in the v1.1.1 installer",
+  "scope": "Synthetic Windows XP SP2 and SP3 x86 snapshot documents with mocked OS services. No real nodes, agent installation, or vulnerability assessment.",
+  "database": {
+    "kind": "PostgreSQL",
+    "isolated": true,
+    "migrations": 53,
+    "encrypted_at_rest": true,
+    "transaction_rolled_back": true
+  },
+  "checks": {
+    "cases_per_run": 40,
+    "gzip": 20,
+    "utf8_bom": 20,
+    "with_source_time": 20,
+    "sections_per_snapshot": 17,
+    "comparisons": [
+      "software source statuses",
+      "audit section statuses",
+      "warnings",
+      "input format",
+      "software count",
+      "update count",
+      "timestamp",
+      "hostname",
+      "service pack"
+    ]
+  },
+  "mocked_writer_sha256": {
+    "1.0.0": "d0ec9424d5f35ad95a48218dd6362b3311cbdf5ea9962a7cdb82c40cb101515d",
+    "1.1.1": "8806fffe533b03d2b858cc46b51ed27667f0468309db24038bed08711e181b42"
+  },
+  "fail_closed_cases": [
+    {
+      "reason": "asset_mismatch",
+      "v1.1.1": "rejected",
+      "main": "rejected"
+    },
+    {
+      "reason": "unexpected_hostname",
+      "v1.1.1": "rejected",
+      "main": "rejected"
+    },
+    {
+      "reason": "no_trusted_key_for_gzip",
+      "v1.1.1": "rejected",
+      "main": "rejected"
+    },
+    {
+      "reason": "unsigned_json",
+      "v1.1.1": "rejected",
+      "main": "rejected"
+    }
+  ],
+  "totals": {
+    "v1.1.1": {
+      "saved_and_reopened": 40,
+      "negative_cases_rejected": 4,
+      "missing_updates_status": 20,
+      "ignored_service_coverage": 20,
+      "unacknowledged_service_rows_cases": 8,
+      "missing_software_warning_server": 16,
+      "missing_software_warning_python": 20,
+      "different_warning_lists": 4
+    },
+    "main": {
+      "saved_and_reopened": 40,
+      "negative_cases_rejected": 4,
+      "missing_updates_status": 0,
+      "ignored_service_coverage": 0,
+      "unacknowledged_service_rows_cases": 0,
+      "missing_software_warning_server": 0,
+      "missing_software_warning_python": 0,
+      "different_warning_lists": 0
+    }
+  },
+  "cases": [
+    {
+      "id": "100-sp2-legacy-basic",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "basic",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp2-legacy-denied",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "denied",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp2-legacy-filled",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "filled",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": true,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp2-legacy-missing",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "missing",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": true,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp2-legacy-unavailable",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "unavailable",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": true,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": [
+          "warning"
+        ]
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp2-offline-basic",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "basic",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp2-offline-denied",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "denied",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp2-offline-filled",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "filled",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp2-offline-missing",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "missing",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp2-offline-unavailable",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "unavailable",
+      "encoding": "gzip",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-legacy-basic",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "basic",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-legacy-denied",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "denied",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-legacy-filled",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "filled",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": true,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-legacy-missing",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "missing",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": true,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-legacy-unavailable",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "unavailable",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": true,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": [
+          "warning"
+        ]
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-offline-basic",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "basic",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-offline-denied",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "denied",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-offline-filled",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "filled",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-offline-missing",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "missing",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "100-sp3-offline-unavailable",
+      "writer_version": "1.0.0",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "unavailable",
+      "encoding": "json",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-legacy-basic",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "basic",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-legacy-denied",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "denied",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-legacy-filled",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "filled",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": true,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-legacy-missing",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "missing",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": true,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "partial",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-legacy-unavailable",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-legacy/1",
+      "example": "unavailable",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": true,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": [
+          "warning"
+        ]
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-offline-basic",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "basic",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-offline-denied",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "denied",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-offline-filled",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "filled",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-offline-missing",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "missing",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "partial",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "partial",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp2-offline-unavailable",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 2,
+      "format": "auditledger-windows-offline/1",
+      "example": "unavailable",
+      "encoding": "json",
+      "utf8_bom": true,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-legacy-basic",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "basic",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-legacy-denied",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "denied",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-legacy-filled",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "filled",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": true,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-legacy-missing",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "missing",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": false,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": true,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "partial",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-legacy-unavailable",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-legacy/1",
+      "example": "unavailable",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": false,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": null,
+        "software_services_status": "unavailable",
+        "software_warning": true,
+        "python_software_warning": false,
+        "service_evidence_unacknowledged": true,
+        "service_rows_unacknowledged": false,
+        "reader_differences": [
+          "warning"
+        ]
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-offline-basic",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "basic",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-offline-denied",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "denied",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-offline-filled",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "filled",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-offline-missing",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "missing",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "partial",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "partial",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    },
+    {
+      "id": "111-sp3-offline-unavailable",
+      "writer_version": "1.1.1",
+      "xp_service_pack": 3,
+      "format": "auditledger-windows-offline/1",
+      "example": "unavailable",
+      "encoding": "gzip",
+      "utf8_bom": false,
+      "source_time_provided": true,
+      "v1.1.1": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      },
+      "main": {
+        "saved_and_reopened": true,
+        "updates_status": "collected",
+        "software_services_status": "collected",
+        "software_warning": true,
+        "python_software_warning": true,
+        "service_evidence_unacknowledged": false,
+        "service_rows_unacknowledged": false,
+        "reader_differences": []
+      }
+    }
+  ]
+}

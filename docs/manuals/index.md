@@ -1,5 +1,7 @@
 # Единое руководство AuditLedger 1.1.1
 
+[Дополнение по Windows XP](../acceptance/xp-import-1.1.1.md) · [Скачать HTML, PDF и результаты испытаний одним архивом](https://github.com/Amtonsi/AuditLedger/releases/download/v1.1.1/AuditLedger-XP-1.1.1.zip)
+
 [Страница выпуска 1.1.1 от 28 декабря 2026 года](https://github.com/Amtonsi/AuditLedger/releases/tag/v1.1.1)
 
 [БДУ, БДА, CVE и NVD в отчётах 1.1.1](edition/04-operations.md#стартовые-и-загружаемые-каталоги) · Исправлены дата и объём стартовых каталогов в таблице руководства.

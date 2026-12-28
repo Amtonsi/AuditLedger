@@ -453,7 +453,18 @@ fn legacy(document: &Value) -> Result<Value, AuthError> {
     if let Some(installation) = document.get("installation_type").and_then(Value::as_str) {
         report["installation_type"] = json!(installation.to_lowercase());
     }
-    report["coverage"] = Value::Object(coverage.clone());
+    let mut states = coverage.clone();
+    // Discarded rows cannot be reported as a fully read, empty table.
+    for name in ["services", "local_accounts"] {
+        if states[name] == "collected" && document[name].as_array().unwrap().iter().any(|row| {
+            row["name"].as_str().is_none_or(|s| s.trim().is_empty())
+        }) {
+            states.insert(name.into(), json!("partial"));
+        }
+    }
+    report["coverage"] = Value::Object(states.clone());
+    let input = document.as_object().unwrap();
+    inventory::check_windows_lists(input, &mut report, true);
     let updates: std::collections::BTreeSet<String> = document["updates"]
         .as_array()
         .unwrap()
@@ -468,42 +479,38 @@ fn legacy(document: &Value) -> Result<Value, AuthError> {
         false,
         false,
     ));
-    if document
-        .get("software_coverage")
-        .is_some_and(Value::is_object)
-    {
-        let registry: Vec<&str> = ["registry32", "registry64"]
-            .into_iter()
-            .filter_map(|name| coverage.get(name).and_then(Value::as_str))
-            .collect();
-        let registry_status = if registry.iter().all(|status| *status == "collected") {
+    let registry: Vec<&str> = ["registry32", "registry64"]
+        .into_iter()
+        .filter_map(|name| coverage.get(name).and_then(Value::as_str))
+        .collect();
+    let registry_status = if registry.iter().all(|status| *status == "collected") {
+        "complete"
+    } else if registry.iter().all(|status| *status == "unavailable") {
+        "unavailable"
+    } else {
+        "partial"
+    };
+    let registry_records = document["software"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row.get("source").and_then(Value::as_str) == Some("registry"))
+        .count();
+    // Older WSH exports report service coverage at the top level only.
+    // Explicit per-source metadata always takes precedence, even if unavailable.
+    let supplied = &document["software_coverage"];
+    let services = supplied.get("services").cloned().unwrap_or_else(|| {
+        let state = if states["services"] == "collected" {
             "complete"
-        } else if registry.iter().all(|status| *status == "unavailable") {
-            "unavailable"
         } else {
-            "partial"
+            states["services"].as_str().unwrap_or("unavailable")
         };
-        let registry_records = document["software"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|row| row.get("source").and_then(Value::as_str) == Some("registry"))
-            .count();
-        let supplied = document["software_coverage"].as_object().unwrap();
-        let raw = json!({"registry": {"status": registry_status, "records": registry_records},
-            "msi": supplied.get("msi"), "user_registry": supplied.get("user_registry"),
-            "services": supplied.get("services"), "files": supplied.get("files")});
-        report["software_coverage"] = inventory::windows_coverage(Some(&raw), Some(&platform));
-        if matches!(
-            report["software_coverage"]["msi"]["status"].as_str(),
-            Some("partial" | "unavailable")
-        ) {
-            report["warnings"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!("windows_software_incomplete"));
-        }
-    }
+        json!({"status": state, "records": document["services"].as_array().unwrap().len()})
+    });
+    let raw = json!({"registry": {"status": registry_status, "records": registry_records},
+        "msi": supplied.get("msi"), "user_registry": supplied.get("user_registry"),
+        "services": services, "files": supplied.get("files")});
+    inventory::apply_software_coverage(input, &mut report, &raw, Some(&platform));
     let mut sections = json!({"build": {"status": "partial", "value": {"version": report["release"], "build": report["build"], "service_pack": report["service_pack"]}}});
     let files = document
         .get("system_files")
@@ -523,8 +530,8 @@ fn legacy(document: &Value) -> Result<Value, AuthError> {
         "name": row.get("name"), "display": row.get("display_name"), "state": row.get("state"), "startup": row.get("start_mode"),
         "identity": row["identity"].as_str(), "binary": row["binary"].as_str(),
         "pid": row["pid"].as_u64().and_then(|n| u32::try_from(n).ok())
-    })).filter(|row| row["name"].as_str().is_some_and(|name| !name.is_empty())).collect::<Vec<_>>();
-    sections["services"] = json!({"status": coverage["services"], "value": {"entries": services}});
+    })).filter(|row| row["name"].as_str().is_some_and(|name| !name.trim().is_empty())).collect::<Vec<_>>();
+    sections["services"] = json!({"status": states["services"], "value": {"entries": services}});
     let accounts = document["local_accounts"]
         .as_array()
         .unwrap()
@@ -547,10 +554,10 @@ fn legacy(document: &Value) -> Result<Value, AuthError> {
             );
             Value::Object(row)
         })
-        .filter(|row| row["name"].as_str().is_some_and(|name| !name.is_empty()))
+        .filter(|row| row["name"].as_str().is_some_and(|name| !name.trim().is_empty()))
         .collect::<Vec<_>>();
     sections["local_accounts"] =
-        json!({"status": coverage["local_accounts"], "value": {"accounts": accounts}});
+        json!({"status": states["local_accounts"], "value": {"accounts": accounts}});
     if let Some(configuration) = document.get("configuration").and_then(Value::as_object) {
         for name in ["smb", "remote_desktop"] {
             if let Some(values) = configuration.get(name).and_then(Value::as_object) {
@@ -985,6 +992,163 @@ mod tests {
 
     fn parse_fixture(raw: &[u8]) -> Result<Value, crate::auth::AuthError> {
         super::parse(raw, "192.0.2.13", None, None, None)
+    }
+
+    // Both readers use this synthetic data, without starting endpoint software.
+    fn saved_xp_cases() -> Value {
+        serde_json::from_str(include_str!("../tests/fixtures/xp-offline-111.json")).unwrap()
+    }
+
+    #[test]
+    fn xp_offline_archive_roundtrip_sp2_sp3() {
+        let cases = saved_xp_cases();
+        for sp in [2, 3] {
+            for pair in cases["timestamps"].as_array().unwrap() {
+                let mut doc = cases["document"].clone();
+                doc["service_pack"] = json!(sp);
+                doc["captured_at"] = pair[0].clone();
+                let plain = serde_json::to_vec(&doc).unwrap();
+                let marked = [b"\xef\xbb\xbf".as_slice(), &plain].concat();
+                for bytes in [&plain, &marked] {
+                    let r = parse_fixture(bytes).unwrap();
+                    assert_eq!(r["product"], "Windows XP");
+                    assert_eq!(r["architecture"], "x86");
+                    assert_eq!(r["service_pack"], sp);
+                    assert_eq!(r["host"], doc["host"]);
+                    assert_eq!(r["facts_captured_at"], pair[1]);
+                    assert_eq!(r["updates"], json!(["KB123456"]));
+                    assert_eq!(r["software"][0]["name"], "Учебный пример");
+                    let sections = &r["audit"]["sections"];
+                    for name in ["servicing", "uac", "disk_protection", "secure_boot"] {
+                        assert_eq!(sections[name]["status"], "not_applicable", "{name}");
+                    }
+                    assert_eq!(sections["defender"]["status"], "unavailable");
+                    assert_eq!(sections["services"]["status"], "unavailable");
+                }
+                assert_eq!(parse_fixture(&plain).unwrap(), parse_fixture(&marked).unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn xp_offline_archive_rejects_invalid_service_pack() {
+        let cases = saved_xp_cases();
+        let mut doc = cases["document"].clone();
+        for sp in cases["invalid_packs"].as_array().unwrap() {
+            doc["service_pack"] = sp.clone();
+            assert!(parse_fixture(&serde_json::to_vec(&doc).unwrap()).is_err(), "{sp}");
+        }
+        doc.as_object_mut().unwrap().remove("service_pack");
+        assert!(parse_fixture(&serde_json::to_vec(&doc).unwrap()).is_err());
+    }
+
+    #[test]
+    fn xp_offline_archive_rejects_truncated_ambiguous_or_bad_dates() {
+        let cases = saved_xp_cases();
+        for sp in [2, 3] {
+            let mut doc = cases["document"].clone();
+            doc["service_pack"] = json!(sp);
+            let plain = doc.to_string();
+            let dup = plain.replacen(
+                r#""service_pack":"#,
+                r#""service_p\u0061ck":1,"service_pack":"#,
+                1,
+            );
+            assert_ne!(dup, plain);
+            assert!(parse_fixture(dup.as_bytes()).is_err());
+            assert!(parse_fixture(&plain.as_bytes()[..plain.len() - 1]).is_err());
+            let twice = [b"\xef\xbb\xbf\xef\xbb\xbf".as_slice(), plain.as_bytes()].concat();
+            assert!(parse_fixture(&twice).is_err());
+            for timestamp in cases["invalid_dates"].as_array().unwrap() {
+                doc["captured_at"] = timestamp.clone();
+                assert!(parse_fixture(&serde_json::to_vec(&doc).unwrap()).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn xp_receipt_keeps_explicit_update_status_in_both_formats() {
+        for state in ["collected", "partial", "unavailable"] {
+            let mut raw = xp();
+            raw["coverage"]["updates"] = json!(state);
+            raw["updates"] = json!([]);
+            let mut nested = raw.clone();
+            nested["os_source"] = json!("wmi");
+            let offline = json!({"format":"auditledger-windows-offline/1", "platform":"windows",
+                "inventory":nested, "sections":{}});
+            for doc in [&raw, &offline] {
+                let report = parse_fixture(&serde_json::to_vec(doc).unwrap()).unwrap();
+                let receipt = crate::inventory::inventory_receipt(&report, "offline");
+                assert_eq!(receipt["sections"]["updates"], state, "{}", doc["format"]);
+                assert!(report.get("facts_captured_at").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn xp_software_uses_reported_services_and_checks_msi_counts() {
+        let mut doc = xp();
+        doc["coverage"]["services"] = json!("collected");
+        doc["services"] = json!([{"name":"fixture", "display_name":"Example"}]);
+        doc["software"].as_array_mut().unwrap().push(json!({
+            "name":"Example","source":"services","reference":"fixture"
+        }));
+        doc["software_coverage"]["msi"] = json!({"status":"complete","records":3});
+        let report = parse_fixture(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(report["software_coverage"]["services"]["status"], "complete");
+        assert_eq!(report["software_coverage"]["services"]["records"], 1);
+        assert_eq!(report["software_coverage"]["msi"]["status"], "partial");
+        assert_eq!(report["software_coverage"]["msi"]["records"], 3);
+        assert_eq!(report["warnings"].as_array().unwrap().iter()
+            .filter(|w| **w == "windows_software_incomplete").count(), 1);
+        doc["software_coverage"]["services"] = json!({"status":"unavailable","records":0});
+        let report = parse_fixture(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(report["software_coverage"]["services"]["status"], "unavailable");
+    }
+
+    #[test]
+    fn xp_bad_rows_and_restricted_sources_cannot_look_complete() {
+        let mut doc = xp();
+        doc["software_coverage"]["msi"] = json!({"status":"complete","records":1});
+        doc["software"] = json!([{"source":"msi","name":"Test package","scope":"machine/current-user"}]);
+        let report = parse_fixture(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        assert_eq!(report["software_coverage"]["msi"]["status"], "partial");
+        assert_eq!(report["software_coverage"]["msi"]["scope"], "machine/current-user");
+        doc["software"] = json!([{"source":"registry","name":"Test package"}, {"name":"invalid"}]);
+        doc["updates"] = json!(["KB1",null]);
+        doc["services"] = json!([{"name":"valid"}, {"name":""}]);
+        doc["local_accounts"] = json!([{"name":"valid"}, {}]);
+        doc["coverage"]["services"] = json!("collected");
+        let report = parse_fixture(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let receipt = crate::inventory::inventory_receipt(&report, "offline");
+        assert_eq!(report["software"].as_array().unwrap().len(), 1);
+        assert_eq!(report["updates"], json!(["KB1"]));
+        for field in ["software.registry", "updates", "services", "local_accounts"] {
+            assert_eq!(receipt["sections"][field], "partial", "{field}");
+        }
+        for warning in ["software_rows_invalid","updates_rows_invalid","windows_software_incomplete"] {
+            assert!(report["warnings"].as_array().unwrap().contains(&json!(warning)));
+        }
+    }
+
+    #[test]
+    fn xp_unavailable_is_distinct_from_a_valid_empty_list() {
+        let mut doc = xp();
+        doc.as_object_mut().unwrap().remove("software_coverage");
+        doc["software"] = json!([]);
+        doc["updates"] = json!([]);
+        let report = parse_fixture(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let receipt = crate::inventory::inventory_receipt(&report, "offline");
+        assert_eq!(receipt["sections"]["updates"], "collected");
+        assert_eq!(receipt["sections"]["software.registry"], "collected");
+        assert_eq!(receipt["sections"]["software.msi"], "unavailable");
+        assert_eq!(receipt["sections"]["software.appx"], "not_applicable");
+        doc["software"] = json!([{"source":"registry","name":""}]);
+        doc["updates"] = json!([false]);
+        let report = parse_fixture(&serde_json::to_vec(&doc).unwrap()).unwrap();
+        let receipt = crate::inventory::inventory_receipt(&report, "offline");
+        assert_eq!(receipt["sections"]["updates"], "unavailable");
+        assert_eq!(receipt["sections"]["software.registry"], "unavailable");
     }
 
     #[test]

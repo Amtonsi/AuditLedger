@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from auditledger import bdu_assessment, folder_snapshots, windows_audit, windows_platform
+from auditledger import bdu_assessment, folder_snapshots, managed_inventory, windows_audit, windows_platform
 from auditledger.model import canonical
 from auditledger.sources.base import CatalogError
 from auditledger.windows_legacy import COLLECTOR, import_capture
@@ -63,6 +63,64 @@ class LegacyWindowsTest(unittest.TestCase):
         self.assertEqual(report["coverage"]["services"], "unavailable")
         self.assertEqual(report["software"][0]["evidence"][0]["source"], "registry")
         self.assertEqual(report["assessment"], {"os": "not_evaluated", "applications": "not_run"})
+
+    def test_legacy_update_status_reaches_receipt_in_both_formats(self):
+        for state in ("collected", "partial", "unavailable"):
+            legacy = self.xp_capture()
+            legacy.update(updates=[], software_coverage={})
+            legacy["coverage"]["updates"] = state
+            modern = {"format": folder_snapshots.COLLECTOR, "platform": "windows", "sections": {},
+                      "inventory": dict(legacy, os_source="wmi")}
+            for source in (legacy, modern):
+                with self.subTest(format=source["format"], state=state):
+                    report = folder_snapshots.parse(canonical(source), "192.0.2.13")
+                    receipt = managed_inventory.inventory_receipt(report, "offline")
+                    self.assertEqual(receipt["sections"]["updates"], state)
+                    self.assertNotIn("facts_captured_at", report)
+
+    def test_legacy_software_sources_do_not_hide_incomplete_coverage(self):
+        source = self.xp_capture()
+        source["services"] = [{"name": "test", "display_name": "Example"}]
+        source["coverage"]["services"] = "collected"
+        source["software"].append({"name": "Example", "source": "services", "reference": "test"})
+        source["software_coverage"] = {"msi": {"status": "complete", "records": 3}}
+        report = folder_snapshots.parse(canonical(source), "192.0.2.13")
+        coverage = report["software_coverage"]
+        self.assertEqual(coverage["services"], {"status": "complete", "records": 1})
+        self.assertEqual(coverage["msi"], {"status": "partial", "records": 3})
+        self.assertEqual(report["warnings"].count("windows_software_incomplete"), 1)
+        source["software_coverage"]["services"] = {"status": "unavailable", "records": 0}
+        self.assertEqual(self.capture(source)["software_coverage"]["services"]["status"], "unavailable")
+
+    def test_legacy_mixed_and_invalid_rows_mark_only_known_observations(self):
+        source = self.xp_capture()
+        source["coverage"]["services"] = "collected"
+        source["software_coverage"] = {"msi": {"status": "complete", "records": 1}}
+        source["software"] = [{"source": "msi", "name": "Test package", "scope": "machine/current-user"}]
+        self.assertEqual(self.capture(source)["software_coverage"]["msi"]["status"], "partial")
+        source["software"] = [{"source": "registry", "name": "Test package"}, {"name": "invalid"}]
+        source["updates"] = ["KB1", None]
+        source["services"] = [{"name": "valid"}, {"name": ""}]
+        source["local_accounts"] = [{"name": "valid"}, {}]
+        report = folder_snapshots.parse(canonical(source), "192.0.2.13")
+        receipt = managed_inventory.inventory_receipt(report, "offline")
+        self.assertEqual(report["updates"], ["KB1"])
+        self.assertEqual(len(report["software"]), 1)
+        for name in ("software.registry", "updates", "services", "local_accounts"):
+            self.assertEqual(receipt["sections"][name], "partial", name)
+        for warning in ("software_rows_invalid", "updates_rows_invalid", "windows_software_incomplete"):
+            self.assertIn(warning, report["warnings"])
+
+    def test_legacy_empty_and_unavailable_are_distinct_without_source_counters(self):
+        source = self.xp_capture()
+        for updates, software, expected in (([], [], "collected"), ([False], [{"name": ""}], "unavailable")):
+            with self.subTest(expected=expected):
+                report = folder_snapshots.parse(canonical(dict(source, updates=updates, software=software)), "192.0.2.13")
+                receipt = managed_inventory.inventory_receipt(report, "offline")
+                for section in ("updates", "software.registry"):
+                    self.assertEqual(receipt["sections"][section], expected)
+                self.assertEqual(receipt["sections"]["software.msi"], "unavailable")
+                self.assertEqual(receipt["sections"]["software.appx"], "not_applicable")
 
     def test_legacy_software_source_coverage_reaches_the_offline_audit(self):
         source = self.xp_capture()

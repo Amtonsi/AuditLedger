@@ -1,0 +1,62 @@
+{
+  "document": {
+    "format": "auditledger-windows-legacy/1",
+    "platform": "windows",
+    "host": "fixture-xp",
+    "role": "workstation",
+    "architecture": "x86",
+    "os": "Microsoft Windows XP Professional",
+    "release": "5.1.2600",
+    "build": "2600",
+    "service_pack": 3,
+    "updates": [
+      "KB123456",
+      "KB123456"
+    ],
+    "services": [],
+    "local_accounts": [],
+    "software": [
+      {
+        "name": "Учебный пример",
+        "version": "1.2.3",
+        "vendor": "Example",
+        "source": "registry",
+        "reference": "SOFTWARE\\Uninstall\\Fixture"
+      }
+    ],
+    "coverage": {
+      "registry32": "collected",
+      "updates": "collected",
+      "services": "unavailable",
+      "local_accounts": "collected"
+    },
+    "software_coverage": {}
+  },
+  "timestamps": [
+    [
+      "2026-12-02T08:00:00Z",
+      "2026-12-02T08:00:00+00:00"
+    ],
+    [
+      "2026-12-02T08:00:00.0000001+0800",
+      "2026-12-02T08:00:00.000000100+08:00"
+    ],
+    [
+      "2026-12-02T08:00:00.123456789+08:00",
+      "2026-12-02T08:00:00.123456789+08:00"
+    ]
+  ],
+  "invalid_packs": [
+    null,
+    true,
+    -1,
+    4,
+    "2",
+    2.5
+  ],
+  "invalid_dates": [
+    "2026-02-29T08:00:00Z",
+    "2026-12-02T08:00:00",
+    "2026-12-02T08:00:00.1234567891Z"
+  ]
+}
