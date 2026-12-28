@@ -16,6 +16,8 @@ class MatrixReader(HTMLParser):
         self.anchors = []
         self.ids = []
         self.table = self.cell = None
+        self.counts = {}
+        self.metric = None
 
     def handle_starttag(self, tag, attrs):
         fields = dict(attrs)
@@ -27,6 +29,10 @@ class MatrixReader(HTMLParser):
             self.anchors.append(fields["href"])
         if tag == "section" and "view" in fields.get("class", "").split():
             self.system = fields["id"].removeprefix("data-")
+            self.counts[self.system] = {}
+        if tag == "b" and "data-count" in fields:
+            self.metric = fields["data-count"]
+            self.value = []
         if tag == "table" and fields.get("class") == "matrix":
             self.table = self.matrices[self.system] = []
         if self.table is not None:
@@ -36,10 +42,15 @@ class MatrixReader(HTMLParser):
                 self.cell = []
 
     def handle_data(self, data):
+        if self.metric:
+            self.value.append(data)
         if self.cell is not None:
             self.cell.append(data)
 
     def handle_endtag(self, tag):
+        if tag == "b" and self.metric:
+            self.counts[self.system][self.metric] = int("".join("".join(self.value).split()))
+            self.metric = None
         if tag in ("th", "td") and self.cell is not None:
             self.table[-1].append("".join(self.cell).strip())
             self.cell = None
@@ -48,6 +59,25 @@ class MatrixReader(HTMLParser):
 
 
 class SavedAnswerGuideTests(unittest.TestCase):
+    def test_headline_counts_distinguish_true_directions_and_all_unknowns(self):
+        guide = MatrixReader()
+        guide.feed((DOCS / "acceptance/saved-answer-quality.html").read_text(encoding="utf-8"))
+        archive = json.loads((DOCS / "acceptance/scanoval-matrix-qa33.json").read_bytes())
+        for key, data in {"total": archive["total"], **archive["by_system"]}.items():
+            with self.subTest(system=key):
+                matrix = data["independent_snapshot"]["matrix"]
+                both = matrix["true"]["true"]
+                before = sum(matrix["true"].values())
+                after = sum(row["true"] for row in matrix.values())
+                self.assertEqual(guide.counts[key], {
+                    "scanoval": before, "both": both,
+                    "scanoval-only": before - both, "auditledger-only": after - both,
+                    "one-true": before + after - 2 * both, "difference": abs(before - after),
+                    "unknown": sum(row["unknown"] for row in matrix.values()),
+                    "to-unknown": matrix["true"]["unknown"] + matrix["false"]["unknown"],
+                    "both-unknown": matrix["unknown"]["unknown"],
+                })
+
     def test_no_external_dependencies_or_broken_anchors(self):
         guide = MatrixReader()
         page = (DOCS / "acceptance/saved-answer-quality.html").read_text(encoding="utf-8")
