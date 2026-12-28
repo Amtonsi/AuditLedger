@@ -50,7 +50,10 @@ class MatrixReader(HTMLParser):
 class SavedAnswerGuideTests(unittest.TestCase):
     def test_no_external_dependencies_or_broken_anchors(self):
         guide = MatrixReader()
-        guide.feed((DOCS / "acceptance/saved-answer-quality.html").read_text(encoding="utf-8"))
+        page = (DOCS / "acceptance/saved-answer-quality.html").read_text(encoding="utf-8")
+        guide.feed(page)
+        for label in ("Скачать HTML.age", "Скачать PDF.age"):
+            self.assertIn(label, page)
         self.assertEqual(guide.resources, [])
         self.assertEqual(len(guide.ids), len(set(guide.ids)))
         self.assertTrue(guide.anchors)
