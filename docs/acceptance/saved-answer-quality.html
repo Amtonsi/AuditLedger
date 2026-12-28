@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AuditLedger · Как сравнить два снимка · a627cd5</title><style>
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#152d3b;--paper:#fff;--teal:#066760;--line:#cfdcda;--fine:#445e67}
+body{margin:0;background:#edf2f1;color:var(--ink);font:17px/1.52 "Segoe UI",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1090px;margin:auto;background:var(--paper);padding:36px 60px 44px;border-top:6px solid var(--teal)}
+.brand{display:flex;align-items:center;justify-content:space-between;font-size:14px;font-weight:600;color:var(--teal);letter-spacing:.04em}
+h1,h2,h3,p,ol,ul{margin:0 0 16px}h1,h2,h3{line-height:1.18;letter-spacing:-.02em;text-wrap:balance}
+h1{font-size:44px;max-width:780px;margin:32px 0 20px}h2{font-size:29px;margin-top:38px}
+h2 span{font-size:19px;color:var(--teal);margin-right:.6em}h3{font-size:22px;margin:24px 0 12px}
+p{max-width:84ch}li{margin-bottom:.55em}li::marker{font-weight:bold;color:var(--teal)}
+.lead{font-size:20px;max-width:74ch}.fine,footer{color:var(--fine);font-size:15px}
+nav{display:flex;flex-wrap:wrap;gap:12px 25px;padding:13px 0;border-block:1px solid var(--line);margin-top:24px;font-size:16px}
+a{color:#00635f;text-underline-offset:.23em}a:focus-visible,summary:focus-visible,.pick:focus-visible+label{outline:3px solid #b9600f;outline-offset:4px}
+code{font: .9em/1.5 Consolas,monospace;color:#132f42;background:#eef3f5;padding:0 .24em;overflow-wrap:anywhere}
+.group{position:relative;min-width:0;margin:28px 0 0;padding:0;border:0}
+.group legend{font-weight:600;margin-bottom:8px;padding:0}
+.pick{position:absolute;opacity:0;width:1px;height:1px}
+.pick+label{display:inline-block;cursor:pointer;background:#e8efee;border:1px solid #c3d5d2;padding:6px 18px;border-radius:4px;margin:0 6px 8px 0;color:#103e43;font-weight:600}
+.pick+label:hover{border-color:#024945}.pick:checked+label{background:var(--teal);color:white;border-color:var(--teal)}
+.view{display:none}#show-total:checked~.v-total,#show-windows7:checked~.v-windows7,#show-windows10:checked~.v-windows10{display:block}
+.numbers{display:grid;grid-template-columns:repeat(4,1fr);column-gap:20px}
+.numbers p{padding-top:9px;border-top:2px solid #7ea6a1;color:var(--fine);font-size:16px}
+.numbers b{display:block;font-size:31px;line-height:1.2;color:#123e44;margin-bottom:5px}
+.scale{display:flex;overflow:hidden;height:17px;background-color:#dce6e6;border-radius:3px}
+.scale i+i{border-left:2px solid white}.legend{display:flex;flex-wrap:wrap;gap:10px 25px;margin:9px 0 19px;font-size:16px}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:2px;margin:0 6px 0 0}
+.ochre{background:#b86515}.blue{background:#236a9d}.slate{background:#6a5177}
+.math,.notice{background:#edf6f4;border-left:4px solid var(--teal);padding:12px 17px;max-width:none}
+.notice{background:#fff3de;border-color:#b86515;color:#422d14}
+.scroll{overflow-x:auto;margin:15px 0 19px}table{border-collapse:collapse;width:100%;font-size:16px}
+caption{font-weight:600;text-align:left;padding:4px 0 10px}
+th,td{border-bottom:1px solid var(--line);padding:9px 11px;text-align:left;vertical-align:top}
+th{font-weight:600}thead th{background:#edf3f3;color:#244345}th code{background:transparent}
+.matrix th,.matrix td{padding:8px 5px;white-space:nowrap}
+.matrix td,.counts td,.matrix thead th:not(:first-child),.counts thead th:not(:first-child){text-align:right}
+.matrix tbody tr:last-child,.counts tbody tr:last-child{background:#f1f6f5;font-weight:600}
+.matrix span{display:block;padding:2px 7px}.matrix .retained{background:#d0eee6;color:#034a36;font-weight:600}
+.matrix .from{background:#ffe7c1;color:#6a3704;font-weight:600}
+.matrix .into{background:#dceafa;color:#134869;font-weight:600}
+details{margin:15px 0 20px;border-block:1px solid var(--line)}summary{cursor:pointer;padding:12px 0;color:var(--teal);font-weight:600}
+details table{margin-bottom:15px}.walk{padding-left:1.45em}.walk strong{font-weight:600}
+footer{border-top:1px solid var(--line);padding-top:18px;margin-top:34px}footer p{max-width:none}
+@media print{
+@page{size:A4;margin:14mm}
+*{print-color-adjust:exact}
+body,main{background:white;padding:0;font-size:10pt;max-width:none}
+h1{font-size:22pt}h2{font-size:17pt;margin-top:18pt}h3{font-size:14pt}
+p,.lead,.fine,footer,.numbers p,.legend{font-size:10pt;max-width:none}
+p,.numbers,.legend,.scale,tr,.notice,.math{break-inside:avoid}
+h2,h3,caption,summary{break-after:avoid}
+.nav,.pick,label,.group legend,nav,footer a{display:none}
+.view{display:block;break-before:page}
+.numbers b{font-size:18pt}
+table,th,td,.matrix td,.matrix th,.matrix span{padding:4px 3px;font-size:9pt}
+thead{display:table-header-group}.scroll{overflow:visible}fieldset{display:block}
+}
+</style></head>
+<body><main id="top"><header>
+<div class="brand"><strong>AuditLedger</strong><span>1.1.0 / a627cd5 · Дополнение к руководству</span></div>
+<h1>Как читать сравнение двух снимков</h1>
+<p class="lead">Проверьте, какие записи удалось сопоставить, когда были собраны данные и куда перешли прежние ответы. Для разбора примеров достаточно этого файла.</p>
+<p class="fine">Эта глава описывает доработанную сборку a627cd5. Официальный установщик 1.1.0 выпущен раньше. Для сопоставления уже сохранённых отчётов повторный сбор не требуется.</p>
+<nav aria-label="Оглавление"><a href="#steps">Порядок действий</a><a href="#example">Пример ScanOVAL</a><a href="#when">Время снимка</a><a href="#limits">Исключения</a><a href="#export">Проверка выгрузки</a></nav></header>
+<section id="steps"><h2><span>01</span>Начните с двух запусков одного задания</h2>
+<ol class="walk"><li>В проекте откройте <strong>«Сравнение запусков»</strong>. Выберите два завершённых запуска одного задания и проверьте в шапке, какой из них ранний.</li>
+<li>Сверьте узел, профиль и исходный экземпляр. Один номер определения может относиться к разным экземплярам.</li>
+<li>Найдите раздел <strong>«Сверка сохранённых ответов Windows OVAL»</strong>. Если его нет, проверьте, сохранились ли ответы хотя бы с одной стороны. У старых снимков такого раздела может не быть.</li>
+<li>В таблице <strong>«Как изменились ответы»</strong> прочитайте строку раннего запуска слева направо. Диагональ показывает пары с прежним статусом. В остальных ячейках указан результат перехода между состояниями.</li>
+<li>Проверьте группы времени и строки без пары. Уточните число доступных ответов, прежде чем сравнивать итоговые показатели разных запусков.</li></ol>
+<details open><summary>Шесть состояний Windows OVAL</summary><table>
+<thead>
+<tr>
+<th>Состояние</th>
+<th>Что записано</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>true</code></td>
+<td>Условие выполнено</td>
+</tr>
+<tr>
+<td><code>false</code></td>
+<td>Условие не выполнено</td>
+</tr>
+<tr>
+<td><code>unknown</code></td>
+<td>Данных для вывода недостаточно</td>
+</tr>
+<tr>
+<td><code>error</code></td>
+<td>Возникла ошибка</td>
+</tr>
+<tr>
+<td><code>not evaluated</code></td>
+<td>Вычисление не выполнено</td>
+</tr>
+<tr>
+<td><code>not applicable</code></td>
+<td>Условие неприменимо</td>
+</tr>
+</tbody>
+</table>
+</details>
+<p>Пара <code>unknown → unknown</code> сохраняет статус, но определённого ответа в ней нет. Два одинаковых <code>error</code> означают повторение ошибки. В отдельном счётчике совпавших определённых ответов учитываются только <code>true → true</code> и <code>false → false</code>.</p></section>
+<section id="example"><h2><span>02</span>Почему в архиве 86 различий, хотя разность итогов равна 80</h2>
+<p>Ниже приведена архивная сверка QA33 по независимым снимкам. Для этого примера вручную задано направление от ScanOVAL к AuditLedger. В рабочем интерфейсе направление задают ранний и поздний запуски. Название программы сервер по ним не определяет.</p>
+<fieldset class="group"><legend>Выберите систему</legend>
+<input id="show-total" name="os" class="pick" type="radio" aria-controls="data-total" checked><label for="show-total">Обе системы</label><input id="show-windows7" name="os" class="pick" type="radio" aria-controls="data-windows7" ><label for="show-windows7">Windows 7</label><input id="show-windows10" name="os" class="pick" type="radio" aria-controls="data-windows10" ><label for="show-windows10">Windows 10</label><section class="view v-total" id="data-total" aria-labelledby="title-total">
+<h3 id="title-total">Обе системы · 96 178 пар</h3>
+<div class="numbers"><p><b>1 343</b>Было true</p><p><b>1 257</b>Осталось true</p><p><b>86</b>Изменилось</p><p><b>6</b>Стало true</p></div>
+<p>Из 1 343 положительных ответов у первого источника сохранилось 1 257. Ниже показано распределение для остальных 86.</p>
+<div class="scale" aria-hidden="true"><i class="ochre" style="width:82.55813953%"></i><i class="blue" style="width:15.11627907%"></i><i class="slate" style="width:2.32558140%"></i></div>
+<div class="legend"><span><i class="ochre"></i>unknown <b>71</b></span><span><i class="blue"></i>false <b>13</b></span><span><i class="slate"></i>not evaluated <b>2</b></span></div>
+<p class="math"><b>1 343 − 86 + 6 = 1 263</b> положительных ответов во втором источнике. Разность итогов составляет 80. Переходы в обратную сторону учитываются отдельно.</p><div class="scroll"><table class="matrix"><caption>Строки — ScanOVAL, столбцы — AuditLedger</caption><thead><tr><th scope="col">Ответ</th><th scope="col"><code>true</code></th><th scope="col"><code>false</code></th><th scope="col"><code>unknown</code></th><th scope="col"><code>error</code></th><th scope="col"><code>not evaluated</code></th><th scope="col"><code>not applicable</code></th><th scope="col">Всего</th></tr></thead><tbody><tr><th scope="row"><code>true</code></th><td><span class="retained" title="true → true">1 257</span></td><td><span class="from" title="true → false">13</span></td><td><span class="from" title="true → unknown">71</span></td><td><span class="" title="true → error">0</span></td><td><span class="from" title="true → not evaluated">2</span></td><td><span class="" title="true → not applicable">0</span></td><td><b>1 343</b></td></tr><tr><th scope="row"><code>false</code></th><td><span class="into" title="false → true">6</span></td><td><span class="retained" title="false → false">56 272</span></td><td><span class="" title="false → unknown">38 037</span></td><td><span class="" title="false → error">0</span></td><td><span class="" title="false → not evaluated">353</span></td><td><span class="" title="false → not applicable">0</span></td><td><b>94 668</b></td></tr><tr><th scope="row"><code>unknown</code></th><td><span class="" title="unknown → true">0</span></td><td><span class="" title="unknown → false">139</span></td><td><span class="retained" title="unknown → unknown">28</span></td><td><span class="" title="unknown → error">0</span></td><td><span class="" title="unknown → not evaluated">0</span></td><td><span class="" title="unknown → not applicable">0</span></td><td><b>167</b></td></tr><tr><th scope="row"><code>error</code></th><td><span class="" title="error → true">0</span></td><td><span class="" title="error → false">0</span></td><td><span class="" title="error → unknown">0</span></td><td><span class="" title="error → error">0</span></td><td><span class="" title="error → not evaluated">0</span></td><td><span class="" title="error → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row"><code>not evaluated</code></th><td><span class="" title="not evaluated → true">0</span></td><td><span class="" title="not evaluated → false">0</span></td><td><span class="" title="not evaluated → unknown">0</span></td><td><span class="" title="not evaluated → error">0</span></td><td><span class="" title="not evaluated → not evaluated">0</span></td><td><span class="" title="not evaluated → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row"><code>not applicable</code></th><td><span class="" title="not applicable → true">0</span></td><td><span class="" title="not applicable → false">0</span></td><td><span class="" title="not applicable → unknown">0</span></td><td><span class="" title="not applicable → error">0</span></td><td><span class="" title="not applicable → not evaluated">0</span></td><td><span class="" title="not applicable → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row">Всего</th><td><b>1 263</b></td><td><b>56 424</b></td><td><b>38 136</b></td><td><b>0</b></td><td><b>355</b></td><td><b>0</b></td><td><b>96 178</b></td></tr></tbody></table></div>
+<p>Состояние совпало в 57 557 парах, изменилось в 38 621. Определённый ответ сменился на <code>unknown</code> в 38 108 парах. Из них 71 раньше были <code>true</code>, ещё 38 037 были <code>false</code>. Эти 71 уже учтены среди переходов из <code>true</code>.</p>
+<p class="fine">Среди совпавших пар 57 529 имеют одинаковые <code>true</code> или <code>false</code>. С обеих сторон <code>unknown</code> сохранился в 28 парах.</p></section><section class="view v-windows7" id="data-windows7" aria-labelledby="title-windows7">
+<h3 id="title-windows7">Windows 7 · 48 089 пар</h3>
+<div class="numbers"><p><b>338</b>Было true</p><p><b>292</b>Осталось true</p><p><b>46</b>Изменилось</p><p><b>4</b>Стало true</p></div>
+<p>Из 338 положительных ответов у первого источника сохранилось 292. Ниже показано распределение для остальных 46.</p>
+<div class="scale" aria-hidden="true"><i class="ochre" style="width:84.78260870%"></i><i class="blue" style="width:10.86956522%"></i><i class="slate" style="width:4.34782609%"></i></div>
+<div class="legend"><span><i class="ochre"></i>unknown <b>39</b></span><span><i class="blue"></i>false <b>5</b></span><span><i class="slate"></i>not evaluated <b>2</b></span></div>
+<p class="math"><b>338 − 46 + 4 = 296</b> положительных ответов во втором источнике. Разность итогов составляет 42. Переходы в обратную сторону учитываются отдельно.</p><div class="scroll"><table class="matrix"><caption>Строки — ScanOVAL, столбцы — AuditLedger</caption><thead><tr><th scope="col">Ответ</th><th scope="col"><code>true</code></th><th scope="col"><code>false</code></th><th scope="col"><code>unknown</code></th><th scope="col"><code>error</code></th><th scope="col"><code>not evaluated</code></th><th scope="col"><code>not applicable</code></th><th scope="col">Всего</th></tr></thead><tbody><tr><th scope="row"><code>true</code></th><td><span class="retained" title="true → true">292</span></td><td><span class="from" title="true → false">5</span></td><td><span class="from" title="true → unknown">39</span></td><td><span class="" title="true → error">0</span></td><td><span class="from" title="true → not evaluated">2</span></td><td><span class="" title="true → not applicable">0</span></td><td><b>338</b></td></tr><tr><th scope="row"><code>false</code></th><td><span class="into" title="false → true">4</span></td><td><span class="retained" title="false → false">28 329</span></td><td><span class="" title="false → unknown">19 075</span></td><td><span class="" title="false → error">0</span></td><td><span class="" title="false → not evaluated">176</span></td><td><span class="" title="false → not applicable">0</span></td><td><b>47 584</b></td></tr><tr><th scope="row"><code>unknown</code></th><td><span class="" title="unknown → true">0</span></td><td><span class="" title="unknown → false">139</span></td><td><span class="retained" title="unknown → unknown">28</span></td><td><span class="" title="unknown → error">0</span></td><td><span class="" title="unknown → not evaluated">0</span></td><td><span class="" title="unknown → not applicable">0</span></td><td><b>167</b></td></tr><tr><th scope="row"><code>error</code></th><td><span class="" title="error → true">0</span></td><td><span class="" title="error → false">0</span></td><td><span class="" title="error → unknown">0</span></td><td><span class="" title="error → error">0</span></td><td><span class="" title="error → not evaluated">0</span></td><td><span class="" title="error → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row"><code>not evaluated</code></th><td><span class="" title="not evaluated → true">0</span></td><td><span class="" title="not evaluated → false">0</span></td><td><span class="" title="not evaluated → unknown">0</span></td><td><span class="" title="not evaluated → error">0</span></td><td><span class="" title="not evaluated → not evaluated">0</span></td><td><span class="" title="not evaluated → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row"><code>not applicable</code></th><td><span class="" title="not applicable → true">0</span></td><td><span class="" title="not applicable → false">0</span></td><td><span class="" title="not applicable → unknown">0</span></td><td><span class="" title="not applicable → error">0</span></td><td><span class="" title="not applicable → not evaluated">0</span></td><td><span class="" title="not applicable → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row">Всего</th><td><b>296</b></td><td><b>28 473</b></td><td><b>19 142</b></td><td><b>0</b></td><td><b>178</b></td><td><b>0</b></td><td><b>48 089</b></td></tr></tbody></table></div>
+<p>Состояние совпало в 28 649 парах, изменилось в 19 440. Определённый ответ сменился на <code>unknown</code> в 19 114 парах. Из них 39 раньше были <code>true</code>, ещё 19 075 были <code>false</code>. Эти 39 уже учтены среди переходов из <code>true</code>.</p>
+<p class="fine">Среди совпавших пар 28 621 имеют одинаковые <code>true</code> или <code>false</code>. С обеих сторон <code>unknown</code> сохранился в 28 парах.</p></section><section class="view v-windows10" id="data-windows10" aria-labelledby="title-windows10">
+<h3 id="title-windows10">Windows 10 · 48 089 пар</h3>
+<div class="numbers"><p><b>1 005</b>Было true</p><p><b>965</b>Осталось true</p><p><b>40</b>Изменилось</p><p><b>2</b>Стало true</p></div>
+<p>Из 1 005 положительных ответов у первого источника сохранилось 965. Ниже показано распределение для остальных 40.</p>
+<div class="scale" aria-hidden="true"><i class="ochre" style="width:80.00000000%"></i><i class="blue" style="width:20.00000000%"></i></div>
+<div class="legend"><span><i class="ochre"></i>unknown <b>32</b></span><span><i class="blue"></i>false <b>8</b></span><span><i class="slate"></i>not evaluated <b>0</b></span></div>
+<p class="math"><b>1 005 − 40 + 2 = 967</b> положительных ответов во втором источнике. Разность итогов составляет 38. Переходы в обратную сторону учитываются отдельно.</p><div class="scroll"><table class="matrix"><caption>Строки — ScanOVAL, столбцы — AuditLedger</caption><thead><tr><th scope="col">Ответ</th><th scope="col"><code>true</code></th><th scope="col"><code>false</code></th><th scope="col"><code>unknown</code></th><th scope="col"><code>error</code></th><th scope="col"><code>not evaluated</code></th><th scope="col"><code>not applicable</code></th><th scope="col">Всего</th></tr></thead><tbody><tr><th scope="row"><code>true</code></th><td><span class="retained" title="true → true">965</span></td><td><span class="from" title="true → false">8</span></td><td><span class="from" title="true → unknown">32</span></td><td><span class="" title="true → error">0</span></td><td><span class="" title="true → not evaluated">0</span></td><td><span class="" title="true → not applicable">0</span></td><td><b>1 005</b></td></tr><tr><th scope="row"><code>false</code></th><td><span class="into" title="false → true">2</span></td><td><span class="retained" title="false → false">27 943</span></td><td><span class="" title="false → unknown">18 962</span></td><td><span class="" title="false → error">0</span></td><td><span class="" title="false → not evaluated">177</span></td><td><span class="" title="false → not applicable">0</span></td><td><b>47 084</b></td></tr><tr><th scope="row"><code>unknown</code></th><td><span class="" title="unknown → true">0</span></td><td><span class="" title="unknown → false">0</span></td><td><span class="" title="unknown → unknown">0</span></td><td><span class="" title="unknown → error">0</span></td><td><span class="" title="unknown → not evaluated">0</span></td><td><span class="" title="unknown → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row"><code>error</code></th><td><span class="" title="error → true">0</span></td><td><span class="" title="error → false">0</span></td><td><span class="" title="error → unknown">0</span></td><td><span class="" title="error → error">0</span></td><td><span class="" title="error → not evaluated">0</span></td><td><span class="" title="error → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row"><code>not evaluated</code></th><td><span class="" title="not evaluated → true">0</span></td><td><span class="" title="not evaluated → false">0</span></td><td><span class="" title="not evaluated → unknown">0</span></td><td><span class="" title="not evaluated → error">0</span></td><td><span class="" title="not evaluated → not evaluated">0</span></td><td><span class="" title="not evaluated → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row"><code>not applicable</code></th><td><span class="" title="not applicable → true">0</span></td><td><span class="" title="not applicable → false">0</span></td><td><span class="" title="not applicable → unknown">0</span></td><td><span class="" title="not applicable → error">0</span></td><td><span class="" title="not applicable → not evaluated">0</span></td><td><span class="" title="not applicable → not applicable">0</span></td><td><b>0</b></td></tr><tr><th scope="row">Всего</th><td><b>967</b></td><td><b>27 951</b></td><td><b>18 994</b></td><td><b>0</b></td><td><b>177</b></td><td><b>0</b></td><td><b>48 089</b></td></tr></tbody></table></div>
+<p>Состояние совпало в 28 908 парах, изменилось в 19 181. Определённый ответ сменился на <code>unknown</code> в 18 994 парах. Из них 32 раньше были <code>true</code>, ещё 18 962 были <code>false</code>. Эти 32 уже учтены среди переходов из <code>true</code>.</p>
+<p class="fine">Среди совпавших пар 28 908 имеют одинаковые <code>true</code> или <code>false</code>. С обеих сторон <code>unknown</code> сохранился в 0 парах.</p></section></fieldset>
+<p class="fine">В таблице зелёным отмечены ненулевые совпадения, оранжевым — переходы из <code>true</code>, синим — переходы в <code>true</code>. Полные подписи строк и столбцов сохранены для чёрно-белой печати.</p>
+<p class="notice"><b>Это исторические итоги.</b> Одинаковое состояние машин на момент сбора не подтверждено. В этом обновлении проверена арифметика отчёта. Все 86 различий остаются открытыми. Каждая пара относится к двум ответам. Одна уязвимость может встречаться в нескольких парах.</p>
+<p>В отдельной архивной проверке на одних и тех же исходных данных совпали статусы всех 96 178 определений. На уровне отдельных тестов отличался один ответ из 91 554. По этим итогам нельзя судить о полноте независимого сбора.</p>
+</section>
+<section id="when"><h2><span>03</span>Проверьте, в какое время сделаны снимки</h2>
+<p>Понедельничный снимок загрузили сразу. Во вторник в систему добавили снимок за воскресенье. Второй запуск окажется позднее в журнале, хотя его данные старше. Поэтому дата запуска и дата наблюдения показаны отдельно.</p>
+<div class="scroll"><table class="counts"><caption>Вымышленный пример из проверенного EXE</caption><thead><tr><th scope="col">Исходные данные</th><th scope="col">Сопоставлено</th><th scope="col">Изменилось</th></tr></thead><tbody><tr><th scope="row">Один и тот же исходный снимок</th><td>3</td><td>1</td></tr><tr><th scope="row">В позднем запуске данные старше</th><td>5</td><td>2</td></tr><tr><th scope="row">Время сбора совпадает</th><td>7</td><td>3</td></tr><tr><th scope="row">Время сбора не подтверждено</th><td>9</td><td>4</td></tr><tr><th scope="row">В позднем запуске данные новее</th><td>11</td><td>5</td></tr><tr><th scope="row">Всего</th><td>35</td><td>15</td></tr></tbody></table></div>
+<p>У каждой сопоставленной пары одна группа. Из 35 пар изменились 15. Одна из них относится к повторной оценке того же исходного снимка. Две относятся к более старым данным во втором запуске.</p>
+<p>Если у двух записей общий идентификатор исходного снимка, сервер сначала учитывает это совпадение. В остальных случаях сравнивает время сбора с учётом часового пояса и долей секунды. Время приёма на сервере пропускается. Даже разные даты сами по себе не доказывают независимость сбора.</p>
+<p>В разделе «Происхождение данных» выгрузки HTML и PDF указывают, из какого запуска взят каждый источник. Если на один и тот же идентификатор ссылаются обе стороны, в списке будет одна запись с подписью «Оба запуска». Порядок соответствует первому появлению источника в таблице находок.</p>
+<p>У даты есть пояснение. «Время сбора» берётся из снимка Windows, «Снимок принят» отмечает известную дату приёма, а «Время в отчёте» означает, что вид даты не уточнён. Если источник времени или формат даты в снимке Windows не удалось подтвердить, выгрузка показывает предупреждение и пропускает сомнительное значение. Идентификаторы и контрольные суммы остаются доступны для сверки.</p>
+
+</section>
+<section id="limits"><h2><span>04</span>Уточните, что осталось без пары</h2>
+<p>Для каждой стороны сложите число сопоставленных пар и число исключённых строк. Получится количество доступных строк этой стороны. У каждой исключённой записи учитывается одна причина.</p>
+<div class="scroll"><table class="counts"><caption>Проверка неполных пар на вымышленных записях</caption><thead><tr><th scope="col">Почему строка исключена</th><th scope="col">Ранний запуск</th><th scope="col">Поздний запуск</th></tr></thead><tbody><tr><th scope="row">Неполный отчёт</th><td>1</td><td>1</td></tr><tr><th scope="row">Нет ответов с одной стороны</th><td>1</td><td>0</td></tr><tr><th scope="row">Различаются узлы или условия сравнения</th><td>1</td><td>1</td></tr><tr><th scope="row">Не подтверждена общая редакция каталога</th><td>1</td><td>1</td></tr><tr><th scope="row">Повторяющийся ключ или некорректная запись</th><td>2</td><td>0</td></tr><tr><th scope="row">Нет однозначной пары с той же версией и экземпляром</th><td>1</td><td>2</td></tr><tr><th scope="row">Различаются классы записей</th><td>1</td><td>1</td></tr><tr><th scope="row">Не подтверждена общая редакция профиля</th><td>1</td><td>1</td></tr><tr><th scope="row">Одинаковая контрольная сумма при разных ответах</th><td>1</td><td>1</td></tr><tr><th scope="row">Всего</th><td>10</td><td>8</td></tr></tbody></table></div>
+<p>Здесь сопоставлено 666 пар. В раннем запуске доступно 666 + 10 = 676 строк, в позднем 666 + 8 = 674. Если строка встречается дважды, по другую сторону сравнения у неё может остаться только один кандидат.</p>
+<h3>Если в отчёте появилось предупреждение</h3><p>Если раздел Windows OVAL нельзя прочитать, отчёт указывает узел и запуск. Неизвестное число ответов не заменяется нулём. Если повреждён отдельный список, в сводке остаётся число доступных строк. Отсутствие необязательного раздела в старом снимке само по себе не вызывает предупреждения.</p>
+<p>Если повреждены сведения о находках, сравнение показывает число затронутых снимков отдельно для раннего и позднего запусков. Один снимок учитывается один раз независимо от количества ошибок. Корректные ссылки и доступные ответы Windows OVAL остаются в отчёте. Отсутствие строк при таком предупреждении не доказывает отсутствие изменений.</p>
+
+<p>Если нет сопоставимых пар, долю совпадений вычислить нельзя. Отсутствие положительных ответов при недостающих данных само по себе не подтверждает устранение уязвимости.</p>
+</section>
+<section id="export"><h2><span>05</span>Сверьте выгрузку с экраном</h2>
+<ul><li>В шапке сравните названия и идентификаторы обоих запусков. Пояса <code>Z</code> и <code>+00:00</code> обозначают UTC.</li>
+<li>Сложите ячейки матрицы и сравните результат с общим числом пар. Сумма значений по группам времени должна быть такой же. Сумму за пределами диагонали сравните с числом изменившихся пар.</li>
+<li>В HTML выберите «Ранний» или «Поздний» рядом с находкой. Ссылка ведёт к источнику внутри отчёта. В PDF найдите идентификатор в разделе «Происхождение данных».</li>
+<li>Перед передачей выгрузки проверьте, кому предназначены имена узлов и идентификаторы снимков. В этой главе приведены только суммарные числа.</li></ul>
+<p>Если исходные данные не изменились, повторное открытие отчёта не меняет результаты. Новая разбивка текста и исправленные шрифты применяются при создании PDF. Чтобы получить их для старого сравнения, сформируйте PDF ещё раз.</p></section>
+<footer><p>Источники чисел — опубликованная матрица QA33 и контрольные примеры из проверенной сборки a627cd5. Для Windows XP в этом архиве нет пары со ScanOVAL. Файл работает без сети. При печати выводятся все три таблицы с итогами по системам.</p><a href="#top">К началу руководства</a></footer></main></body></html>
